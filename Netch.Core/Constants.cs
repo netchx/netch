@@ -94,6 +94,16 @@ public static class Constants
         "9.9.9.9"
     ];
 
+    public static readonly IReadOnlyList<string> GitHubMirrorPresets =
+    [
+        "https://edgeone.gh-proxy.org",
+        "https://cdn.gh-proxy.org",
+        "https://hk.gh-proxy.org",
+        "https://gh-proxy.org",
+        "https://v6.gh-proxy.org",
+        "https://wget.la"
+    ];
+
 
 
 

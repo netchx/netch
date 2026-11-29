@@ -1105,5 +1105,15 @@
   "click to sort ascending": "انقر للفرز التصاعدي",
   "click to sort descending": "انقر للفرز التنازلي",
   "click to reset": "انقر لإعادة الضبط",
-  "{0}: {1} ({2})": "{0}: {1} ({2})"
+  "{0}: {1} ({2})": "{0}: {1} ({2})",
+  "Proxy scene not connected": "لم يتم توصيل مشهد الوكيل",
+  "Download channel is set to Current proxy. Connect a scene, or switch to Direct or a GitHub mirror.": "تم ضبط قناة التنزيل على الوكيل الحالي. وصّل مشهدًا أو بدّل إلى الاتصال المباشر أو مرآة GitHub.",
+  "Download settings": "إعدادات التنزيل",
+  "Check failed": "فشل التحقق",
+  "{0} check failed": "فشل التحقق من {0}",
+  "{0} checks failed": "فشل {0} من عمليات التحقق",
+  "GitHub API rate limit": "حد معدل GitHub API",
+  "{0} updates (includes app)": "{0} تحديثات (تشمل التطبيق)",
+  "Up to date": "محدّث بالكامل",
+  "Update cores ({0})": "تحديث الأنوية ({0})"
 }

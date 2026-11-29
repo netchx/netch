@@ -103,6 +103,116 @@ public static class GitHubRateLimitPolicy
 
         return result;
     }
+
+    public static bool TryNormalizeHttpsUrl(string? raw, out string normalized)
+    {
+        if (Uri.TryCreate((raw ?? string.Empty).Trim(), UriKind.Absolute, out var uri) &&
+            uri.Scheme == Uri.UriSchemeHttps &&
+            !string.IsNullOrWhiteSpace(uri.Host))
+        {
+            normalized = uri.AbsoluteUri.TrimEnd('/');
+            return true;
+        }
+
+        normalized = string.Empty;
+        return false;
+    }
+}
+
+public sealed record DownloadNotice(string Title, string Message, bool ShowDownloadSettingsAction);
+
+public sealed record DownloadNoticeLabels(
+    string ProxyBlockedTitle,
+    string ProxyBlockedMessage,
+    string CheckFailedTitle,
+    string SingleFailedTitleFormat,
+    string MultiFailedTitleFormat,
+    string RateLimitTitle,
+    string NameSeparator,
+    string CauseSeparator);
+
+public static class DownloadNoticeFormatter
+{
+    public static DownloadNotice? FormatCoreTabNotice(
+        bool proxyChannelBlocked,
+        IReadOnlyList<(string Name, string Error)> orderedErrors,
+        int totalItems,
+        string? rateLimitMessage,
+        DownloadNoticeLabels labels)
+    {
+        if (proxyChannelBlocked)
+            return new DownloadNotice(labels.ProxyBlockedTitle, labels.ProxyBlockedMessage, true);
+
+        var validErrors = orderedErrors
+            .Where(item => !string.IsNullOrWhiteSpace(item.Error))
+            .Select(item => (Name: item.Name.Trim(), Error: item.Error.Trim()))
+            .ToList();
+
+        if (validErrors.Count > 0)
+        {
+            var groups = new List<(string Error, List<string> Names)>();
+            var groupIndex = new Dictionary<string, int>(StringComparer.Ordinal);
+            foreach (var (name, error) in validErrors)
+            {
+                if (!groupIndex.TryGetValue(error, out var idx))
+                {
+                    idx = groups.Count;
+                    groupIndex[error] = idx;
+                    groups.Add((error, []));
+                }
+
+                if (!string.IsNullOrEmpty(name) && !groups[idx].Names.Contains(name, StringComparer.Ordinal))
+                    groups[idx].Names.Add(name);
+            }
+
+            if (groups.Count == 1 && totalItems > 0 && validErrors.Count >= totalItems)
+                return new DownloadNotice(labels.CheckFailedTitle, groups[0].Error, false);
+
+            if (groups.Count == 1 && groups[0].Names.Count == 1)
+                return new DownloadNotice(string.Format(labels.SingleFailedTitleFormat, groups[0].Names[0]), groups[0].Error, false);
+
+            if (groups.Count == 1)
+            {
+                return new DownloadNotice(
+                    string.Format(labels.MultiFailedTitleFormat, validErrors.Count),
+                    $"{string.Join(labels.NameSeparator, groups[0].Names)}{labels.CauseSeparator}{groups[0].Error}",
+                    false);
+            }
+
+            var lines = groups.Select(g =>
+                g.Names.Count > 0
+                    ? $"{string.Join(labels.NameSeparator, g.Names)}{labels.CauseSeparator}{g.Error}"
+                    : g.Error);
+
+            return new DownloadNotice(
+                string.Format(labels.MultiFailedTitleFormat, validErrors.Count),
+                string.Join(Environment.NewLine, lines),
+                false);
+        }
+
+        if (!string.IsNullOrWhiteSpace(rateLimitMessage))
+            return new DownloadNotice(labels.RateLimitTitle, rateLimitMessage.Trim(), false);
+
+        return null;
+    }
+
+    public static DownloadNotice? FormatSingleScopeNotice(
+        bool proxyChannelBlocked,
+        string? scopeError,
+        string? rateLimitMessage,
+        DownloadNoticeLabels labels)
+    {
+        if (proxyChannelBlocked)
+            return new DownloadNotice(labels.ProxyBlockedTitle, labels.ProxyBlockedMessage, true);
+
+        if (!string.IsNullOrWhiteSpace(scopeError))
+            return new DownloadNotice(labels.CheckFailedTitle, scopeError.Trim(), false);
+
+        if (!string.IsNullOrWhiteSpace(rateLimitMessage))
+            return new DownloadNotice(labels.RateLimitTitle, rateLimitMessage.Trim(), false);
+
+        return null;
+    }
 }
 
 public sealed class CachedApiResponse

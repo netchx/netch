@@ -859,5 +859,15 @@
     "Npcap no compat": "Npcap 互換無効",
     "No Npcap": "Npcap 未導入",
     "No VC++ x64": "VC++ x64 不足",
-    "All checks passed": "すべて正常"
+    "All checks passed": "すべて正常",
+    "Proxy scene not connected": "プロキシシーンが未接続です",
+    "Download channel is set to Current proxy. Connect a scene, or switch to Direct or a GitHub mirror.": "ダウンロード経路が「現在のプロキシ」に設定されています。シーンに接続するか、直接接続または GitHub ミラーに切り替えてください。",
+    "Download settings": "ダウンロード設定",
+    "Check failed": "確認に失敗しました",
+    "{0} check failed": "{0} の確認に失敗しました",
+    "{0} checks failed": "{0} 件の確認に失敗しました",
+    "GitHub API rate limit": "GitHub API レート制限",
+    "{0} updates (includes app)": "{0} 件の更新（本体を含む）",
+    "Up to date": "最新です",
+    "Update cores ({0})": "コアを更新 ({0})"
 }

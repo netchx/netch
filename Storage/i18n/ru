@@ -1105,5 +1105,15 @@
   "click to sort ascending": "нажмите для сортировки по возрастанию",
   "click to sort descending": "нажмите для сортировки по убыванию",
   "click to reset": "нажмите для сброса",
-  "{0}: {1} ({2})": "{0}: {1} ({2})"
+  "{0}: {1} ({2})": "{0}: {1} ({2})",
+  "Proxy scene not connected": "Прокси-сцена не подключена",
+  "Download channel is set to Current proxy. Connect a scene, or switch to Direct or a GitHub mirror.": "В качестве канала загрузки выбран текущий прокси. Подключите сцену или переключитесь на прямое подключение или зеркало GitHub.",
+  "Download settings": "Параметры загрузки",
+  "Check failed": "Ошибка проверки",
+  "{0} check failed": "Ошибка проверки {0}",
+  "{0} checks failed": "Ошибок проверки: {0}",
+  "GitHub API rate limit": "Ограничение частоты GitHub API",
+  "{0} updates (includes app)": "Обновлений: {0} (включая приложение)",
+  "Up to date": "Актуально",
+  "Update cores ({0})": "Обновить ядра ({0})"
 }

@@ -859,5 +859,15 @@
     "Npcap no compat": "عدم سازگاری Npcap",
     "No Npcap": "بدون Npcap",
     "No VC++ x64": "بدون VC++ x64",
-    "All checks passed": "همه بررسی‌ها موفق"
+    "All checks passed": "همه بررسی‌ها موفق",
+    "Proxy scene not connected": "صحنه پروکسی متصل نیست",
+    "Download channel is set to Current proxy. Connect a scene, or switch to Direct or a GitHub mirror.": "کانال بارگیری روی پروکسی فعلی تنظیم شده است. یک صحنه را متصل کنید یا به اتصال مستقیم یا آینه GitHub تغییر دهید.",
+    "Download settings": "تنظیمات بارگیری",
+    "Check failed": "بررسی ناموفق بود",
+    "{0} check failed": "بررسی {0} ناموفق بود",
+    "{0} checks failed": "{0} بررسی ناموفق بود",
+    "GitHub API rate limit": "محدودیت نرخ GitHub API",
+    "{0} updates (includes app)": "{0} به‌روزرسانی (شامل برنامه)",
+    "Up to date": "به‌روز است",
+    "Update cores ({0})": "به‌روزرسانی هسته‌ها ({0})"
 }

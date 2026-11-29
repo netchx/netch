@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Navigation;
 using Microsoft.Windows.Storage.Pickers;
 using Netch.App.Helpers;
 using Netch.App.Services;
@@ -66,6 +67,18 @@ public sealed partial class SettingsPage : Page
         var heading = Stack(Text(T("Settings", "设置"), 24, true), _settingsError);
         heading.Spacing = 0;
         Content = Ui.Page(Body(heading, TwoColumns(_categories, _pane, new GridLength(165))));
+    }
+
+    protected override void OnNavigatedTo(NavigationEventArgs e)
+    {
+        base.OnNavigatedTo(e);
+        if (e.Parameter is "updates")
+        {
+            var updatesItem = _categories.Items.OfType<ListViewItem>()
+                .FirstOrDefault(item => item.Tag is SettingsCategory.Updates);
+            if (updatesItem != null)
+                _categories.SelectedItem = updatesItem;
+        }
     }
 
     private void ShowCategory(SettingsCategory category)
@@ -731,100 +744,362 @@ public sealed partial class SettingsPage : Page
         var settings = Global.Settings;
         var channels = new[] { T("Direct", "直连"), T("Current proxy", "通过当前代理"), T("GitHub mirror", "GitHub 镜像") };
         var channel = Choice(T("Download channel", "下载通道"), channels, (int)settings.DownloadChannel);
-        var mirrorBox = Input(T("HTTPS mirror prefix", "HTTPS 镜像前缀"), settings.GitHubMirror, search: true);
-        mirrorBox.Width = 220;
-        mirrorBox.PlaceholderText = "https://...";
-        var saveMirror = new Button { Content = T("Save", "保存") };
-        AutomationProperties.SetName(saveMirror, T("Save", "保存"));
-        var (mirrorRow, setMirrorVisible) = OptionalRow(
-            SettingRow(Icons.Link, T("HTTPS mirror prefix", "HTTPS 镜像前缀"), Row(mirrorBox, saveMirror)));
-        setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
 
-        async Task CommitMirrorAsync()
+        var mirrorChoice = new ComboBox
         {
-            if (!saveMirror.IsEnabled)
+            Width = 276,
+            FontFamily = new FontFamily("Consolas")
+        };
+        AutomationProperties.SetName(mirrorChoice, T("HTTPS mirror prefix", "HTTPS 镜像前缀"));
+
+        var deleteMirror = IconButton(Icons.Delete, T("Remove custom entry", "删除自定义项"));
+        deleteMirror.VerticalAlignment = VerticalAlignment.Center;
+        deleteMirror.Margin = new Thickness(6, 0, 0, 0);
+        var selectRow = Split(mirrorChoice, deleteMirror, 0);
+
+        var inlineInput = Input(T("HTTPS mirror prefix", "HTTPS 镜像前缀"), search: true);
+        inlineInput.Width = 190;
+        inlineInput.PlaceholderText = "https://...";
+        inlineInput.FontFamily = new FontFamily("Consolas");
+
+        var syncingMirrors = false;
+        var mirrorBusy = false;
+
+        ComboBoxItem? FindMirrorItem(string? value)
+        {
+            if (string.IsNullOrWhiteSpace(value))
+                return null;
+            return mirrorChoice.Items.OfType<ComboBoxItem>()
+                .FirstOrDefault(item => item.Tag is string tag && string.Equals(tag, value, StringComparison.OrdinalIgnoreCase));
+        }
+
+        void RefreshDeleteButton()
+        {
+            var selected = mirrorChoice.SelectedItem is ComboBoxItem { Tag: string value } ? value : settings.GitHubMirror;
+            deleteMirror.Visibility = EndpointPresetHelper.IsCustomValue(
+                settings.CustomGitHubMirrors, Constants.GitHubMirrorPresets, selected)
+                ? Visibility.Visible
+                : Visibility.Collapsed;
+        }
+
+        void RebuildMirrorItems(string? preferredSelection)
+        {
+            var normalizedPreferred = GitHubRateLimitPolicy.TryNormalizeHttpsUrl(preferredSelection, out var norm)
+                ? norm
+                : string.Empty;
+            var options = EndpointPresetHelper.BuildOptions(
+                Constants.GitHubMirrorPresets,
+                settings.CustomGitHubMirrors,
+                normalizedPreferred);
+            var target = options.FirstOrDefault(o => string.Equals(o, normalizedPreferred, StringComparison.OrdinalIgnoreCase))
+                ?? options.FirstOrDefault()
+                ?? string.Empty;
+
+            syncingMirrors = true;
+            try
+            {
+                // Detach selected visual content before clearing items so WinUI never hits stale parent errors.
+                mirrorChoice.SelectedIndex = -1;
+                mirrorChoice.Items.Clear();
+
+                foreach (var option in options)
+                {
+                    if (EndpointPresetHelper.IsCustomValue(settings.CustomGitHubMirrors, Constants.GitHubMirrorPresets, option))
+                    {
+                        var textBlock = Text(option);
+                        textBlock.FontFamily = new FontFamily("Consolas");
+                        mirrorChoice.Items.Add(new ComboBoxItem
+                        {
+                            Tag = option,
+                            Content = Split(textBlock, Pill(T("Custom", "自定义")), 8),
+                            HorizontalContentAlignment = HorizontalAlignment.Stretch
+                        });
+                    }
+                    else
+                    {
+                        mirrorChoice.Items.Add(new ComboBoxItem
+                        {
+                            Tag = option,
+                            Content = option,
+                            FontFamily = new FontFamily("Consolas")
+                        });
+                    }
+                }
+
+                mirrorChoice.Items.Add(new ComboBoxItem
+                {
+                    Tag = AddCustomSentinel,
+                    Content = IconContent(Icons.Add, T("Add custom…", "添加自定义…"), iconSize: 12, spacing: 6),
+                    Foreground = Resource<Brush>("AccentTextFillColorPrimaryBrush"),
+                    FontFamily = FontFamily.XamlAutoFontFamily,
+                    BorderThickness = new Thickness(0, 1, 0, 0),
+                    BorderBrush = Resource<Brush>("CardStrokeColorDefaultBrush"),
+                    Margin = new Thickness(0, 2, 0, 0)
+                });
+
+                mirrorChoice.SelectedItem = FindMirrorItem(target)
+                    ?? mirrorChoice.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string);
+                RefreshDeleteButton();
+            }
+            finally
+            {
+                syncingMirrors = false;
+            }
+        }
+
+        var inlineRow = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 6, Visibility = Visibility.Collapsed };
+
+        void EnterInlineMode()
+        {
+            inlineInput.Text = string.Empty;
+            SetErrorOpen(false);
+            selectRow.Visibility = Visibility.Collapsed;
+            inlineRow.Visibility = Visibility.Visible;
+            _ = DispatcherQueue.TryEnqueue(() => inlineInput.Focus(FocusState.Programmatic));
+        }
+
+        void CancelInline()
+        {
+            inlineInput.Text = string.Empty;
+            SetErrorOpen(false);
+            inlineRow.Visibility = Visibility.Collapsed;
+            selectRow.Visibility = Visibility.Visible;
+            RefreshDeleteButton();
+        }
+
+        Button? addMirrorBtn = null;
+        Button? cancelMirrorBtn = null;
+
+        void SetMirrorControlsEnabled(bool enabled)
+        {
+            channel.IsEnabled = enabled;
+            mirrorChoice.IsEnabled = enabled;
+            deleteMirror.IsEnabled = enabled;
+            inlineInput.IsEnabled = enabled;
+            if (addMirrorBtn != null) addMirrorBtn.IsEnabled = enabled;
+            if (cancelMirrorBtn != null) cancelMirrorBtn.IsEnabled = enabled;
+        }
+
+        async Task CommitCustomMirrorAsync()
+        {
+            if (mirrorBusy)
                 return;
-            if (!TryNormalizeHttpsUrl(mirrorBox.Text, out var normalized))
+            if (!GitHubRateLimitPolicy.TryNormalizeHttpsUrl(inlineInput.Text, out var normalized))
             {
                 ReportSettingError(T("Enter a valid HTTPS URL.", "请输入有效的 HTTPS 地址。"));
                 return;
             }
+
             SetErrorOpen(false);
-            var previous = (settings.DownloadChannel, settings.GitHubMirror);
-            if (previous == (DownloadChannel.GitHubMirror, normalized))
-            {
-                mirrorBox.Text = normalized;
-                return;
-            }
-            saveMirror.IsEnabled = false;
-            mirrorBox.IsEnabled = false;
-            channel.IsEnabled = false;
+            var previous = (settings.DownloadChannel, settings.GitHubMirror, Custom: settings.CustomGitHubMirrors.ToList());
+            var nextCustom = settings.CustomGitHubMirrors.ToList();
+            EndpointPresetHelper.RecordCustomValue(nextCustom, Constants.GitHubMirrorPresets, normalized);
+
+            mirrorBusy = true;
+            SetMirrorControlsEnabled(false);
             try
             {
                 if (await SaveSettingAsync(
-                    () => (settings.DownloadChannel, settings.GitHubMirror) = (DownloadChannel.GitHubMirror, normalized),
-                    () => (settings.DownloadChannel, settings.GitHubMirror) = previous))
+                    () =>
+                    {
+                        settings.DownloadChannel = DownloadChannel.GitHubMirror;
+                        settings.GitHubMirror = normalized;
+                        settings.CustomGitHubMirrors = nextCustom;
+                    },
+                    () =>
+                    {
+                        settings.DownloadChannel = previous.DownloadChannel;
+                        settings.GitHubMirror = previous.GitHubMirror;
+                        settings.CustomGitHubMirrors = previous.Custom;
+                    }))
                 {
-                    mirrorBox.Text = settings.GitHubMirror;
-                    channel.SelectedIndex = (int)settings.DownloadChannel;
+                    inlineInput.Text = string.Empty;
+                    inlineRow.Visibility = Visibility.Collapsed;
+                    selectRow.Visibility = Visibility.Visible;
                 }
             }
             finally
             {
-                channel.IsEnabled = true;
-                mirrorBox.IsEnabled = true;
-                saveMirror.IsEnabled = true;
+                channel.SelectedIndex = (int)settings.DownloadChannel;
+                RebuildMirrorItems(settings.GitHubMirror);
+                SetMirrorControlsEnabled(true);
+                mirrorBusy = false;
             }
         }
 
-        saveMirror.Click += (_, _) => CommitMirrorAsync().Forget();
-        mirrorBox.KeyDown += (_, e) =>
+        addMirrorBtn = Button(T("Add", "添加"), () => CommitCustomMirrorAsync().Forget(), accent: true);
+        addMirrorBtn.VerticalAlignment = VerticalAlignment.Center;
+        cancelMirrorBtn = Button(T("Cancel", "取消"), CancelInline);
+        cancelMirrorBtn.VerticalAlignment = VerticalAlignment.Center;
+        inlineRow.Children.Add(inlineInput);
+        inlineRow.Children.Add(addMirrorBtn);
+        inlineRow.Children.Add(cancelMirrorBtn);
+
+        inlineInput.KeyDown += (_, e) =>
         {
             if (e.Key == VirtualKey.Enter)
             {
                 e.Handled = true;
-                CommitMirrorAsync().Forget();
+                CommitCustomMirrorAsync().Forget();
+            }
+            else if (e.Key == VirtualKey.Escape)
+            {
+                e.Handled = true;
+                CancelInline();
             }
         };
 
-        async Task SelectChannelAsync()
+        var mirrorContainer = new StackPanel
         {
-            if (!channel.IsEnabled || channel.SelectedIndex < 0)
-                return;
-            var selected = (DownloadChannel)channel.SelectedIndex;
-            SetErrorOpen(false);
-            setMirrorVisible(selected == DownloadChannel.GitHubMirror);
+            Spacing = 0,
+            Children = { selectRow, inlineRow }
+        };
+        var (mirrorRow, setMirrorVisible) = OptionalRow(
+            SettingRow(Icons.Link, T("HTTPS mirror prefix", "HTTPS 镜像前缀"), mirrorContainer));
+        setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
+        RebuildMirrorItems(settings.GitHubMirror);
 
-            var nextMirror = settings.GitHubMirror;
-            if (selected == DownloadChannel.GitHubMirror)
-            {
-                mirrorBox.Text = settings.GitHubMirror;
-                if (!TryNormalizeHttpsUrl(settings.GitHubMirror, out nextMirror))
-                {
-                    mirrorBox.Focus(FocusState.Programmatic);
-                    return;
-                }
-            }
-            if (selected == settings.DownloadChannel && nextMirror == settings.GitHubMirror)
+        async Task SelectMirrorAsync()
+        {
+            if (syncingMirrors || mirrorBusy || !mirrorChoice.IsEnabled)
                 return;
+
+            if (mirrorChoice.SelectedItem is not ComboBoxItem { Tag: var tag })
+                return;
+
+            if (ReferenceEquals(tag, AddCustomSentinel))
+            {
+                syncingMirrors = true;
+                try
+                {
+                    mirrorChoice.SelectedItem = FindMirrorItem(settings.GitHubMirror)
+                        ?? mirrorChoice.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string);
+                    RefreshDeleteButton();
+                }
+                finally
+                {
+                    syncingMirrors = false;
+                }
+                EnterInlineMode();
+                return;
+            }
+
+            if (tag is not string selectedMirror)
+                return;
+
+            SetErrorOpen(false);
+            if (settings.DownloadChannel == DownloadChannel.GitHubMirror &&
+                string.Equals(settings.GitHubMirror, selectedMirror, StringComparison.OrdinalIgnoreCase))
+            {
+                RefreshDeleteButton();
+                return;
+            }
 
             var previous = (settings.DownloadChannel, settings.GitHubMirror);
-            channel.IsEnabled = false;
-            mirrorBox.IsEnabled = false;
-            saveMirror.IsEnabled = false;
+            mirrorBusy = true;
+            SetMirrorControlsEnabled(false);
             try
             {
                 await SaveSettingAsync(
-                    () => (settings.DownloadChannel, settings.GitHubMirror) = (selected, nextMirror),
+                    () => (settings.DownloadChannel, settings.GitHubMirror) = (DownloadChannel.GitHubMirror, selectedMirror),
                     () => (settings.DownloadChannel, settings.GitHubMirror) = previous);
             }
             finally
             {
                 channel.SelectedIndex = (int)settings.DownloadChannel;
                 setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
-                saveMirror.IsEnabled = true;
-                mirrorBox.IsEnabled = true;
-                channel.IsEnabled = true;
+                RebuildMirrorItems(settings.GitHubMirror);
+                SetMirrorControlsEnabled(true);
+                mirrorBusy = false;
+            }
+        }
+
+        mirrorChoice.SelectionChanged += (_, _) => SelectMirrorAsync().Forget();
+
+        async Task DeleteSelectedCustomMirrorAsync()
+        {
+            if (mirrorBusy)
+                return;
+
+            var target = mirrorChoice.SelectedItem is ComboBoxItem { Tag: string selected }
+                ? selected
+                : settings.GitHubMirror;
+            var nextCustom = settings.CustomGitHubMirrors.ToList();
+            if (!EndpointPresetHelper.RemoveCustomValue(nextCustom, Constants.GitHubMirrorPresets, target))
+                return;
+
+            var fallbackMirror = Constants.GitHubMirrorPresets[0];
+            var previous = (settings.GitHubMirror, Custom: settings.CustomGitHubMirrors.ToList());
+            mirrorBusy = true;
+            SetMirrorControlsEnabled(false);
+            try
+            {
+                await SaveSettingAsync(
+                    () =>
+                    {
+                        settings.GitHubMirror = fallbackMirror;
+                        settings.CustomGitHubMirrors = nextCustom;
+                    },
+                    () =>
+                    {
+                        settings.GitHubMirror = previous.GitHubMirror;
+                        settings.CustomGitHubMirrors = previous.Custom;
+                    });
+            }
+            finally
+            {
+                RebuildMirrorItems(settings.GitHubMirror);
+                SetMirrorControlsEnabled(true);
+                mirrorBusy = false;
+            }
+        }
+
+        deleteMirror.Click += (_, _) => DeleteSelectedCustomMirrorAsync().Forget();
+
+        async Task SelectChannelAsync()
+        {
+            if (mirrorBusy || !channel.IsEnabled || channel.SelectedIndex < 0)
+                return;
+
+            var selected = (DownloadChannel)channel.SelectedIndex;
+            SetErrorOpen(false);
+            if (selected != DownloadChannel.GitHubMirror && inlineRow.Visibility == Visibility.Visible)
+                CancelInline();
+            setMirrorVisible(selected == DownloadChannel.GitHubMirror);
+
+            var nextMirror = settings.GitHubMirror;
+            if (selected == DownloadChannel.GitHubMirror &&
+                !GitHubRateLimitPolicy.TryNormalizeHttpsUrl(settings.GitHubMirror, out nextMirror))
+            {
+                nextMirror = Constants.GitHubMirrorPresets[0];
+            }
+
+            if (selected == settings.DownloadChannel &&
+                string.Equals(nextMirror, settings.GitHubMirror, StringComparison.OrdinalIgnoreCase))
+            {
+                RebuildMirrorItems(settings.GitHubMirror);
+                return;
+            }
+
+            var previous = (settings.DownloadChannel, settings.GitHubMirror);
+            mirrorBusy = true;
+            SetMirrorControlsEnabled(false);
+            try
+            {
+                if (await SaveSettingAsync(
+                    () => (settings.DownloadChannel, settings.GitHubMirror) = (selected, nextMirror),
+                    () => (settings.DownloadChannel, settings.GitHubMirror) = previous))
+                {
+                    Downloads.ClearProxyChannelBlocked();
+                }
+            }
+            finally
+            {
+                channel.SelectedIndex = (int)settings.DownloadChannel;
+                setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
+                RebuildMirrorItems(settings.GitHubMirror);
+                SetMirrorControlsEnabled(true);
+                mirrorBusy = false;
             }
         }
 
@@ -1074,17 +1349,6 @@ public sealed partial class SettingsPage : Page
         int.TryParse(raw, out var value) && value >= 0
             ? (true, value, null)
             : (false, 0, T("Enter nonnegative integers.", "请输入非负整数。"));
-
-    private static bool TryNormalizeHttpsUrl(string raw, out string normalized)
-    {
-        if (Uri.TryCreate(raw.Trim(), UriKind.Absolute, out var uri) && uri.Scheme == Uri.UriSchemeHttps)
-        {
-            normalized = uri.AbsoluteUri.TrimEnd('/');
-            return true;
-        }
-        normalized = "";
-        return false;
-    }
 
     private void BindSelection<T>(ComboBox choice, Func<int, T> select, Func<T> read, Action<T> write, Action? saved = null)
     {

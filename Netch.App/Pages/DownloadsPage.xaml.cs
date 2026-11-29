@@ -6,6 +6,7 @@ using Microsoft.UI.Xaml.Navigation;
 using Netch.App.Helpers;
 using Netch.App.Services;
 using Netch.Controllers;
+using Netch.Enums;
 using Netch.Models.Modes.WebProxyMode;
 using Netch.Services;
 using Netch.Utils;
@@ -31,6 +32,7 @@ public sealed partial class DownloadsPage : Page
     private readonly TextBlock _checked = Caption("");
     private readonly Button _check;
     private readonly Button _apply;
+    private readonly Button _openDownloadSettings;
     private readonly InfoBar _notice = new() { IsClosable = false };
     private readonly List<(RuleChange Rule, CheckBox Check, ComboBox? Conflict)> _selection = [];
     private readonly Dictionary<string, (bool Checked, int Action)> _selectedRules = new(StringComparer.OrdinalIgnoreCase);
@@ -44,6 +46,7 @@ public sealed partial class DownloadsPage : Page
         InitializeComponent();
         _check = AsyncButton(T("Check updates", "检查更新"), () => Downloads.CheckAsync(isAuto: false), glyph: Icons.Refresh);
         _apply = AsyncButton("", ApplyAsync, true, ChangeApply);
+        _openDownloadSettings = Button(T("Download settings", "下载设置"), () => App.MainWindow?.Navigate("Settings", "updates"));
         _tabs.Items.Add(DownloadCategory(T("App and cores", "程序与核心"), _coreCount, _coreDetail));
         _tabs.Items.Add(DownloadCategory(T("Mode rules", "模式规则"), _rulesCount, _rulesDetail));
         _tabs.Items.Add(DownloadCategory(T("PAC rules", "PAC 规则"), _pacCount, _pacDetail));
@@ -72,11 +75,23 @@ public sealed partial class DownloadsPage : Page
     private void RefreshCategories()
     {
         var transfer = Downloads.ActiveTransfer;
-        var pending = AvailableCores().Count(item => item.Core != transfer?.Core);
+        var corePending = AvailableCores().Count(item => item.Core != transfer?.Core);
+        var appPending = Downloads.IsAppUpdateAvailable && transfer is not { IsApplication: true } ? 1 : 0;
+        var pending = corePending + appPending;
         var active = transfer is { PacPreset: null } ? 1 : 0;
+        var hasCoreTabError = Downloads.IsProxyChannelBlocked ||
+            Downloads.Errors.Keys.Any(k => k is not ("Rules" or "PAC"));
         _coreCount.Text = (pending + active).ToString();
-        _coreDetail.Text = active == 0 ? TF("{0} updates", "{0} 个更新", pending)
-            : TF("{0} updates · {1} downloading", "{0} 个更新 · {1} 个下载中", pending, active);
+        if (active > 0)
+            _coreDetail.Text = TF("{0} updates · {1} downloading", "{0} 个更新 · {1} 个下载中", pending, active);
+        else if (appPending > 0)
+            _coreDetail.Text = TF("{0} updates (includes app)", "{0} 个更新（含主程序）", pending);
+        else if (pending > 0)
+            _coreDetail.Text = TF("{0} updates", "{0} 个更新", pending);
+        else if (Downloads.LastChecked != null && !hasCoreTabError)
+            _coreDetail.Text = T("Up to date", "已是最新");
+        else
+            _coreDetail.Text = TF("{0} updates", "{0} 个更新", 0);
         _rulesCount.Text = Downloads.Rules.Count.ToString();
         if (Downloads.LastRulesSynchronized is not { } last)
         {
@@ -143,25 +158,44 @@ public sealed partial class DownloadsPage : Page
         _checked.Text = Downloads.Checking ? T("Checking…", "正在检查…")
             : Downloads.LastChecked is { } time ? TF("Last checked {0:HH:mm}", "上次检查 {0:HH:mm}", time) : "";
         _check.IsEnabled = !Downloads.Checking && !Downloads.Applying && Downloads.ActiveTransfer == null;
-        var reasons = _tabs.SelectedIndex switch
+
+        var labels = new DownloadNoticeLabels(
+            ProxyBlockedTitle: T("Proxy scene not connected", "未连接代理场景"),
+            ProxyBlockedMessage: T("Download channel is set to Current proxy. Connect a scene, or switch to Direct or a GitHub mirror.",
+                "当前下载通道为「通过当前代理」，请先连接场景，或切换为直连 / 镜像。"),
+            CheckFailedTitle: T("Check failed", "检查失败"),
+            SingleFailedTitleFormat: T("{0} check failed", "{0} 检查失败"),
+            MultiFailedTitleFormat: T("{0} checks failed", "{0} 项检查失败"),
+            RateLimitTitle: T("GitHub API rate limit", "GitHub API 速率限制"),
+            NameSeparator: i18N.LangCode is "zh-CN" or "zh-TW" or "ja-JP" ? "、" : ", ",
+            CauseSeparator: i18N.LangCode is "zh-CN" or "zh-TW" or "ja-JP" ? "：" : ": ");
+
+        var rateMsg = Downloads.FormatRateLimitError();
+        DownloadNotice? notice = _tabs.SelectedIndex switch
         {
-            TabCores => Downloads.Errors.Where(error => error.Key is not ("Rules" or "PAC")),
-            TabRules => Downloads.Errors.Where(error => error.Key == "Rules"),
-            TabPac => Downloads.Errors.Where(error => error.Key == "PAC"),
-            _ => []
+            TabCores => DownloadNoticeFormatter.FormatCoreTabNotice(
+                Downloads.IsProxyChannelBlocked,
+                BuildOrderedCoreTabErrors(),
+                Downloads.Cores.Length + 1,
+                (Global.Settings.CheckBetaUpdate || Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror) ? rateMsg : null,
+                labels),
+            TabRules => DownloadNoticeFormatter.FormatSingleScopeNotice(
+                Downloads.IsProxyChannelBlocked,
+                Downloads.Errors.GetValueOrDefault("Rules"),
+                rateMsg,
+                labels),
+            TabPac => DownloadNoticeFormatter.FormatSingleScopeNotice(
+                Downloads.IsProxyChannelBlocked,
+                Downloads.Errors.GetValueOrDefault("PAC"),
+                Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror ? rateMsg : null,
+                labels),
+            _ => null
         };
-        var warningParts = reasons.Select(item => item.Key + " · " + item.Value).ToList();
-        if (Downloads.FormatRateLimitError() is { } rateMsg)
-        {
-            if (_tabs.SelectedIndex == TabRules && !Downloads.Errors.ContainsKey("Rules"))
-                warningParts.Add(rateMsg);
-            else if (_tabs.SelectedIndex == TabCores && Global.Settings.CheckBetaUpdate && warningParts.Count == 0)
-                warningParts.Add(rateMsg);
-        }
-        var warning = string.Join(" · ", warningParts);
         _notice.Severity = InfoBarSeverity.Warning;
-        _notice.Message = warning;
-        _notice.IsOpen = warning.Length > 0;
+        _notice.Title = notice?.Title ?? "";
+        _notice.Message = notice?.Message ?? "";
+        _notice.ActionButton = notice is { ShowDownloadSettingsAction: true } ? _openDownloadSettings : null;
+        _notice.IsOpen = notice != null;
         _notice.Margin = new Thickness(0, 0, 0, _notice.IsOpen ? 11 : 0);
         RefreshCategories();
         foreach (var stale in _rulePreviews.Keys.Except(Downloads.Rules).ToArray())
@@ -179,6 +213,25 @@ public sealed partial class DownloadsPage : Page
         ChangeApply();
     }
 
+    private static List<(string Name, string Error)> BuildOrderedCoreTabErrors()
+    {
+        var list = new List<(string Name, string Error)>();
+        var seen = new HashSet<string>(StringComparer.Ordinal);
+        if (Downloads.Errors.TryGetValue(UpdateChecker.Name, out var appErr) && seen.Add(UpdateChecker.Name))
+            list.Add((UpdateChecker.Name, appErr));
+        foreach (var core in Downloads.Cores)
+        {
+            if (Downloads.Errors.TryGetValue(core.Name, out var coreErr) && seen.Add(core.Name))
+                list.Add((core.Name, coreErr));
+        }
+        foreach (var entry in Downloads.Errors)
+        {
+            if (entry.Key is not ("Rules" or "PAC") && seen.Add(entry.Key))
+                list.Add((entry.Key, entry.Value));
+        }
+        return list;
+    }
+
     private void ChangeApply()
     {
         var tab = _tabs.SelectedIndex;
@@ -190,9 +243,19 @@ public sealed partial class DownloadsPage : Page
             TabHistory => 0,
             _ => AvailableCores().Count()
         };
-        _apply.Visibility = tab == TabHistory ? Visibility.Collapsed : Visibility.Visible;
+        var visible = tab switch
+        {
+            TabHistory => false,
+            TabRules or TabPac => true,
+            _ => count > 0
+        };
+        _apply.Visibility = visible ? Visibility.Visible : Visibility.Collapsed;
         _apply.IsEnabled = count > 0 && !Downloads.Checking && !Downloads.Applying && Downloads.ActiveTransfer == null;
-        _apply.Content = isRules ? TF("Sync selected ({0})", "同步所选 ({0})", count) : TF("Update all ({0})", "全部更新 ({0})", count);
+        _apply.Content = isRules
+            ? TF("Sync selected ({0})", "同步所选 ({0})", count)
+            : tab == TabPac
+                ? TF("Update all ({0})", "全部更新 ({0})", count)
+                : TF("Update cores ({0})", "更新核心 ({0})", count);
     }
 
     private static IEnumerable<(CorePackage Core, UpdateChoice Choice)> AvailableCores() =>
@@ -248,6 +311,7 @@ public sealed partial class DownloadsPage : Page
                 detail.Children.Add(button);
             }
             else if (next != null && string.Equals(next.Version, current, StringComparison.OrdinalIgnoreCase)
+                && !Downloads.IsProxyChannelBlocked
                 && !Downloads.Errors.ContainsKey(core.Name))
             {
                 var latest = StatusRow(Icons.CheckMark, T("Latest", "最新"), "NetchSuccessText", Resource<Brush>("SystemFillColorSuccessBrush"), 11);
@@ -309,8 +373,8 @@ public sealed partial class DownloadsPage : Page
             MinHeight = 40, Child = TwoColumns(icon, reconnectText, GridLength.Auto)
         };
         var currentVersion = "v" + UpdateChecker.Version;
-        var release = Downloads.AppRelease is { } r && (!r.prerelease || Global.Settings.CheckBetaUpdate) ? r : null;
-        var appAvailable = release != null && Downloads.AppAsset != null && Downloads.IsNewer(release.tag_name, UpdateChecker.Version);
+        var release = Downloads.EligibleAppRelease;
+        var appAvailable = Downloads.IsAppUpdateAvailable;
         UIElement versionLine = appAvailable
             ? new StackPanel
             {

@@ -262,7 +262,7 @@
   "Confirm your first scene": "確認你的第一個場景",
   "Conflict": "沖突",
   "Congestion control": "擁塞控制",
-  "Connect a scene to use the current proxy.": "請先連線場景，再通過當前代理下載。",
+  "Connect a scene to use the current proxy.": "請先連線場景，以透過當前代理檢查更新或下載。",
   "Connect this scene after sign-in": "開機后自動連線此場景",
   "Copy link": "複製鏈接",
   "Copy share link": "複製分享鏈接",
@@ -870,5 +870,15 @@
     "Npcap no compat": "Npcap 未啟用相容",
     "No Npcap": "未裝 Npcap",
     "No VC++ x64": "缺 VC++ x64",
-    "All checks passed": "全部正常"
+    "All checks passed": "全部正常",
+    "Proxy scene not connected": "未連線代理場景",
+    "Download channel is set to Current proxy. Connect a scene, or switch to Direct or a GitHub mirror.": "目前下載通道為「通過當前代理」，請先連線場景，或切換為直連 / 鏡像。",
+    "Download settings": "下載設定",
+    "Check failed": "檢查失敗",
+    "{0} check failed": "{0} 檢查失敗",
+    "{0} checks failed": "{0} 項檢查失敗",
+    "GitHub API rate limit": "GitHub API 速率限制",
+    "{0} updates (includes app)": "{0} 個更新（含主程式）",
+    "Up to date": "已是最新",
+    "Update cores ({0})": "更新核心 ({0})"
 }

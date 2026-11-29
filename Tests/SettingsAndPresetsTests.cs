@@ -1,9 +1,12 @@
 #nullable enable
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch;
+using Netch.Enums;
 using Netch.Models;
+using Netch.Services;
 using Netch.Utils;
 
 namespace Tests;
@@ -157,5 +160,62 @@ public class SettingsAndPresetsTests
         Configuration.CheckSetting(disabledLegacy);
         Assert.AreEqual(0, disabledLegacy.AutoCheckUpdateIntervalHours);
         Assert.IsFalse(disabledLegacy.CheckUpdateWhenOpened);
+    }
+
+    [TestMethod]
+    public void GitHubMirrorPresetsAreNormalizedAndUnique()
+    {
+        Assert.IsTrue(Constants.GitHubMirrorPresets.Count > 0);
+        Assert.AreEqual(
+            Constants.GitHubMirrorPresets.Count,
+            Constants.GitHubMirrorPresets.Distinct(StringComparer.OrdinalIgnoreCase).Count());
+
+        foreach (var preset in Constants.GitHubMirrorPresets)
+        {
+            Assert.IsTrue(GitHubRateLimitPolicy.TryNormalizeHttpsUrl(preset, out var normalized), $"Invalid preset: {preset}");
+            Assert.AreEqual(preset, normalized);
+        }
+
+        Assert.IsTrue(GitHubRateLimitPolicy.TryNormalizeHttpsUrl(" https://mirror.example/proxy/ ", out var trimmed));
+        Assert.AreEqual("https://mirror.example/proxy", trimmed);
+        Assert.IsFalse(GitHubRateLimitPolicy.TryNormalizeHttpsUrl("http://mirror.example", out _));
+        Assert.IsFalse(GitHubRateLimitPolicy.TryNormalizeHttpsUrl("https://", out _));
+        Assert.IsFalse(GitHubRateLimitPolicy.TryNormalizeHttpsUrl("", out _));
+    }
+
+    [TestMethod]
+    public void CheckSettingNormalizesGitHubMirrorAndPreservesCustomEntry()
+    {
+        var settings = new Setting
+        {
+            GitHubMirror = "https://custom.mirror.example/gh/",
+            CustomGitHubMirrors =
+            [
+                "https://edgeone.gh-proxy.org/",
+                "http://insecure.example",
+                "not-a-url",
+                "https://backup.mirror.test/",
+                "https://BACKUP.mirror.test"
+            ]
+        };
+
+        Configuration.CheckSetting(settings);
+
+        Assert.AreEqual("https://custom.mirror.example/gh", settings.GitHubMirror);
+        CollectionAssert.AreEqual(
+            new[] { "https://backup.mirror.test", "https://custom.mirror.example/gh" },
+            settings.CustomGitHubMirrors);
+
+        var invalidMirror = new Setting { DownloadChannel = DownloadChannel.Direct, GitHubMirror = "http://not-https.example" };
+        Configuration.CheckSetting(invalidMirror);
+        Assert.AreEqual(string.Empty, invalidMirror.GitHubMirror);
+
+        var mirrorEmpty = new Setting { DownloadChannel = DownloadChannel.GitHubMirror, GitHubMirror = "" };
+        Configuration.CheckSetting(mirrorEmpty);
+        Assert.AreEqual(Constants.GitHubMirrorPresets[0], mirrorEmpty.GitHubMirror);
+
+        var mirrorInvalid = new Setting { DownloadChannel = DownloadChannel.GitHubMirror, GitHubMirror = "http://not-https.example" };
+        Configuration.CheckSetting(mirrorInvalid);
+        Assert.AreEqual(Constants.GitHubMirrorPresets[0], mirrorInvalid.GitHubMirror);
     }
 }

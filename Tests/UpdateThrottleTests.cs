@@ -206,4 +206,97 @@ public class UpdateThrottleTests
             tempDir.Delete(recursive: true);
         }
     }
+
+    [TestMethod]
+    public void DownloadNoticeFormatterHandlesProxyBlockGroupingAndScopes()
+    {
+        var labels = new DownloadNoticeLabels(
+            ProxyBlockedTitle: "Proxy scene not connected",
+            ProxyBlockedMessage: "Connect a scene or switch channel.",
+            CheckFailedTitle: "Check failed",
+            SingleFailedTitleFormat: "{0} check failed",
+            MultiFailedTitleFormat: "{0} checks failed",
+            RateLimitTitle: "GitHub API rate limit",
+            NameSeparator: "、",
+            CauseSeparator: "：");
+
+        var blocked = DownloadNoticeFormatter.FormatCoreTabNotice(
+            proxyChannelBlocked: true,
+            [("Netch", "ignored"), ("sing-box", "ignored")],
+            totalItems: 7,
+            rateLimitMessage: "ignored",
+            labels);
+        Assert.IsNotNull(blocked);
+        Assert.AreEqual("Proxy scene not connected", blocked.Title);
+        Assert.AreEqual("Connect a scene or switch channel.", blocked.Message);
+        Assert.IsTrue(blocked.ShowDownloadSettingsAction);
+
+        var allSame = DownloadNoticeFormatter.FormatCoreTabNotice(
+            proxyChannelBlocked: false,
+            [
+                ("Netch", "Timeout"),
+                ("sing-box", "Timeout"),
+                ("Xray-core", "Timeout"),
+                ("Mihomo", "Timeout"),
+                ("tun2socks", "Timeout"),
+                ("WinTUN", "Timeout"),
+                ("pcap2socks", "Timeout")
+            ],
+            totalItems: 7,
+            rateLimitMessage: null,
+            labels);
+        Assert.IsNotNull(allSame);
+        Assert.AreEqual("Check failed", allSame.Title);
+        Assert.AreEqual("Timeout", allSame.Message);
+        Assert.IsFalse(allSame.ShowDownloadSettingsAction);
+
+        var single = DownloadNoticeFormatter.FormatCoreTabNotice(
+            proxyChannelBlocked: false,
+            [("sing-box", "Timeout")],
+            totalItems: 7,
+            rateLimitMessage: null,
+            labels);
+        Assert.IsNotNull(single);
+        Assert.AreEqual("sing-box check failed", single.Title);
+        Assert.AreEqual("Timeout", single.Message);
+
+        var twoSame = DownloadNoticeFormatter.FormatCoreTabNotice(
+            proxyChannelBlocked: false,
+            [("sing-box", "Timeout"), ("WinTUN", "Timeout")],
+            totalItems: 7,
+            rateLimitMessage: null,
+            labels);
+        Assert.IsNotNull(twoSame);
+        Assert.AreEqual("2 checks failed", twoSame.Title);
+        Assert.AreEqual("sing-box、WinTUN：Timeout", twoSame.Message);
+
+        var mixed = DownloadNoticeFormatter.FormatCoreTabNotice(
+            proxyChannelBlocked: false,
+            [("Netch", "HTTP 502"), ("sing-box", "Timeout"), ("WinTUN", "Timeout")],
+            totalItems: 7,
+            rateLimitMessage: null,
+            labels);
+        Assert.IsNotNull(mixed);
+        Assert.AreEqual("3 checks failed", mixed.Title);
+        Assert.AreEqual($"Netch：HTTP 502{Environment.NewLine}sing-box、WinTUN：Timeout", mixed.Message);
+        Assert.IsFalse(mixed.Message.Contains("。 · ", StringComparison.Ordinal));
+
+        var scopeBlocked = DownloadNoticeFormatter.FormatSingleScopeNotice(true, "Tree truncated", null, labels);
+        Assert.IsNotNull(scopeBlocked);
+        Assert.IsTrue(scopeBlocked.ShowDownloadSettingsAction);
+
+        var scopeError = DownloadNoticeFormatter.FormatSingleScopeNotice(false, "Tree truncated", "Rate limited", labels);
+        Assert.IsNotNull(scopeError);
+        Assert.AreEqual("Check failed", scopeError.Title);
+        Assert.AreEqual("Tree truncated", scopeError.Message);
+        Assert.IsFalse(scopeError.ShowDownloadSettingsAction);
+
+        var rateOnly = DownloadNoticeFormatter.FormatSingleScopeNotice(false, null, "Rate limit resets at 21:00.", labels);
+        Assert.IsNotNull(rateOnly);
+        Assert.AreEqual("GitHub API rate limit", rateOnly.Title);
+        Assert.AreEqual("Rate limit resets at 21:00.", rateOnly.Message);
+
+        Assert.IsNull(DownloadNoticeFormatter.FormatCoreTabNotice(false, [], 7, null, labels));
+        Assert.IsNull(DownloadNoticeFormatter.FormatSingleScopeNotice(false, null, null, labels));
+    }
 }

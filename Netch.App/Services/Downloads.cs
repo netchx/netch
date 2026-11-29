@@ -90,13 +90,22 @@ internal static partial class Downloads
     public static DateTimeOffset? LastPacSynchronized => _pacManifest.SynchronizedAt;
     public static Release? AppRelease { get; private set; }
     public static Asset? AppAsset { get; private set; }
+    public static Release? EligibleAppRelease =>
+        AppRelease is { } r && (!r.prerelease || Global.Settings.CheckBetaUpdate) ? r : null;
+    public static bool IsAppUpdateAvailable =>
+        EligibleAppRelease is { } release && AppAsset != null && IsNewer(release.tag_name, UpdateChecker.Version);
     public static DateTimeOffset? RateLimitResetUtc { get; private set; }
     public static bool IsApiRateLimited => RateLimitResetUtc is { } reset && reset > DateTimeOffset.UtcNow;
     public static List<DownloadEntry> History { get; } = ReadJson<List<DownloadEntry>>(HistoryPath) ?? [];
     public static bool Checking { get; private set; }
     public static bool Applying { get; private set; }
+    public static bool IsProxyChannelBlocked =>
+        _proxyChannelBlocked && Global.Settings.DownloadChannel == DownloadChannel.Proxy && MainController.Socks5Server == null;
+    public static void ClearProxyChannelBlocked() => _proxyChannelBlocked = false;
     public static int PendingPacCount => PacRuleService.RemotePresets.Count(IsPacUpdateAvailable);
-    public static int PendingCount => Rules.Count + Cores.Count(core => AvailableCore(core) != null) + PendingPacCount;
+    public static int PendingCount =>
+        Rules.Count + Cores.Count(core => AvailableCore(core) != null) + (IsAppUpdateAvailable ? 1 : 0) + PendingPacCount;
+    private static bool _proxyChannelBlocked;
     private static readonly Dictionary<CorePackage, DateTime> CoreChecked = [];
     private static readonly object CacheLock = new();
     private static readonly UpdateCacheStore CacheStore = new(Path.Combine(Configuration.DataDirectoryFullName, "update-cache.json"));
@@ -252,10 +261,20 @@ internal static partial class Downloads
         if (Checking || Applying)
             return;
         Checking = true;
+        _proxyChannelBlocked = false;
         Errors.Clear();
         Changed?.Invoke();
         try
         {
+            if (Global.Settings.DownloadChannel == DownloadChannel.Proxy && MainController.Socks5Server == null)
+            {
+                var versions = await Task.WhenAll(Cores.Select(ReadVersionAsync));
+                for (var i = 0; i < Cores.Length; i++)
+                    Installed[Cores[i]] = versions[i];
+                _proxyChannelBlocked = true;
+                return;
+            }
+
             var results = await Task.WhenAll(Cores.Select(async core =>
             {
                 var version = await ReadVersionAsync(core);
@@ -282,9 +301,7 @@ internal static partial class Downloads
                 }
                 else if (result.Error != null)
                 {
-                    Errors[result.Core.Name] = CoreChecked.TryGetValue(result.Core, out var last)
-                        ? Helpers.Ui.TF("Last verified {0:g}. {1}", "上次确认于 {0:g}。{1}", last, result.Error)
-                        : Helpers.Ui.TF("Version unavailable. {0}", "暂无法确认版本。{0}", result.Error);
+                    Errors[result.Core.Name] = result.Error;
                 }
             }
             var rulesTask = CheckRulesAsync();
@@ -373,11 +390,80 @@ internal static partial class Downloads
 
     private static async Task<bool> FetchLatestApplicationAsync()
     {
+        if (Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror)
+        {
+            string? rateLimitError = null;
+            try
+            {
+                var apiUrl = $"https://api.github.com/repos/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases/latest";
+                var apiResult = await FetchApiCachedAsync(apiUrl);
+                rateLimitError = apiResult.RateLimitError;
+                if (apiResult.Body != null)
+                {
+                    var release = JsonSerializer.Deserialize<Release>(apiResult.Body);
+                    if (release != null && !release.draft && !string.IsNullOrWhiteSpace(release.tag_name))
+                    {
+                        AppRelease = release;
+                        AppAsset = UpdateChecker.SelectReleaseAsset(AppRelease.assets, UpdateChecker.IsSelfContained);
+                        if (IsNewer(AppRelease.tag_name, UpdateChecker.Version) && AppAsset == null)
+                            Errors[UpdateChecker.Name] = Helpers.Ui.T("This release has no WinUI x64 package.", "该版本未提供 WinUI x64 安装包。");
+
+                        lock (CacheLock)
+                        {
+                            _cache.AppRelease = new CachedAppReleaseEntry
+                            {
+                                TagName = AppRelease.tag_name,
+                                HtmlUrl = AppRelease.html_url ?? $"https://github.com/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases/tag/{AppRelease.tag_name}",
+                                Prerelease = AppRelease.prerelease,
+                                AssetName = AppAsset?.name,
+                                AssetDownloadUrl = AppAsset?.browser_download_url,
+                                CheckedAtUtc = DateTimeOffset.UtcNow
+                            };
+                        }
+                        return true;
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidDataException or JsonException)
+            {
+                Log.Debug(ex, "Mirror API lookup for Netch latest release failed, falling back to redirect");
+            }
+
+            try
+            {
+                if (await FetchLatestApplicationFromRedirectAsync(preserveExistingOnUnresolved: true))
+                {
+                    if (rateLimitError != null && !Errors.ContainsKey(UpdateChecker.Name))
+                        Errors[UpdateChecker.Name] = rateLimitError;
+                    return true;
+                }
+            }
+            catch (Exception) when (rateLimitError != null)
+            {
+                Errors[UpdateChecker.Name] = rateLimitError;
+                return false;
+            }
+
+            if (rateLimitError != null && !Errors.ContainsKey(UpdateChecker.Name))
+                Errors[UpdateChecker.Name] = rateLimitError;
+            else if (!Errors.ContainsKey(UpdateChecker.Name))
+                Errors[UpdateChecker.Name] = "GitHub did not resolve the latest release tag.";
+            return false;
+        }
+
+        return await FetchLatestApplicationFromRedirectAsync(preserveExistingOnUnresolved: false);
+    }
+
+    private static async Task<bool> FetchLatestApplicationFromRedirectAsync(bool preserveExistingOnUnresolved)
+    {
         using var client = CreateClient();
         var prefix = $"https://github.com/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases";
         using var page = await client.GetAsync(Request(prefix + "/latest"), HttpCompletionOption.ResponseHeadersRead);
         if (page.StatusCode == HttpStatusCode.NotFound)
         {
+            if (preserveExistingOnUnresolved)
+                return false;
+
             AppRelease = null;
             AppAsset = null;
             lock (CacheLock)
@@ -390,6 +476,9 @@ internal static partial class Downloads
         if (finalUri == null || string.IsNullOrWhiteSpace(tag)
             || !finalUri.AbsolutePath.TrimEnd('/').EndsWith($"/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases/tag/{tag}", StringComparison.OrdinalIgnoreCase))
         {
+            if (preserveExistingOnUnresolved)
+                return false;
+
             // Repository may only contain prereleases right now.
             AppRelease = null;
             AppAsset = null;
@@ -469,19 +558,54 @@ internal static partial class Downloads
     {
         try
         {
-            using var client = CreateClient();
-            using var response = await client.GetAsync(Request($"{PacRuleService.ReleasesUrl}/latest"), HttpCompletionOption.ResponseHeadersRead);
-            response.EnsureSuccessStatusCode();
-            var finalUri = response.RequestMessage?.RequestUri;
-            var tag = finalUri?.Segments.LastOrDefault()?.Trim('/');
-            if (finalUri == null || string.IsNullOrWhiteSpace(tag)
-                || !finalUri.AbsolutePath.TrimEnd('/').EndsWith($"/{PacRuleService.Repository}/releases/tag/{tag}", StringComparison.OrdinalIgnoreCase))
+            string? rateLimitError = null;
+            if (Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror)
             {
-                throw new InvalidDataException("GitHub did not resolve the latest PAC release tag.");
+                try
+                {
+                    var apiUrl = $"https://api.github.com/repos/{PacRuleService.Repository}/releases/latest";
+                    var apiResult = await FetchApiCachedAsync(apiUrl);
+                    rateLimitError = apiResult.RateLimitError;
+                    if (apiResult.Body != null)
+                    {
+                        var release = JsonSerializer.Deserialize<Release>(apiResult.Body);
+                        var apiTag = release?.tag_name?.Trim();
+                        if (release != null && !release.draft && !string.IsNullOrWhiteSpace(apiTag))
+                        {
+                            RemotePacVersion = apiTag;
+                            return true;
+                        }
+                    }
+                }
+                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidDataException or JsonException)
+                {
+                    Log.Debug(ex, "Mirror API lookup for PAC latest release failed, falling back to redirect");
+                }
             }
 
-            RemotePacVersion = tag;
-            return true;
+            try
+            {
+                using var client = CreateClient();
+                using var response = await client.GetAsync(Request($"{PacRuleService.ReleasesUrl}/latest"), HttpCompletionOption.ResponseHeadersRead);
+                response.EnsureSuccessStatusCode();
+                var finalUri = response.RequestMessage?.RequestUri;
+                var tag = finalUri?.Segments.LastOrDefault()?.Trim('/');
+                if (finalUri == null || string.IsNullOrWhiteSpace(tag)
+                    || !finalUri.AbsolutePath.TrimEnd('/').EndsWith($"/{PacRuleService.Repository}/releases/tag/{tag}", StringComparison.OrdinalIgnoreCase))
+                {
+                    throw new InvalidDataException("GitHub did not resolve the latest PAC release tag.");
+                }
+
+                RemotePacVersion = tag;
+                if (rateLimitError != null)
+                    Errors["PAC"] = rateLimitError;
+                return true;
+            }
+            catch (Exception) when (rateLimitError != null)
+            {
+                Errors["PAC"] = rateLimitError;
+                return false;
+            }
         }
         catch (Exception e)
         {
@@ -714,6 +838,52 @@ internal static partial class Downloads
 
     private static async Task<UpdateChoice> FetchLatestCoreAsync(CorePackage core)
     {
+        if (Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror)
+        {
+            string? rateLimitError = null;
+            try
+            {
+                var apiUrl = $"https://api.github.com/repos/{core.Repo}/releases/latest";
+                var apiResult = await FetchApiCachedAsync(apiUrl);
+                rateLimitError = apiResult.RateLimitError;
+                if (apiResult.Body != null)
+                {
+                    var release = JsonSerializer.Deserialize<Release>(apiResult.Body);
+                    if (release != null && !release.draft && !string.IsNullOrWhiteSpace(release.tag_name))
+                    {
+                        if (SelectCoreChoices(core, [release]).FirstOrDefault() is { } matched)
+                            return matched;
+
+                        var tag = release.tag_name.Trim();
+                        var version = tag.TrimStart('v', 'V');
+                        var prefix = $"https://github.com/{core.Repo}/releases";
+                        var url = $"{prefix}/download/{tag}/{core.Asset(version)}";
+                        using var verifyClient = CreateClient();
+                        await VerifyAssetAsync(verifyClient, url);
+                        return new UpdateChoice(version, url, release.html_url ?? $"{prefix}/tag/{tag}");
+                    }
+                }
+            }
+            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidDataException or JsonException)
+            {
+                Log.Debug(ex, "Mirror API lookup for {Core} latest release failed, falling back to redirect", core.Name);
+            }
+
+            try
+            {
+                return await FetchLatestCoreFromRedirectAsync(core);
+            }
+            catch (Exception) when (rateLimitError != null)
+            {
+                throw new InvalidOperationException(rateLimitError);
+            }
+        }
+
+        return await FetchLatestCoreFromRedirectAsync(core);
+    }
+
+    private static async Task<UpdateChoice> FetchLatestCoreFromRedirectAsync(CorePackage core)
+    {
         using var client = CreateClient();
         var prefix = $"https://github.com/{core.Repo}/releases";
         using var page = await client.GetAsync(Request(prefix + "/latest"), HttpCompletionOption.ResponseHeadersRead);
@@ -820,6 +990,10 @@ internal static partial class Downloads
 
         response.EnsureSuccessStatusCode();
         var body = await response.Content.ReadAsStringAsync();
+        var trimmedBody = body.AsSpan().TrimStart();
+        if (trimmedBody.IsEmpty || (trimmedBody[0] != '{' && trimmedBody[0] != '['))
+            throw new InvalidDataException("GitHub API returned an unexpected non-JSON response.");
+
         var etag = response.Headers.ETag?.ToString();
         if (string.IsNullOrWhiteSpace(etag) && response.Headers.TryGetValues("ETag", out var etags))
             etag = etags.FirstOrDefault();
@@ -844,7 +1018,7 @@ internal static partial class Downloads
         {
             var server = MainController.Socks5Server;
             if (server == null)
-                throw new InvalidOperationException(Helpers.Ui.T("Connect a scene to use the current proxy.", "请先连接场景，再通过当前代理下载。"));
+                throw new InvalidOperationException(Helpers.Ui.T("Connect a scene to use the current proxy.", "请先连接场景，以通过当前代理检查更新或下载。"));
             proxy = WebUtil.BuildSocks5ProxyUri(server);
         }
         var client = WebUtil.CreateHttpClient(proxyServer: proxy);

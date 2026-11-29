@@ -389,7 +389,7 @@
   "Confirm your first scene": "确认你的第一个场景",
   "Conflict": "冲突",
   "Congestion control": "拥塞控制",
-  "Connect a scene to use the current proxy.": "请先连接场景，再通过当前代理下载。",
+  "Connect a scene to use the current proxy.": "请先连接场景，以通过当前代理检查更新或下载。",
   "Connect this scene after sign-in": "开机后自动连接此场景",
   "Copy share link": "复制分享链接",
   "Cores": "核心",
@@ -1106,5 +1106,15 @@
   "click to sort ascending": "点击切换升序",
   "click to sort descending": "点击切换降序",
   "click to reset": "点击恢复默认排序",
-  "{0}: {1} ({2})": "{0}：{1}（{2}）"
+  "{0}: {1} ({2})": "{0}：{1}（{2}）",
+  "Proxy scene not connected": "未连接代理场景",
+  "Download channel is set to Current proxy. Connect a scene, or switch to Direct or a GitHub mirror.": "当前下载通道为「通过当前代理」，请先连接场景，或切换为直连 / 镜像。",
+  "Download settings": "下载设置",
+  "Check failed": "检查失败",
+  "{0} check failed": "{0} 检查失败",
+  "{0} checks failed": "{0} 项检查失败",
+  "GitHub API rate limit": "GitHub API 速率限制",
+  "{0} updates (includes app)": "{0} 个更新（含主程序）",
+  "Up to date": "已是最新",
+  "Update cores ({0})": "更新核心 ({0})"
 }

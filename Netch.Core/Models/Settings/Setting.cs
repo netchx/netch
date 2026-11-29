@@ -212,6 +212,8 @@ public class Setting
 
     public string GitHubMirror { get; set; } = "";
 
+    public List<string> CustomGitHubMirrors { get; set; } = new();
+
     public string ModeRepository { get; set; } = "netchx/netch";
 
     public string ModeBranch { get; set; } = "v2";

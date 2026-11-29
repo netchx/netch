@@ -4,6 +4,7 @@ using System.Text.Json.Serialization;
 using Netch.Enums;
 using Netch.JsonConverter;
 using Netch.Models;
+using Netch.Services;
 
 namespace Netch.Utils;
 
@@ -193,6 +194,19 @@ public static class Configuration
             raw => EndpointPresetHelper.TryParseStunEndpoint(raw, out var host, out var port)
                 ? EndpointPresetHelper.FormatStunEndpoint(host, port)
                 : null);
+
+        settings.GitHubMirror = GitHubRateLimitPolicy.TryNormalizeHttpsUrl(settings.GitHubMirror, out var normalizedMirror)
+            ? normalizedMirror
+            : string.Empty;
+        if (settings.DownloadChannel == DownloadChannel.GitHubMirror && settings.GitHubMirror.Length == 0)
+            settings.GitHubMirror = Constants.GitHubMirrorPresets[0];
+
+        settings.CustomGitHubMirrors = EndpointPresetHelper.NormalizeCustomList(
+            settings.CustomGitHubMirrors,
+            Constants.GitHubMirrorPresets,
+            raw => GitHubRateLimitPolicy.TryNormalizeHttpsUrl(raw, out var norm) ? norm : null);
+        if (settings.GitHubMirror.Length > 0)
+            EndpointPresetHelper.RecordCustomValue(settings.CustomGitHubMirrors, Constants.GitHubMirrorPresets, settings.GitHubMirror);
 
         if (settings.AutoCheckUpdateIntervalHours < 0)
         {
