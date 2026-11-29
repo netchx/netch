@@ -94,9 +94,11 @@ public sealed partial class AboutPage : Page
         reopen.Padding = new Thickness(7, 4, 7, 4);
         var footer = Center(Row(reopen, Caption("·  © Netch contributors")));
         var cards = TwoColumns(Card(diag, 14), Card(credits, 14), new GridLength(1, GridUnitType.Star));
-        var layout = Body(heading, cards, new Border(), footer);
-        layout.RowDefinitions[2].Height = new GridLength(1, GridUnitType.Star);
-        layout.RowDefinitions[3].Height = GridLength.Auto;
+        var content = Stack(heading, cards);
+        content.Spacing = 11;
+        var layout = Body(Scroll(content, rightGutter: 0), footer);
+        layout.RowDefinitions[0].Height = new GridLength(1, GridUnitType.Star);
+        layout.RowDefinitions[1].Height = GridLength.Auto;
         Content = Ui.Page(layout);
     }
 

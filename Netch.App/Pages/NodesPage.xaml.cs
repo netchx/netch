@@ -371,7 +371,7 @@ public sealed partial class NodesPage : Page
         if (margin.HasValue)
             grid.Margin = margin.Value;
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.35, GridUnitType.Star) });
-        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.75, GridUnitType.Star) });
+        grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.75, GridUnitType.Star), MinWidth = 128 });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(66) });
         grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(72) });
         return grid;

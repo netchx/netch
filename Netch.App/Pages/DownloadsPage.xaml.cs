@@ -425,11 +425,19 @@ public sealed partial class DownloadsPage : Page
         var heading = Stack(Text(s.ModeRepository, 15, true), Caption($"{s.ModeBranch} · {s.ModeRepositoryPath}" +
                 (Downloads.RemoteTree.Length >= 7 ? $" · {Downloads.RemoteTree[..7]}" : "")),
             Caption(TF("{0} local · {1} remote", "本地 {0} 个 · 远端 {1} 个", Global.Modes.Count, Downloads.RemoteRuleCount)));
-        heading.Spacing = 1;
+        heading.Spacing = 3;
         var changeSource = AsyncButton(T("Change source", "更换来源"), ChangeSourceAsync);
         changeSource.IsEnabled = Downloads.ActiveTransfer == null && !Downloads.Applying && !Downloads.Checking;
         var card = Card(Split(heading, changeSource));
-        card.Padding = new Thickness(13, 8, 13, 8);
+        card.Padding = new Thickness(13, 10, 13, 10);
+        if (Downloads.Rules.Count == 0)
+        {
+            var message = Downloads.LastChecked == null
+                ? T("Check for updates to load online rules.", "检查更新以读取在线规则。")
+                : T("No rule updates.", "没有可同步的规则。");
+            return Body(card, EmptyStateCard(message));
+        }
+
         var list = new StackPanel();
         foreach (var group in Downloads.Rules.GroupBy(rule => rule.Kind).OrderBy(group => group.Key))
         {
@@ -625,9 +633,6 @@ public sealed partial class DownloadsPage : Page
             }
             UpdateGroup();
         }
-        if (list.Children.Count == 0)
-            list.Children.Add(Caption(Downloads.LastChecked == null ? T("Check for updates to load online rules.", "检查更新以读取在线规则。")
-                : T("No rule updates.", "没有可同步的规则。")));
         return Body(card, Card(Scroll(list), 2));
     }
 
@@ -642,10 +647,10 @@ public sealed partial class DownloadsPage : Page
             Caption(branchInfo),
             Caption(T("Proxy list, GFWList, and China direct domain lists for WebProxy PAC.",
                 "网页代理 PAC 使用的海外代理、精简 GFW 与中国大陆直连域名表。")));
-        heading.Spacing = 1;
+        heading.Spacing = 3;
         var openRepo = Button(T("Open repository", "打开仓库"), () => Utils.Utils.Open(Downloads.RemotePacReleaseUrl));
         var sourceCard = Card(Split(heading, openRepo));
-        sourceCard.Padding = new Thickness(13, 8, 13, 8);
+        sourceCard.Padding = new Thickness(13, 10, 13, 10);
 
         var rows = new StackPanel
         {
@@ -777,6 +782,9 @@ public sealed partial class DownloadsPage : Page
 
     private FrameworkElement HistoryPane()
     {
+        if (Downloads.History.Count == 0)
+            return EmptyStateCard(T("No downloads yet.", "暂无下载记录。"));
+
         var rows = new ListView { Padding = new Thickness(0, 0, Ui.ScrollBarGutter, 0) };
         foreach (var item in Downloads.History)
             rows.Items.Add(new ListViewItem
@@ -785,9 +793,15 @@ public sealed partial class DownloadsPage : Page
                 Content = Split(Stack(Text($"{item.Name} · {item.Version}"), Caption(item.Message ?? "")),
                     Caption($"{item.Time:g} · {(item.Success ? T("Completed", "完成") : T("Incomplete", "未完成"))}"))
             });
-        if (rows.Items.Count == 0)
-            rows.Items.Add(Caption(T("No downloads yet.", "暂无下载记录。")));
         return Card(rows, 4);
+    }
+
+    private static Border EmptyStateCard(string message)
+    {
+        var caption = Caption(message);
+        caption.VerticalAlignment = VerticalAlignment.Top;
+        caption.TextWrapping = TextWrapping.Wrap;
+        return Card(caption);
     }
 
     private async Task ChangeSourceAsync()
