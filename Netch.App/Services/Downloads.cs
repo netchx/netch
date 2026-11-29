@@ -2,7 +2,6 @@ using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.IO.Compression;
 using System.Net;
-using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
@@ -124,16 +123,11 @@ internal static partial class Downloads
     private static string HistoryPath => Path.Combine(Configuration.DataDirectoryFullName, "downloads.json");
     private static string BaseRulesPath => Path.Combine(ModeService.Instance.ModeDirectoryFullName, ModeService.ManifestFileName);
     private static string PacManifestPath => Path.Combine(PacRuleService.GetUserRuleDirectory(), ModeService.ManifestFileName);
-    private static string SourceKey => $"{Global.Settings.ModeRepository}/{Global.Settings.ModeBranch}/{Global.Settings.ModeRepositoryPath}";
-    private static RuleManifest _manifest = ReadJson<RuleManifest>(BaseRulesPath) ?? new();
+    private static string SourceKey => ModeRuleSource.IsCurrent(Global.Settings)
+        ? ModeRuleSource.Key
+        : $"{Global.Settings.ModeRepository}/{Global.Settings.ModeBranch}/{Global.Settings.ModeRepositoryPath}";
+    private static ModeRuleManifest _manifest = ReadJson<ModeRuleManifest>(BaseRulesPath) ?? new();
     private static PacManifest _pacManifest = ReadJson<PacManifest>(PacManifestPath) ?? new();
-    private sealed record RuleManifest
-    {
-        public string? Source { get; set; }
-        public DateTimeOffset? SynchronizedAt { get; set; }
-        public Dictionary<string, string> Blobs { get; init; } = new(StringComparer.OrdinalIgnoreCase);
-    }
-
     private sealed record PacManifest
     {
         public DateTimeOffset? SynchronizedAt { get; set; }
@@ -1105,7 +1099,7 @@ internal static partial class Downloads
         RemoteRuleCount = files.Length;
         var next = new List<RuleChange>();
         if (_manifest.Source != SourceKey)
-            _manifest = new RuleManifest { Source = SourceKey };
+            _manifest = new ModeRuleManifest { Source = SourceKey };
         foreach (var (path, sha) in files)
         {
             var (raw, normalized) = LocalBlobs(path);
@@ -1136,7 +1130,7 @@ internal static partial class Downloads
     {
         if (Rules.FirstOrDefault(change => change.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) is { } rule)
             return rule.Kind == RuleChangeKind.Conflict ? ModeOrigin.Modified : ModeOrigin.Update;
-        if (_manifest.Blobs.TryGetValue(path, out var baseline))
+        if (_manifest.Source == SourceKey && _manifest.Blobs.TryGetValue(path, out var baseline))
         {
             var (raw, normalized) = LocalBlobs(path);
             return baseline == raw || baseline == normalized ? ModeOrigin.Bundled : ModeOrigin.Modified;
@@ -1147,30 +1141,11 @@ internal static partial class Downloads
     private static string? LocalBlob(string path)
     {
         var fullPath = ModeService.Instance.GetFullPath(path);
-        return File.Exists(fullPath) ? BlobId(File.ReadAllBytes(fullPath)) : null;
+        return File.Exists(fullPath) ? ModeRuleSource.GitBlobId(File.ReadAllBytes(fullPath)) : null;
     }
 
-    private static (string? Raw, string? Normalized) LocalBlobs(string path)
-    {
-        var fullPath = ModeService.Instance.GetFullPath(path);
-        if (!File.Exists(fullPath))
-            return (null, null);
-        var bytes = File.ReadAllBytes(fullPath);
-        var raw = BlobId(bytes);
-        // Windows checkout can expand LF to CRLF while GitHub keeps the original text blob.
-        if (!bytes.AsSpan().Contains((byte)'\r'))
-            return (raw, raw);
-        var lf = Encoding.Latin1.GetString(bytes).Replace("\r\n", "\n", StringComparison.Ordinal);
-        return (raw, BlobId(Encoding.Latin1.GetBytes(lf)));
-    }
-
-    internal static string BlobId(byte[] bytes)
-    {
-        using var hash = IncrementalHash.CreateHash(HashAlgorithmName.SHA1);
-        hash.AppendData(Encoding.ASCII.GetBytes($"blob {bytes.Length}\0"));
-        hash.AppendData(bytes);
-        return Convert.ToHexStringLower(hash.GetHashAndReset());
-    }
+    private static (string? Raw, string? Normalized) LocalBlobs(string path) =>
+        ModeRuleSource.ReadBlobs(ModeService.Instance.GetFullPath(path));
 
     public static void SourceChanged()
     {
@@ -1211,7 +1186,7 @@ internal static partial class Downloads
             foreach (var (rule, action) in selection.Where(item => item.Action != ConflictAction.Keep))
             {
                 var bytes = await client.GetByteArrayAsync(Request(RuleUrl(rule.Path)));
-                if (BlobId(bytes) != rule.Sha)
+                if (ModeRuleSource.GitBlobId(bytes) != rule.Sha)
                     throw new InvalidDataException($"The remote rule changed. Check for updates again: {rule.Path}");
                 ready.Add((rule, action, bytes));
             }

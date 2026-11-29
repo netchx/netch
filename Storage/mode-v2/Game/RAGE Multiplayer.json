@@ -1,0 +1,30 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "cef_process.exe",
+    "ragemp_game_ui.exe",
+    "ragemp_ui.exe",
+    "ragemp-server.exe",
+    "ragemp_v.exe",
+    "updater.exe",
+    "GTA5.exe",
+    "PlayGTAV.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "RAGE Multiplayer"
+  }
+}

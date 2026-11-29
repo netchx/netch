@@ -1,0 +1,27 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "gta_sa.exe",
+    "CEFLauncher.exe",
+    "wow64_helper.exe",
+    "MTA Server.exe",
+    "Multi Theft Auto.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "Multi Theft Auto (MTA)"
+  }
+}

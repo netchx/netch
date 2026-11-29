@@ -1,0 +1,26 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "gta_sa.exe",
+    "rcon.exe",
+    "samp.exe",
+    "samp_debug.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "San Andreas Multiplayer (SA-MP)"
+  }
+}

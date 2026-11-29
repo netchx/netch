@@ -230,12 +230,8 @@ public static class Configuration
         if (string.IsNullOrWhiteSpace(settings.WebProxy.DefaultBypass))
             settings.WebProxy.DefaultBypass = WebProxyConfig.DefaultBypassValue;
 
-        if (string.Equals(settings.ModeRepository, "netchx/netch", StringComparison.OrdinalIgnoreCase) &&
-            string.Equals(settings.ModeBranch, "main", StringComparison.Ordinal) &&
-            string.Equals(settings.ModeRepositoryPath, "Storage/mode", StringComparison.Ordinal))
-        {
-            settings.ModeBranch = "v2";
-        }
+        if (ModeRuleSource.IsLegacy(settings) && settings.ModeBranch == "main")
+            settings.ModeBranch = ModeRuleSource.Branch;
 
         NormalizeDelaySettings(settings);
     }

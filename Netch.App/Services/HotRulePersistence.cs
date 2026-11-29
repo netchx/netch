@@ -32,7 +32,7 @@ internal static class HotRulePersistence
         if (Path.GetExtension(mode.FullName).Equals(".txt", StringComparison.OrdinalIgnoreCase))
             return ModeSaveKind.LegacyTxt;
 
-        var origin = Downloads.Origin(mode.FullName);
+        var origin = Downloads.Origin(SceneService.GetModeId(mode));
         return origin is ModeOrigin.Bundled or ModeOrigin.Update or ModeOrigin.Modified
             ? ModeSaveKind.BuiltInJson
             : ModeSaveKind.CustomJson;

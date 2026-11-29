@@ -129,16 +129,6 @@ jobs:
           )
           foreach ($target in $targets) {
             $winuiPackage = Join-Path $PWD $target.Directory
-            $modeRoot = Join-Path $winuiPackage 'mode'
-            $modes = @(Get-ChildItem -LiteralPath $modeRoot -File -Recurse | Where-Object Extension -In '.txt','.json')
-            $ids = @($modes.FullName | git hash-object --no-filters --stdin-paths)
-            if ($LASTEXITCODE -ne 0 -or $modes.Count -ne $ids.Count) { throw 'Mode manifest generation failed.' }
-            $blobs = [ordered]@{}
-            for ($i = 0; $i -lt $modes.Count; $i++) {
-              $blobs[[IO.Path]::GetRelativePath($modeRoot, $modes[$i].FullName)] = $ids[$i]
-            }
-            @{ Source='netchx/netch/v2/Storage/mode'; Blobs=$blobs } | ConvertTo-Json -Depth 4 |
-              Set-Content -LiteralPath (Join-Path $modeRoot '.manifest.json') -Encoding utf8
             $sevenZipPath = Join-Path $PWD "$($target.PackageName).7z"
             if (Test-Path -LiteralPath $sevenZipPath) {
               Remove-Item -Force -LiteralPath $sevenZipPath
@@ -197,6 +187,10 @@ jobs:
             'If you are running `2.0.0`, install [2.1.1](https://github.com/${{ github.repository }}/releases/tag/2.1.1) before updating in-app, or extract an archive for this release manually.'
             ''
             '从要求外置运行时 DLL 的旧版目录版升级时，请手动解压便携包。 / When upgrading from an older directory-based build with external runtime DLLs, extract either portable archive manually.'
+            ''
+            '应用内升级会在新版首次启动时迁移本地内置模式。手动升级请解压到新位置，将旧安装的 `mode/` 和 `data/` 复制到新位置并替换这两个目录，再启动新版。旧安装目录可保留用于回退。'
+            ''
+            'In-app updates migrate installed bundled modes on first launch. To update manually, extract the new package to a separate folder, replace its `mode/` and `data/` with copies from the old installation, and start the new app. Keep the old installation for rollback.'
             ''
             '## SHA256'
             ''

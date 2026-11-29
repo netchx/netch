@@ -1,0 +1,25 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "\\\\Launcher.exe",
+    "RemoteCrashSender.exe",
+    "Warframe.x64.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "Warframe"
+  }
+}

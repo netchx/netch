@@ -1,0 +1,7 @@
+{
+  "type": "ShareMode",
+  "argument": "--preset uu",
+  "remark": {
+    "en": "[pcap2socks] UU(172.24.?.?) Preset"
+  }
+}

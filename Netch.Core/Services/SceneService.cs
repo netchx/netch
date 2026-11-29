@@ -12,9 +12,10 @@ public static class SceneService
     ///     On the first start, migrates legacy <see cref="Setting.Profiles" /> into scenes. Needs servers and modes loaded.
     /// </summary>
     /// <returns>True when scenes were created and the configuration should be saved.</returns>
-    public static bool Initialize()
+    public static bool Initialize() => Initialize(Global.Settings, Global.Modes, GetModeId);
+
+    internal static bool Initialize(Setting settings, IReadOnlyList<Mode> modes, Func<Mode, string> getModeId)
     {
-        var settings = Global.Settings;
         if (settings.Scenes != null)
         {
             foreach (var scene in settings.Scenes)
@@ -25,21 +26,27 @@ public static class SceneService
             return false;
         }
 
-        var scenes = settings.Profiles.OrderBy(p => p.Index).Select(FromProfile).ToList();
+        var scenes = settings.Profiles.OrderBy(p => p.Index).Select(profile =>
+        {
+            var server = settings.Server.FirstOrDefault(s => s.Remarks == profile.ServerRemark);
+            var mode = modes.FirstOrDefault(m => m.Remark.Any(r => r.Value == profile.ModeRemark));
+            var name = profile.ProfileName.IsNullOrWhiteSpace() ? profile.ModeRemark : profile.ProfileName;
+            return CreateScene(name, mode, server, getModeId);
+        }).ToList();
         settings.Scenes = scenes;
         var hasSelection = settings.ServerComboBoxSelectedIndex >= 0 || settings.ModeComboBoxSelectedIndex >= 0;
-        if (settings.Server.Count == 0 || Global.Modes.Count == 0 || (!settings.StartWhenOpened && !hasSelection))
+        if (settings.Server.Count == 0 || modes.Count == 0 || (!settings.StartWhenOpened && !hasSelection))
             return true;
 
         var server = settings.Server[LegacySelectionIndex(settings.ServerComboBoxSelectedIndex, settings.Server.Count)];
-        var mode = Global.Modes[LegacySelectionIndex(settings.ModeComboBoxSelectedIndex, Global.Modes.Count)];
-        var modeId = GetModeId(mode);
+        var mode = modes[LegacySelectionIndex(settings.ModeComboBoxSelectedIndex, modes.Count)];
+        var modeId = getModeId(mode);
         var selected = scenes.Find(scene => scene.ServerId == server.Id &&
             scene.GetEffectiveModeIds().Count == 1 &&
             scene.UsesMode(modeId));
         if (selected == null)
         {
-            selected = CreateScene(mode.i18NRemark.ValueOrDefault() ?? Path.GetFileNameWithoutExtension(modeId), mode, server);
+            selected = CreateScene(mode.i18NRemark.ValueOrDefault() ?? Path.GetFileNameWithoutExtension(modeId), mode, server, getModeId);
             scenes.Add(selected);
         }
 
@@ -49,15 +56,7 @@ public static class SceneService
 
     private static int LegacySelectionIndex(int index, int count) => index >= 0 && index < count ? index : 0;
 
-    private static Scene FromProfile(Profile profile)
-    {
-        var server = Global.Settings.Server.FirstOrDefault(s => s.Remarks == profile.ServerRemark);
-        var mode = Global.Modes.FirstOrDefault(m => m.Remark.Any(r => r.Value == profile.ModeRemark));
-
-        return CreateScene(profile.ProfileName.IsNullOrWhiteSpace() ? profile.ModeRemark : profile.ProfileName, mode, server);
-    }
-
-    private static Scene CreateScene(string name, Mode? mode, Server? server)
+    private static Scene CreateScene(string name, Mode? mode, Server? server, Func<Mode, string> getModeId)
     {
         var scene = new Scene
         {
@@ -71,7 +70,7 @@ public static class SceneService
             },
             ServerId = server?.Id ?? string.Empty
         };
-        scene.SetModeIds(mode == null ? Array.Empty<string>() : [GetModeId(mode)]);
+        scene.SetModeIds(mode == null ? Array.Empty<string>() : [getModeId(mode)]);
         return scene;
     }
 

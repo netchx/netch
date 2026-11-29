@@ -1,0 +1,28 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "Battle.net Launcher.exe",
+    "BlizzardError.exe",
+    "Loader64.exe",
+    "SystemSurvey.exe",
+    "Battle.net.exe",
+    "Agent.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "Battle"
+  }
+}

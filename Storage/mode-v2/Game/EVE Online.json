@@ -1,0 +1,30 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "eve.exe",
+    "exefile.exe",
+    "LogServer.exe",
+    "evelauncher.exe",
+    "fixpermissions.exe",
+    "LogLite.exe",
+    "QtWebEngineProcess.exe",
+    "updater.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "EVE Online"
+  }
+}

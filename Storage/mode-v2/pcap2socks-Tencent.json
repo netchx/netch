@@ -1,0 +1,7 @@
+{
+  "type": "ShareMode",
+  "argument": "--preset tencent",
+  "remark": {
+    "en": "[pcap2socks] Tencent(10.6.0.1) Preset"
+  }
+}

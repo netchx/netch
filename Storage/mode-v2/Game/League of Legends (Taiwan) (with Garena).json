@@ -1,0 +1,42 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "wow_helper.exe",
+    "CrashReporter.exe",
+    "GarenaTV.exe",
+    "gxxapphelper.exe",
+    "gxxcef.exe",
+    "gxxsvc.exe",
+    "gxxsvcrev.exe",
+    "gxxupdate.exe",
+    "overlayhelper.exe",
+    "capturehelper.exe",
+    "uninst.exe",
+    "voiceassist.exe",
+    "Garena.exe",
+    "BsSndRpt.exe",
+    "League of Legends.exe",
+    "LeagueCrashHandler.exe",
+    "jpatch.exe",
+    "LeagueClient.exe",
+    "LeagueClientUx.exe",
+    "LeagueClientUxRender.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "League of Legends (Taiwan) (with Garena)"
+  }
+}

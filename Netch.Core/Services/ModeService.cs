@@ -14,6 +14,8 @@ public class ModeService
 
     public string ModeDirectoryFullName => Path.Combine(Global.NetchDir, "mode");
 
+    public IReadOnlyDictionary<string, string>? LegacyIncludes { get; set; }
+
     public string GetRelativePath(string fullName)
     {
         var length = ModeDirectoryFullName.Length;
@@ -31,50 +33,52 @@ public class ModeService
     public void Load(bool completeSceneDefaults = false)
     {
         Global.Modes.Clear();
-        LoadCore(ModeDirectoryFullName);
+        Global.Modes.AddRange(ReadModes(ModeDirectoryFullName, LegacyIncludes));
         if (completeSceneDefaults)
             foreach (var mode in Global.Modes)
                 ModeHelper.CompleteSceneDefaults(mode);
-        // Sort() would refresh the combo box as well; populate it only once.
-        SortCollection();
         AppEvents.RaiseModesChanged();
     }
 
-    private void LoadCore(string modeDirectory)
+    internal static List<Mode> ReadModes(string root, IReadOnlyDictionary<string, string>? aliases = null)
     {
-        foreach (var directory in Directory.GetDirectories(modeDirectory))
-            LoadCore(directory);
+        var modes = new List<Mode>();
+        LoadCore(root);
+        modes.Sort(CompareModes);
+        return modes;
 
-        // skip Directory with a disabled file in
-        if (File.Exists(Path.Combine(modeDirectory, Constants.DisableModeDirectoryFileName)))
-            return;
-
-        foreach (var file in Directory.GetFiles(modeDirectory))
+        void LoadCore(string modeDirectory)
         {
-            if (Path.GetFileName(file).Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase))
-                continue;
+            foreach (var directory in Directory.GetDirectories(modeDirectory))
+                LoadCore(directory);
 
-            try
+            // The marker disables files in this directory; subdirectories are checked separately.
+            if (File.Exists(Path.Combine(modeDirectory, Constants.DisableModeDirectoryFileName)))
+                return;
+
+            foreach (var file in Directory.GetFiles(modeDirectory))
             {
-                Global.Modes.Add(ModeHelper.LoadMode(file));
-            }
-            catch (NotSupportedException)
-            {
-                // ignored
-            }
-            catch (Exception e)
-            {
-                Log.Warning(e, "Load mode \"{FileName}\" failed", file);
+                if (Path.GetFileName(file).Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                try
+                {
+                    modes.Add(ModeHelper.LoadMode(file, root, aliases));
+                }
+                catch (NotSupportedException)
+                {
+                    // ignored
+                }
+                catch (Exception e)
+                {
+                    Log.Warning(e, "Load mode \"{FileName}\" failed", file);
+                }
             }
         }
     }
 
-    private static void SortCollection()
-    {
-        // TODO better sort need to discuss
-        // TODO replace Mode Collection type
-        Global.Modes.Sort((a, b) => string.Compare(a.i18NRemark, b.i18NRemark, StringComparison.Ordinal));
-    }
+    private static int CompareModes(Mode a, Mode b) =>
+        string.Compare(a.i18NRemark, b.i18NRemark, StringComparison.Ordinal);
 
     public void Add(Mode mode)
     {
@@ -88,7 +92,7 @@ public class ModeService
 
     public void Sort()
     {
-        SortCollection();
+        Global.Modes.Sort(CompareModes);
         AppEvents.RaiseModesChanged();
     }
 

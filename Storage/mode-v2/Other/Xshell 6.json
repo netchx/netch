@@ -1,0 +1,32 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "CrashSender.exe",
+    "installanchorservice.exe",
+    "LiveUpdate.exe",
+    "nsregister.exe",
+    "RealCmdModule.exe",
+    "SessionConverter.exe",
+    "Xagent.exe",
+    "Xshell.exe",
+    "XshellCore.exe",
+    "Xtransport.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "Xshell 6"
+  }
+}

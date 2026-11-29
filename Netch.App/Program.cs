@@ -55,6 +55,17 @@ public static class Program
         Bootstrap.RecoverStaleSystemProxy();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => SystemProxyStateStore.RecoverStaleState();
         i18N.Load(Global.Settings.Language);
+        try
+        {
+            ModeService.Instance.LegacyIncludes = ModeRuleUpgrade.ApplyAsync().GetAwaiter().GetResult();
+        }
+        catch (Exception ex)
+        {
+            Log.Error(ex, "Could not finish the mode rule migration");
+            PInvoke.MessageBox(HWND.Null, ex.Message, "Netch",
+                MESSAGEBOX_STYLE.MB_OK | MESSAGEBOX_STYLE.MB_ICONERROR);
+            return;
+        }
         Bootstrap.LogEnvironmentAsync().Forget();
 
         WinRT.ComWrappersSupport.InitializeComWrappers();

@@ -21,13 +21,17 @@ public static class ModeHelper
         JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.Never;
     }
 
-    public static Mode LoadMode(string file)
+    public static Mode LoadMode(string file) =>
+        LoadMode(file, ModeService.Instance.ModeDirectoryFullName, ModeService.Instance.LegacyIncludes);
+
+    internal static Mode LoadMode(string file, string modeRoot, IReadOnlyDictionary<string, string>? aliases = null,
+        Action<string>? onTextRead = null)
     {
         if (file.EndsWith(".json", StringComparison.OrdinalIgnoreCase))
             return LoadJsonMode(file);
 
         if (file.EndsWith(".txt", StringComparison.OrdinalIgnoreCase))
-            return ReadTxtMode(file, new HashSet<string>(StringComparer.OrdinalIgnoreCase));
+            return ReadTxtMode(file, new HashSet<string>(StringComparer.OrdinalIgnoreCase), modeRoot, aliases, onTextRead);
 
         throw new NotSupportedException();
     }
@@ -39,6 +43,8 @@ public static class ModeHelper
         mode.FullName = file;
         return mode;
     }
+
+    internal static byte[] SerializeMode(Mode mode) => JsonSerializer.SerializeToUtf8Bytes(mode, JsonSerializerOptions);
 
     public static void WriteFile(this Mode mode)
     {
@@ -87,19 +93,22 @@ public static class ModeHelper
             AttributesToSkip = FileAttributes.ReparsePoint
         }).Take(limit);
 
-    private static Mode ReadTxtMode(string file, HashSet<string> includes)
+    private static Mode ReadTxtMode(string file, HashSet<string> includes, string modeRoot,
+        IReadOnlyDictionary<string, string>? aliases, Action<string>? onTextRead)
     {
         file = Path.GetFullPath(file);
         if (!includes.Add(file))
             throw new FormatException($"Circular mode include: {Path.GetFileName(file)}.");
-        try { return ReadTxtModeCore(file, includes); }
+        try { return ReadTxtModeCore(file, includes, modeRoot, aliases, onTextRead); }
         finally { includes.Remove(file); }
     }
 
-    private static Mode ReadTxtModeCore(string file, HashSet<string> includes)
+    private static Mode ReadTxtModeCore(string file, HashSet<string> includes, string modeRoot,
+        IReadOnlyDictionary<string, string>? aliases, Action<string>? onTextRead)
     {
         Mode mode;
         var ls = File.ReadAllLines(file);
+        onTextRead?.Invoke(file);
         string modeTypeNum;
 
         if (ls.Length == 0 || !ls[0].StartsWith('#'))
@@ -138,7 +147,11 @@ public static class ModeHelper
                 var relativePath = l["#include ".Length..].Replace("<", "").Replace(">", "").Trim();
                 if (relativePath.EndsWith(".h", StringComparison.OrdinalIgnoreCase))
                     relativePath = relativePath[..^2] + ".txt";
-                includeMode = ReadTxtMode(ModeService.Instance.GetFullPath(relativePath), includes);
+                var includePath = Path.Combine(modeRoot, relativePath);
+                var includeId = Path.GetRelativePath(modeRoot, includePath);
+                includeMode = !File.Exists(includePath) && aliases != null && aliases.TryGetValue(includeId, out var replacement)
+                    ? LoadJsonMode(Path.Combine(modeRoot, replacement))
+                    : ReadTxtMode(includePath, includes, modeRoot, aliases, onTextRead);
             }
 
             switch (mode)

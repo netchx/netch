@@ -1,0 +1,31 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "wgc_api.exe",
+    "wgc.exe",
+    "WorldOfWarships.exe",
+    "WGCheck.exe",
+    "WargamingErrorMonitor.exe",
+    "WorldOfWarships64.exe",
+    "cef_browser_process.exe",
+    "cef_subprocess.exe",
+    "WorldOfWarships32.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "World Of Warships"
+  }
+}

@@ -102,6 +102,40 @@ function Test-OtherCoresCurrent {
 	return $true
 }
 
+function Copy-BundledModes {
+	param ([string] $ModeRoot, [string] $BinRoot)
+
+	$source = Join-Path $PSScriptRoot 'Storage\mode-v2'
+	Copy-Item -LiteralPath $source -Destination $ModeRoot -Recurse -Force
+	$modes = @(Get-ChildItem -LiteralPath $source -File -Recurse -Filter '*.json' | Sort-Object FullName)
+	if ($modes.Count -eq 0) {
+		throw 'No bundled JSON modes were found.'
+	}
+	# Hash the source through Git's text filters, as it is stored in the remote tree.
+	$sourcePaths = $modes | ForEach-Object { [IO.Path]::GetRelativePath($PSScriptRoot, $_.FullName).Replace('\', '/') }
+	$ids = @($sourcePaths | git -C $PSScriptRoot hash-object --stdin-paths)
+	if ($LASTEXITCODE -ne 0 -or $modes.Count -ne $ids.Count) {
+		throw 'Mode manifest generation failed.'
+	}
+	$blobs = [ordered]@{}
+	for ($i = 0; $i -lt $modes.Count; $i++) {
+		$blobs[[IO.Path]::GetRelativePath($source, $modes[$i].FullName)] = $ids[$i]
+	}
+
+	$legacyRoot = Join-Path $PSScriptRoot 'Storage\mode'
+	$paths = [ordered]@{}
+	foreach ($legacy in Get-ChildItem -LiteralPath $legacyRoot -File -Recurse -Filter '*.txt' | Sort-Object FullName) {
+		$old = [IO.Path]::GetRelativePath($legacyRoot, $legacy.FullName)
+		$paths[$old] = [IO.Path]::ChangeExtension($old, '.json')
+	}
+
+	$manifest = @{ Source = 'netchx/netch/v2/Storage/mode-v2'; Blobs = $blobs }
+	$manifest | ConvertTo-Json -Depth 4 |
+		Set-Content -LiteralPath (Join-Path $ModeRoot '.manifest.json') -Encoding utf8
+	@{ Manifest = $manifest; Paths = $paths } | ConvertTo-Json -Depth 5 |
+		Set-Content -LiteralPath (Join-Path $BinRoot 'mode-v2-upgrade.json') -Encoding utf8
+}
+
 function Test-ShouldBuild {
 	param ([string[]] $Files)
 
@@ -122,7 +156,7 @@ try {
 	Push-Location $OutputPath
 	try {
 		New-Item -ItemType Directory -Name 'bin' | Out-Null
-		Copy-Item -Recurse -Force '..\Storage\mode' '.'
+		Copy-BundledModes (Join-Path $PWD 'mode') (Join-Path $PWD 'bin')
 		Copy-Item -Force '..\Storage\stun.txt' 'bin'
 		Copy-Item -Force '..\Storage\nfdriver.sys' 'bin'
 		Copy-Item -Recurse -Force '..\Storage\sing_box' 'bin'

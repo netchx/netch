@@ -1,0 +1,41 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "EAProxyInstaller.exe",
+    "GetGameToken32.exe",
+    "GetGameToken64.exe",
+    "igoproxy.exe",
+    "igoproxy64.exe",
+    "EACoreServer.exe",
+    "Login.exe",
+    "MessageDlg.exe",
+    "OriginLegacyCLI.exe",
+    "OriginUninstall.exe",
+    "PatchProgress.exe",
+    "Origin.exe",
+    "OriginClientService.exe",
+    "OriginCrashReporter.exe",
+    "OriginER.exe",
+    "OriginThinSetupInternal.exe",
+    "OriginWebHelperService.exe",
+    "QtWebEngineProcess.exe",
+    "UpdateTool.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "Origin"
+  }
+}

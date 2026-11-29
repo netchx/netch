@@ -466,6 +466,7 @@ public class CoreAssets
     {
         var defaults = new Setting();
         Assert.AreEqual("v2", defaults.ModeBranch);
+        Assert.AreEqual("Storage/mode-v2", defaults.ModeRepositoryPath);
 
         var untouched = new Setting
         {

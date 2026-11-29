@@ -1,0 +1,28 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "Creative_Cloud_Set-Up.exe",
+    "Adobe CEF Helper.exe",
+    "Creative Cloud.exe",
+    "Setup.exe",
+    "Set-up.exe",
+    "HDHelper.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "Adobe Creative Cloud"
+  }
+}

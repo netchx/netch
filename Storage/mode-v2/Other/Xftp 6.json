@@ -1,0 +1,29 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": null,
+  "filterTCP": null,
+  "filterUDP": null,
+  "filterDNS": null,
+  "filterParent": null,
+  "icmpDelay": null,
+  "dnsProxy": null,
+  "handleOnlyDNS": null,
+  "dnsHost": null,
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "CrashSender.exe",
+    "installanchorservice.exe",
+    "LiveUpdate.exe",
+    "nsregister.exe",
+    "Xagent.exe",
+    "Xftp.exe",
+    "Xtransport.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "Xftp 6"
+  }
+}
