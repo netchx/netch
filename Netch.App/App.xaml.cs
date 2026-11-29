@@ -136,8 +136,31 @@ public partial class App : Application
         {
             var dataDir = Path.Combine(Global.NetchDir, "data");
             if (Directory.Exists(dataDir))
+            {
                 foreach (var probeFile in Directory.EnumerateFiles(dataDir, "probe-*.json"))
-                    File.Delete(probeFile);
+                {
+                    try
+                    {
+                        File.Delete(probeFile);
+                    }
+                    catch
+                    {
+                        // Best-effort cleanup of stale probe configs.
+                    }
+                }
+
+                foreach (var probeDir in Directory.EnumerateDirectories(dataDir, "probe-*"))
+                {
+                    try
+                    {
+                        Directory.Delete(probeDir, recursive: true);
+                    }
+                    catch
+                    {
+                        // Best-effort cleanup of stale probe directories.
+                    }
+                }
+            }
         }
         catch
         {

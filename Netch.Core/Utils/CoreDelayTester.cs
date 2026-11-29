@@ -296,12 +296,20 @@ public static class CoreDelayTester
         var dataDir = Path.Combine(Global.NetchDir, "data");
         var binDir = Path.Combine(Global.NetchDir, "bin");
         Directory.CreateDirectory(dataDir);
-        var configPath = Path.Combine(dataDir, $"probe-{coreKind.ToString().ToLowerInvariant()}-{Guid.NewGuid():N}.json");
+        var probeHomeDir = coreKind == CoreSelector.CoreKind.Mihomo
+            ? Path.Combine(dataDir, $"probe-mihomo-{Guid.NewGuid():N}")
+            : null;
+        var configPath = probeHomeDir != null
+            ? Path.Combine(probeHomeDir, "probe.json")
+            : Path.Combine(dataDir, $"probe-{coreKind.ToString().ToLowerInvariant()}-{Guid.NewGuid():N}.json");
 
         var needBisect = false;
         Process? process = null;
         try
         {
+            if (probeHomeDir != null)
+                Directory.CreateDirectory(probeHomeDir);
+
             await using (var fs = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read))
             {
                 await JsonSerializer.SerializeAsync(fs, configObject, Global.NewCustomJsonSerializerOptions(), ct);
@@ -309,7 +317,7 @@ public static class CoreDelayTester
 
             var arguments = coreKind switch
             {
-                CoreSelector.CoreKind.Mihomo => $"-d \"{dataDir}\" -f \"{configPath}\"",
+                CoreSelector.CoreKind.Mihomo => $"-d \"{probeHomeDir}\" -f \"{configPath}\"",
                 CoreSelector.CoreKind.Singbox => $"run --disable-color -c \"{configPath}\"",
                 CoreSelector.CoreKind.Xray => $"run -c \"{configPath}\"",
                 _ => throw new ArgumentOutOfRangeException(nameof(coreKind))
@@ -407,12 +415,19 @@ public static class CoreDelayTester
 
             try
             {
-                if (File.Exists(configPath))
+                if (probeHomeDir != null)
+                {
+                    if (Directory.Exists(probeHomeDir))
+                        Directory.Delete(probeHomeDir, recursive: true);
+                }
+                else if (File.Exists(configPath))
+                {
                     File.Delete(configPath);
+                }
             }
             catch
             {
-                // Best-effort cleanup of temp config file.
+                // Best-effort cleanup of temp config file or probe home directory.
             }
         }
 

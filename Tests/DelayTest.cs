@@ -617,6 +617,252 @@ public class DelayTest
         Assert.IsTrue(DelayStatus.IsValid(s2.Delay), $"Expected valid delay for s2, got {s2.Delay}");
     }
 
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task MihomoBatchProbeDisablesCacheDbAndSucceedsWhileSharedDataCacheIsLocked()
+    {
+        var sampleSocks = new SocksServer("127.0.0.1", 1080);
+        var buildCfg = InvokeStatic("Netch.Servers.MihomoConfig", "Build",
+            [typeof(Server), typeof(string), typeof(string), typeof(ushort)],
+            sampleSocks, "127.0.0.1", "127.0.0.1", AllocateClosedPort());
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(buildCfg, Netch.Global.NewCustomJsonSerializerOptions())))
+        {
+            var profile = doc.RootElement.GetProperty("profile");
+            Assert.IsFalse(profile.GetProperty("store-selected").GetBoolean());
+            Assert.IsFalse(profile.GetProperty("store-fake-ip").GetBoolean());
+        }
+
+        var batchCfg = InvokeStatic("Netch.Servers.MihomoConfig", "BuildBatchProbeConfig",
+            [typeof(IReadOnlyList<(string, Server, string)>), typeof(ushort), typeof(string)],
+            new List<(string, Server, string)> { ("n0", sampleSocks, "127.0.0.1") },
+            AllocateClosedPort(), "secret123");
+        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(batchCfg, Netch.Global.NewCustomJsonSerializerOptions())))
+        {
+            var profile = doc.RootElement.GetProperty("profile");
+            Assert.IsFalse(profile.GetProperty("store-selected").GetBoolean());
+            Assert.IsFalse(profile.GetProperty("store-fake-ip").GetBoolean());
+        }
+
+        var repoRoot = FindRepoRoot();
+        Assert.IsNotNull(repoRoot);
+        var mihomoExe = FindCoreExe(repoRoot, "mihomo.exe");
+        if (mihomoExe == null)
+            Assert.Inconclusive("Bundled mihomo.exe not found in repository.");
+
+        var utf8NoBom = new UTF8Encoding(false);
+        var cleanDir = Directory.CreateDirectory(Path.Combine(Path.GetTempPath(), $"netch-mihomo-clean-{Guid.NewGuid():N}"));
+        try
+        {
+            var cleanCfgPath = Path.Combine(cleanDir.FullName, "build.json");
+            await File.WriteAllTextAsync(cleanCfgPath, JsonSerializer.Serialize(buildCfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+            RunSchemaCheck(mihomoExe, $"-t -d \"{cleanDir.FullName}\" -f \"{cleanCfgPath}\"", "mihomo build");
+
+            using var cleanProc = new Process
+            {
+                StartInfo = new ProcessStartInfo(mihomoExe, $"-d \"{cleanDir.FullName}\" -f \"{cleanCfgPath}\"")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                }
+            };
+            var cleanReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            cleanProc.Start();
+            var cleanOutPump = DrainLinesAsync(cleanProc.StandardOutput, line =>
+            {
+                if (line.Contains("proxy listening at:", StringComparison.Ordinal))
+                    cleanReady.TrySetResult(true);
+            });
+            var cleanErrPump = DrainLinesAsync(cleanProc.StandardError, null);
+            try
+            {
+                using var cleanCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+                await cleanReady.Task.WaitAsync(cleanCts.Token);
+                await Task.Delay(200, cleanCts.Token);
+                Assert.IsFalse(File.Exists(Path.Combine(cleanDir.FullName, "cache.db")),
+                    "MihomoConfig.Build must not create cache.db when store-selected and store-fake-ip are disabled.");
+            }
+            finally
+            {
+                await StopProcessAsync(cleanProc, cleanOutPump, cleanErrPump);
+            }
+        }
+        finally
+        {
+            try
+            {
+                cleanDir.Delete(recursive: true);
+            }
+            catch
+            {
+                // Best-effort cleanup of temp directory.
+            }
+        }
+
+        var prop = typeof(CoreDelayTester).GetProperty("CoreExecutableResolver", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("CoreExecutableResolver property not found");
+        var coreKindType = typeof(CoreSelector).GetNestedType("CoreKind", BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("CoreSelector.CoreKind not found");
+        var testBatch = typeof(CoreDelayTester).GetMethod("TestBatchAsync", BindingFlags.Static | BindingFlags.NonPublic)
+            ?? throw new InvalidOperationException("CoreDelayTester.TestBatchAsync not found");
+
+        var param = Expression.Parameter(coreKindType, "kind");
+        var mihomoKind = (int)Enum.Parse(coreKindType, "Mihomo");
+        Func<int, string> resolveByInt = kind => kind == mihomoKind ? mihomoExe : string.Empty;
+        var resolverDelegate = Expression.Lambda(
+            prop.PropertyType,
+            Expression.Invoke(Expression.Constant(resolveByInt), Expression.Convert(param, typeof(int))),
+            param).Compile();
+
+        var dataDir = Path.Combine(Netch.Global.NetchDir, "data");
+        Directory.CreateDirectory(dataDir);
+        var cacheDbPath = Path.Combine(dataDir, "cache.db");
+        var hadCacheDb = File.Exists(cacheDbPath);
+        var lockCfgPath = Path.Combine(dataDir, $"test-lock-{Guid.NewGuid():N}.json");
+        var lockCfg = new Dictionary<string, object?>
+        {
+            ["log-level"] = "info",
+            ["mode"] = "rule",
+            ["ipv6"] = true,
+            ["listeners"] = new[] { new { name = "netch", type = "mixed", listen = "127.0.0.1", port = AllocateClosedPort().ToString(), udp = true } },
+            ["proxies"] = new[] { new Dictionary<string, object?> { ["name"] = "upstream", ["type"] = "socks5", ["server"] = "127.0.0.1", ["port"] = AllocateClosedPort(), ["udp"] = true } },
+            ["rules"] = new[] { "MATCH,upstream", "MATCH,REJECT" }
+        };
+
+        using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(30));
+        Process? lockProc = null;
+        Task? lockOutPump = null;
+        Task? lockErrPump = null;
+
+        try
+        {
+            await File.WriteAllTextAsync(lockCfgPath, JsonSerializer.Serialize(lockCfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+            await using var httpResponder = new LoopbackHttp204Server();
+            await using var socksBackend = new LoopbackSocks5Server();
+
+            lockProc = new Process
+            {
+                StartInfo = new ProcessStartInfo(mihomoExe, $"-d \"{dataDir}\" -f \"{lockCfgPath}\"")
+                {
+                    UseShellExecute = false,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    CreateNoWindow = true
+                }
+            };
+            var lockReady = new TaskCompletionSource<bool>(TaskCreationOptions.RunContinuationsAsynchronously);
+            lockProc.Start();
+            lockOutPump = DrainLinesAsync(lockProc.StandardOutput, line =>
+            {
+                if (line.Contains("proxy listening at:", StringComparison.Ordinal))
+                    lockReady.TrySetResult(true);
+            });
+            lockErrPump = DrainLinesAsync(lockProc.StandardError, null);
+
+            await lockReady.Task.WaitAsync(cts.Token);
+            var waitSw = Stopwatch.StartNew();
+            while (!IsFileLocked(cacheDbPath) && waitSw.ElapsedMilliseconds < 3000)
+                await Task.Delay(25, cts.Token);
+            Assert.IsTrue(IsFileLocked(cacheDbPath), "Lock-holding mihomo instance did not lock data\\cache.db");
+
+            var servers = Enumerable.Range(0, 24)
+                .Select(i => (Server)new SocksServer("127.0.0.1", socksBackend.Port) { Remarks = $"N{i}" })
+                .ToList();
+            var targets = servers.Select(s => (s, IPAddress.Loopback)).ToList();
+            var results = new ConcurrentDictionary<Server, int>();
+            using var sem = new SemaphoreSlim(16);
+            var validUri = new Uri($"http://127.0.0.1:{httpResponder.Port}/generate_204");
+
+            prop.SetValue(null, resolverDelegate);
+            var task = (Task)testBatch.Invoke(null, [
+                targets,
+                validUri,
+                3000,
+                false,
+                sem,
+                new Action<Server, int>((s, d) => results[s] = d),
+                cts.Token,
+                null!
+            ])!;
+            await task;
+
+            Assert.AreEqual(24, results.Count);
+            foreach (var server in servers)
+            {
+                Assert.IsTrue(results.TryGetValue(server, out var delay) && DelayStatus.IsValid(delay),
+                    $"Expected valid delay for {server.Remarks} while data\\cache.db is locked, got {results.GetValueOrDefault(server, int.MinValue)}");
+            }
+            Assert.IsFalse(Directory.EnumerateDirectories(dataDir, "probe-mihomo-*").Any(),
+                "Temporary Mihomo probe directories should be cleaned up after batch test.");
+        }
+        finally
+        {
+            prop.SetValue(null, null);
+            await StopProcessAsync(lockProc, lockOutPump, lockErrPump);
+            lockProc?.Dispose();
+            try { if (File.Exists(lockCfgPath)) File.Delete(lockCfgPath); } catch { }
+            if (!hadCacheDb)
+            {
+                try { if (File.Exists(cacheDbPath)) File.Delete(cacheDbPath); } catch { }
+            }
+        }
+    }
+
+    private static bool IsFileLocked(string path)
+    {
+        if (!File.Exists(path))
+            return false;
+
+        try
+        {
+            using var _ = new FileStream(path, FileMode.Open, FileAccess.ReadWrite, FileShare.None);
+            return false;
+        }
+        catch (IOException)
+        {
+            return true;
+        }
+    }
+
+    private static async Task StopProcessAsync(Process? process, Task? outPump, Task? errPump)
+    {
+        if (process != null)
+        {
+            try
+            {
+                if (!process.HasExited)
+                {
+                    process.Kill(entireProcessTree: true);
+                    using var exitCts = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                    await process.WaitForExitAsync(exitCts.Token);
+                }
+            }
+            catch
+            {
+                // Best-effort cleanup of test child process.
+            }
+        }
+
+        Task[] pumps = [.. new[] { outPump, errPump }.OfType<Task>()];
+        if (pumps.Length > 0)
+            await Task.WhenAny(Task.WhenAll(pumps), Task.Delay(TimeSpan.FromSeconds(3)));
+    }
+
+    private static async Task DrainLinesAsync(StreamReader reader, Action<string>? onLine)
+    {
+        try
+        {
+            string? line;
+            while ((line = await reader.ReadLineAsync()) != null)
+                onLine?.Invoke(line);
+        }
+        catch
+        {
+            // Process closed while draining output.
+        }
+    }
+
     private static async Task VerifyCoreBatchProbeAsync(
         string coreExe,
         string coreKind,

@@ -15,6 +15,7 @@ internal static class MihomoConfig
             ["log-level"] = "info",
             ["mode"] = "rule",
             ["ipv6"] = true,
+            ["profile"] = BuildProfile(),
             ["listeners"] = new[] { new { name = "netch", type = "mixed", listen, port = port.ToString(), udp = true } },
             ["proxies"] = new[] { BuildProxy(server, upstream) },
             ["rules"] = new[] { "MATCH,upstream", "MATCH,REJECT" }
@@ -40,6 +41,7 @@ internal static class MihomoConfig
             ["log-level"] = "info",
             ["mode"] = "rule",
             ["ipv6"] = true,
+            ["profile"] = BuildProfile(),
             ["listeners"] = new[]
             {
                 new
@@ -56,6 +58,12 @@ internal static class MihomoConfig
             ["rules"] = entries.Select(e => $"IN-USER,{e.Tag},{e.Tag}").Append("MATCH,REJECT").ToArray()
         };
     }
+
+    private static Dictionary<string, object?> BuildProfile() => new()
+    {
+        ["store-selected"] = false,
+        ["store-fake-ip"] = false
+    };
 
     internal static Dictionary<string, object?> BuildProxy(Server server, string upstream, string name = "upstream")
     {
