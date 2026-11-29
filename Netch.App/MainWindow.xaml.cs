@@ -110,7 +110,7 @@ public sealed partial class MainWindow : Window
             return;
         }
 
-        if (ContentFrame.CurrentSourcePageType == PageTypes[tag] || NavView.SelectedItem == item)
+        if (ContentFrame.CurrentSourcePageType == PageTypes[tag] || ReferenceEquals(NavView.SelectedItem, item))
             ContentFrame.Navigate(PageTypes[tag], parameter);
         else
         {

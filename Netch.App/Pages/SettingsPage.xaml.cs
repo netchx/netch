@@ -291,6 +291,12 @@ public sealed partial class SettingsPage : Page
         }, glyph: Icons.OpenFile);
         browseBtn.VerticalAlignment = VerticalAlignment.Bottom;
         var exeRow = Split(exeBox, browseBtn, 8);
+        var exeHint = Caption(T(
+            "Supports absolute paths or paths relative to the Netch directory.\nExample: bin\\SS-CLI.exe",
+            "支持绝对路径或相对于 Netch 所在目录的路径。\n例如：bin\\SS-CLI.exe"));
+        exeHint.TextWrapping = TextWrapping.Wrap;
+        var exePanel = Stack(exeRow, exeHint);
+        exePanel.Spacing = 5;
 
         var currentModes = CustomCoreHelper.GetSupportedModes(initialProtocol).ToArray();
         var initialMode = existing?.Mode ?? CustomCoreMode.CliArguments;
@@ -621,7 +627,7 @@ public sealed partial class SettingsPage : Page
 
         UpdateArgsPanelVisibility();
 
-        var editor = Stack(nameBox, protocolBox, exeRow, modeBox, argsPanel, defaultBox);
+        var editor = Stack(nameBox, protocolBox, exePanel, modeBox, argsPanel, defaultBox);
         editor.Width = XamlRoot?.Size.Width > 0 ? Math.Min(480, Math.Max(320, XamlRoot.Size.Width - 110)) : 480;
 
         CustomCore? candidate = null;
@@ -962,6 +968,8 @@ public sealed partial class SettingsPage : Page
     private static Border SettingRow(string iconGlyph, string title, UIElement control, string? description = null)
     {
         ((FrameworkElement)control).VerticalAlignment = VerticalAlignment.Center;
+        if (control is ToggleSwitch toggle)
+            AutomationProperties.SetName(toggle, title);
         return new Border
         {
             MinHeight = 46,

@@ -954,6 +954,7 @@
   "Framework-dependent": "يعتمد على إطار النظام",
   "External CLI": "CLI مخصّص",
   "CLI executable": "ملف تنفيذ CLI",
+  "Supports absolute paths or paths relative to the Netch directory.\nExample: bin\\SS-CLI.exe": "يدعم المسارات المطلقة أو المسارات النسبية إلى مجلد Netch.\nمثال: bin\\SS-CLI.exe",
   "CLI arguments": "وسائط تشغيل CLI",
   "Local SOCKS5 port": "منفذ SOCKS5 المحلي",
   "Enter the CLI executable path.": "أدخل مسار ملف تنفيذ CLI.",

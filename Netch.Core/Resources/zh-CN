@@ -955,6 +955,7 @@
   "Framework-dependent": "系统框架",
   "External CLI": "自定义 CLI",
   "CLI executable": "CLI 可执行文件",
+  "Supports absolute paths or paths relative to the Netch directory.\nExample: bin\\SS-CLI.exe": "支持绝对路径或相对于 Netch 所在目录的路径。\n例如：bin\\SS-CLI.exe",
   "CLI arguments": "CLI 启动参数",
   "Local SOCKS5 port": "本地 SOCKS5 端口",
   "Enter the CLI executable path.": "请输入 CLI 可执行文件路径。",

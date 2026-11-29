@@ -954,6 +954,7 @@
   "Framework-dependent": "Зависимая от среды",
   "External CLI": "Внешний CLI",
   "CLI executable": "Исполняемый файл CLI",
+  "Supports absolute paths or paths relative to the Netch directory.\nExample: bin\\SS-CLI.exe": "Поддерживаются абсолютные пути и пути относительно папки Netch.\nПример: bin\\SS-CLI.exe",
   "CLI arguments": "Аргументы CLI",
   "Local SOCKS5 port": "Локальный порт SOCKS5",
   "Enter the CLI executable path.": "Укажите путь к исполняемому файлу CLI.",
