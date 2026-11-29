@@ -264,7 +264,7 @@ public class EnvironmentCheckerTests
         Assert.Contains("Core files: Complete", diag);
         Assert.Contains("BFE service: Stopped", diag);
         Assert.Contains("Npcap: Not installed", diag);
-        Assert.Contains("VC++ 2015-2022 (x64): Not installed", diag);
+        Assert.Contains("VC++ v14 (x64): Not installed", diag);
     }
 
     [TestMethod]

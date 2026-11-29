@@ -96,7 +96,7 @@
 | --- | :---: | --- |
 | **自带框架版** `*-winui-x64-self-contained.zip / .7z`（推荐） | **零依赖** | 已内置 `.NET 10` 与 `Windows App SDK 2.7`，除**共享模式**外解压即用。 |
 | **系统框架版** `*-winui-x64-framework-dependent.zip / .7z` | **1 项** | 需先安装 **[.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)**（`winget install Microsoft.DotNet.Runtime.10`）。 |
-| **仅启用共享模式**（主机 / 局域网，两包均同） | **2 项** | 1. **[Npcap](https://npcap.com/)**：安装时**必须勾选 `Install Npcap in WinPcap API-compatible Mode`**。<br />2. **[VC++ 2015–2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)**（`winget install Microsoft.VCRedist.2015+.x64`），用于 `bin/pcap2socks.exe`。 |
+| **仅启用共享模式**（主机 / 局域网，两包均同） | **2 项** | 1. **[Npcap](https://npcap.com/)**：安装时**必须勾选 `Install Npcap in WinPcap API-compatible Mode`**。<br />2. **[VC++ v14 Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe)**（`winget install Microsoft.VCRedist.2015+.x64`），用于 `bin/pcap2socks.exe`。 |
 
 <a id="faq"></a>
 

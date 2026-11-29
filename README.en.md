@@ -96,7 +96,7 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 | --- | :---: | --- |
 | **Self-Contained** `*-winui-x64-self-contained.zip / .7z` (Recommended) | **None** | Bundles `.NET 10` and `Windows App SDK 2.7`. Extract and run (except **Share Mode**). |
 | **Framework-Dependent** `*-winui-x64-framework-dependent.zip / .7z` | **1** | Requires **[.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)** (`winget install Microsoft.DotNet.Runtime.10`). |
-| **Share Mode Only** (Console / LAN, applies to both packages) | **2** | 1. **[Npcap](https://npcap.com/)**: You **must check `Install Npcap in WinPcap API-compatible Mode`** during setup.<br />2. **[VC++ 2015–2022 Redistributable (x64)](https://aka.ms/vs/17/release/vc_redist.x64.exe)** (`winget install Microsoft.VCRedist.2015+.x64`), required by `bin/pcap2socks.exe`. |
+| **Share Mode Only** (Console / LAN, applies to both packages) | **2** | 1. **[Npcap](https://npcap.com/)**: You **must check `Install Npcap in WinPcap API-compatible Mode`** during setup.<br />2. **[VC++ v14 Redistributable (x64)](https://aka.ms/vc14/vc_redist.x64.exe)** (`winget install Microsoft.VCRedist.2015+.x64`), required by `bin/pcap2socks.exe`. |
 
 <a id="faq"></a>
 

@@ -121,7 +121,7 @@ public static class EnvironmentChecker
 {
     public const int MinimumWindowsBuild = 17763;
     public const string NpcapDownloadUrl = "https://npcap.com/";
-    public const string VcRedistX64DownloadUrl = "https://aka.ms/vs/17/release/vc_redist.x64.exe";
+    public const string VcRedistX64DownloadUrl = "https://aka.ms/vc14/vc_redist.x64.exe";
     public const string DotNet10DesktopDownloadUrl = "https://dotnet.microsoft.com/download/dotnet/10.0";
 
     private const string MihomoFile = "bin\\mihomo.exe";
@@ -342,7 +342,7 @@ public static class EnvironmentChecker
         sb.AppendLine($"{i18N.Translate("BFE service")}: {FormatBfeStatus(report.IsBfeRunning)}");
         sb.AppendLine($"CPU AVX2 (x86-64-v3): {(report.SupportsAvx2V3 ? i18N.Translate("Supported") : i18N.Translate("Unsupported"))}");
         sb.AppendLine($"Npcap: {FormatNpcapStatus(report.Npcap)}");
-        sb.Append($"VC++ 2015-2022 (x64): {(report.HasVcRedistX64 ? i18N.Translate("Installed") : i18N.Translate("Not installed"))}");
+        sb.Append($"VC++ v14 (x64): {(report.HasVcRedistX64 ? i18N.Translate("Installed") : i18N.Translate("Not installed"))}");
         return sb.ToString();
     }
 
@@ -488,8 +488,8 @@ public static class EnvironmentChecker
                         issues.Add(new DependencyIssue(
                             "vcredist_x64_missing",
                             DependencyScope.ShareMode,
-                            i18N.Translate("Missing Visual C++ 2015-2022 Redistributable (x64)"),
-                            i18N.Translate("pcap2socks.exe requires VCRUNTIME140.dll from Microsoft Visual C++ 2015-2022 Redistributable (x64)."),
+                            i18N.Translate("Missing Visual C++ v14 Redistributable (x64)"),
+                            i18N.Translate("pcap2socks.exe requires VCRUNTIME140.dll from Microsoft Visual C++ v14 Redistributable (x64)."),
                             DependencyActionKind.OpenUrl,
                             i18N.Translate("Download runtime"),
                             VcRedistX64DownloadUrl));
