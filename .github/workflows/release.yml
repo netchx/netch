@@ -139,9 +139,6 @@ jobs:
             }
             @{ Source='netchx/netch/v2/Storage/mode'; Blobs=$blobs } | ConvertTo-Json -Depth 4 |
               Set-Content -LiteralPath (Join-Path $modeRoot '.manifest.json') -Encoding utf8
-            $zipPath = Join-Path $PWD "$($target.PackageName).zip"
-            [IO.Compression.ZipFile]::CreateFromDirectory($winuiPackage, $zipPath, [IO.Compression.CompressionLevel]::SmallestSize, $false)
-
             $sevenZipPath = Join-Path $PWD "$($target.PackageName).7z"
             if (Test-Path -LiteralPath $sevenZipPath) {
               Remove-Item -Force -LiteralPath $sevenZipPath
@@ -154,7 +151,7 @@ jobs:
             finally {
               Pop-Location
             }
-            Write-Host "Packaged $($target.PackageName).zip ($([math]::Round((Get-Item -LiteralPath $zipPath).Length / 1MB, 2)) MB) and $($target.PackageName).7z ($([math]::Round((Get-Item -LiteralPath $sevenZipPath).Length / 1MB, 2)) MB)"
+            Write-Host "Packaged $($target.PackageName).7z ($([math]::Round((Get-Item -LiteralPath $sevenZipPath).Length / 1MB, 2)) MB)"
           }
 
       - name: Release notes
@@ -175,9 +172,7 @@ jobs:
             $notes = "## 更新内容 / What's Changed`n`n详见 [README 更新日志](https://github.com/${{ github.repository }}#更新日志) / See the [README changelog](https://github.com/${{ github.repository }}#更新日志) for details."
           }
 
-          $scZipHash = (Get-FileHash "$scPkg.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           $sc7zHash = (Get-FileHash "$scPkg.7z" -Algorithm SHA256).Hash.ToLowerInvariant()
-          $fddZipHash = (Get-FileHash "$fddPkg.zip" -Algorithm SHA256).Hash.ToLowerInvariant()
           $fdd7zHash = (Get-FileHash "$fddPkg.7z" -Algorithm SHA256).Hash.ToLowerInvariant()
 
           $lines = @(
@@ -185,17 +180,21 @@ jobs:
             ''
             '## 下载与启动 / Download & Launch'
             ''
-            "- **自带框架版（推荐）**：下载 ``$scPkg.7z``（体积更小，推荐使用，``2.1.1+`` 应用内更新默认使用）或 ``$scPkg.zip``（Windows 原生解压 / 供 ``2.0.0`` 应用内更新），已内置 ``.NET 10`` 与 Windows App SDK 运行时，开箱即用。"
-            "- **系统框架版（更轻量）**：下载 ``$fddPkg.7z`` 或 ``$fddPkg.zip``，复用系统 **.NET 10 Runtime (x64)**（仍内置 Windows App SDK）；未安装时请先获取 [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)。"
+            "- **自带框架版（推荐）**：下载 ``$scPkg.7z``，内置 ``.NET 10`` 与 Windows App SDK 运行时。"
+            "- **系统框架版（更轻量）**：下载 ``$fddPkg.7z``，内置 Windows App SDK，需系统已安装 [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)。"
             ''
             '1. 两个版本均为单文件便携包，请完整解压并保留压缩包内的目录结构（包括 `bin/`、`mode/`、`logging/`、`data/` 与 `licenses/`）。'
             '2. 右键 `Netch.App.exe`，选择“以管理员身份运行”。'
             ''
-            "- **Self-contained (recommended)**: Download ``$scPkg.7z`` (smaller download, recommended, default for ``2.1.1+`` in-app updates) or ``$scPkg.zip`` (native Windows extraction / in-app updates from ``2.0.0``) with bundled ``.NET 10`` and Windows App SDK runtimes."
-            "- **Framework-dependent (lightweight)**: Download ``$fddPkg.7z`` or ``$fddPkg.zip`` to use the system **.NET 10 Runtime (x64)** (Windows App SDK remains bundled); install [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) if needed."
+            "- **Self-contained (recommended)**: Download ``$scPkg.7z`` with bundled ``.NET 10`` and Windows App SDK runtimes."
+            "- **Framework-dependent (lightweight)**: Download ``$fddPkg.7z`` with the Windows App SDK bundled. It requires [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) on your system."
             ''
             '1. Both archives are single-file portable bundles; extract the entire archive while preserving its directory layout (`bin/`, `mode/`, `logging/`, `data/`, and `licenses/`).'
             '2. Right-click `Netch.App.exe` and choose **Run as administrator**.'
+            ''
+            '从 `2.0.0` 升级时，请先安装 [2.1.1](https://github.com/${{ github.repository }}/releases/tag/2.1.1)，再使用应用内更新，或直接手动解压本版发行包。'
+            ''
+            'If you are running `2.0.0`, install [2.1.1](https://github.com/${{ github.repository }}/releases/tag/2.1.1) before updating in-app, or extract an archive for this release manually.'
             ''
             '从要求外置运行时 DLL 的旧版目录版升级时，请手动解压便携包。 / When upgrading from an older directory-based build with external runtime DLLs, extract either portable archive manually.'
             ''
@@ -203,8 +202,6 @@ jobs:
             ''
             '| 文件 / File | SHA256 |'
             '| --- | --- |'
-            "| ``$scPkg.zip`` | ``$scZipHash`` |"
-            "| ``$fddPkg.zip`` | ``$fddZipHash`` |"
             "| ``$scPkg.7z`` | ``$sc7zHash`` |"
             "| ``$fddPkg.7z`` | ``$fdd7zHash`` |"
             ''
@@ -224,7 +221,7 @@ jobs:
           prerelease: ${{ contains(github.ref, '-') }}
           draft: false
           body_path: release-notes.md
-          files: ${{ env.WINUI_SELF_CONTAINED_PACKAGE_NAME }}.zip
+          files: ${{ env.WINUI_SELF_CONTAINED_PACKAGE_NAME }}.7z
 
       - name: Upload additional release assets
         if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
@@ -232,10 +229,5 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          $extraAssets = @(
-            "${{ env.WINUI_SELF_CONTAINED_PACKAGE_NAME }}.7z"
-            "${{ env.WINUI_FRAMEWORK_DEPENDENT_PACKAGE_NAME }}.zip"
-            "${{ env.WINUI_FRAMEWORK_DEPENDENT_PACKAGE_NAME }}.7z"
-          )
-          gh release upload "${{ github.ref_name }}" @extraAssets --repo "${{ github.repository }}" --clobber
+          gh release upload "${{ github.ref_name }}" "$Env:WINUI_FRAMEWORK_DEPENDENT_PACKAGE_NAME.7z" --repo "${{ github.repository }}" --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Uploading additional release assets failed.' }
