@@ -1,11 +1,14 @@
 #nullable enable
 using System;
+using System.Collections.Generic;
 using System.IO;
 using System.IO.Compression;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Text;
+using System.Threading;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch.Services;
 
@@ -113,7 +116,9 @@ public class UpdateThrottleTests
             }
 
             var zipOut = Path.Combine(tempDir.FullName, "out-zip");
-            UpdateArchiveExtractor.ExtractToDirectory(zipPath, zipOut);
+            var zipProgress = new List<ArchiveExtractProgress>();
+            UpdateArchiveExtractor.ExtractToDirectory(zipPath, zipOut, new ExtractionProgress(zipProgress.Add));
+            AssertExtractionProgress(zipProgress, 3);
             Assert.AreEqual("zip-app-payload", File.ReadAllText(Path.Combine(zipOut, "Netch.App.exe")));
             Assert.AreEqual("zip-nfdriver-payload", File.ReadAllText(Path.Combine(zipOut, "bin", "nfdriver.sys")));
             Assert.AreEqual("zip-cronet-payload", File.ReadAllText(Path.Combine(zipOut, "bin", "sing_box", "libcronet.dll")));
@@ -123,7 +128,9 @@ public class UpdateThrottleTests
             File.WriteAllBytes(sevenZipPath, sevenZipBytes);
 
             var sevenZipOut = Path.Combine(tempDir.FullName, "out-7z");
-            UpdateArchiveExtractor.ExtractToDirectory(sevenZipPath, sevenZipOut);
+            var sevenZipProgress = new List<ArchiveExtractProgress>();
+            UpdateArchiveExtractor.ExtractToDirectory(sevenZipPath, sevenZipOut, new ExtractionProgress(sevenZipProgress.Add));
+            AssertExtractionProgress(sevenZipProgress, 4);
             Assert.AreEqual("app-exe-payload", File.ReadAllText(Path.Combine(sevenZipOut, "Netch.App.exe")));
             Assert.AreEqual("nfdriver-payload", File.ReadAllText(Path.Combine(sevenZipOut, "bin", "nfdriver.sys")));
             Assert.AreEqual("redirector-payload", File.ReadAllText(Path.Combine(sevenZipOut, "bin", "Redirector.bin")));
@@ -151,6 +158,119 @@ public class UpdateThrottleTests
             var entry = archive.CreateEntry(entryName);
             using var writer = new StreamWriter(entry.Open(), new UTF8Encoding(false));
             writer.Write(content);
+        }
+
+        static void AssertExtractionProgress(List<ArchiveExtractProgress> progress, int total)
+        {
+            Assert.IsTrue(progress.Any(value => value.CurrentEntry == "Netch.App.exe"));
+            Assert.IsTrue(progress.Zip(progress.Skip(1), (a, b) => a.Percent <= b.Percent).All(value => value));
+            Assert.AreEqual(100, progress[^1].Percent);
+            Assert.AreEqual(total, progress[^1].ProcessedEntries);
+        }
+    }
+
+    [TestMethod]
+    public void UpdateArchiveExtractionHonorsCancellationAndRejectsTraversal()
+    {
+        var temp = Directory.CreateTempSubdirectory("netch-archive-cancel-test-");
+        try
+        {
+            var archivePath = Path.Combine(temp.FullName, "update.zip");
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Create))
+            {
+                using var entry = archive.CreateEntry("app.exe").Open();
+                entry.Write([1, 2, 3]);
+            }
+
+            var output = Path.Combine(temp.FullName, "output");
+            using var cancellation = new CancellationTokenSource();
+            Assert.ThrowsExactly<OperationCanceledException>(() =>
+                UpdateArchiveExtractor.ExtractToDirectory(archivePath, output,
+                    new ExtractionProgress(_ => cancellation.Cancel()), cancellation.Token));
+            Assert.IsFalse(File.Exists(Path.Combine(output, "app.exe")));
+
+            using (var archive = ZipFile.Open(archivePath, ZipArchiveMode.Update))
+            {
+                using var entry = archive.CreateEntry("../outside").Open();
+                entry.WriteByte(1);
+            }
+            Assert.ThrowsExactly<InvalidDataException>(() => UpdateArchiveExtractor.ExtractToDirectory(archivePath, output));
+            Assert.IsFalse(File.Exists(Path.Combine(temp.FullName, "outside")));
+        }
+        finally
+        {
+            temp.Delete(recursive: true);
+        }
+    }
+
+    [TestMethod]
+    public async Task UpdateStreamTimesOutAndRejectsTruncation()
+    {
+        var transfer = new UpdateStreamTransfer(TimeSpan.FromMilliseconds(50));
+        using var stalled = new PausableReadStream();
+        using var target = new MemoryStream();
+        await Assert.ThrowsExactlyAsync<TimeoutException>(() =>
+            transfer.CopyAsync(stalled, target, null, _ => { }, CancellationToken.None));
+
+        using var truncated = new MemoryStream([1, 2]);
+        await Assert.ThrowsExactlyAsync<IOException>(() =>
+            transfer.CopyAsync(truncated, target, 3, _ => { }, CancellationToken.None));
+    }
+
+    [TestMethod]
+    public async Task UpdateStreamSuspendsIdleTimeoutWhilePausedAndCanCancel()
+    {
+        var transfer = new UpdateStreamTransfer(TimeSpan.FromMilliseconds(100));
+        using var source = new PausableReadStream(transfer.TogglePause);
+        using var target = new MemoryStream();
+        using var cancellation = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+        var copy = transfer.CopyAsync(source, target, null, _ => { }, cancellation.Token);
+
+        await Task.Delay(250, cancellation.Token);
+        Assert.IsTrue(transfer.IsPaused);
+        Assert.IsFalse(copy.IsCompleted);
+        cancellation.Cancel();
+        await Assert.ThrowsAsync<OperationCanceledException>(() => copy);
+    }
+
+    [TestMethod]
+    public async Task UpdateStreamClampsProgressAndReportsReceivedBytes()
+    {
+        var transfer = new UpdateStreamTransfer(TimeSpan.FromSeconds(1));
+        using var source = new DelayedReadStream();
+        using var target = new MemoryStream();
+        var progress = new List<UpdateStreamProgress>();
+        await transfer.CopyAsync(source, target, 2, progress.Add, CancellationToken.None);
+        CollectionAssert.AreEqual(new byte[] { 1, 2, 3 }, target.ToArray());
+        Assert.AreEqual(0, progress[0].Percent);
+        Assert.AreEqual(100, progress[1].Percent);
+        Assert.IsTrue(progress[1].BytesPerSecond > 0);
+        Assert.AreEqual(100, progress[^1].Percent);
+        Assert.AreEqual(3, progress[^1].BytesReceived);
+    }
+
+    private sealed class DelayedReadStream() : MemoryStream([1, 2, 3])
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            if (Position == 0)
+                await Task.Delay(300, cancellationToken);
+            return await base.ReadAsync(buffer, cancellationToken);
+        }
+    }
+
+    private sealed class ExtractionProgress(Action<ArchiveExtractProgress> report) : IProgress<ArchiveExtractProgress>
+    {
+        public void Report(ArchiveExtractProgress value) => report(value);
+    }
+
+    private sealed class PausableReadStream(Action? onRead = null) : MemoryStream
+    {
+        public override async ValueTask<int> ReadAsync(Memory<byte> buffer, CancellationToken cancellationToken = default)
+        {
+            onRead?.Invoke();
+            await Task.Delay(Timeout.InfiniteTimeSpan, cancellationToken);
+            return 0;
         }
     }
 

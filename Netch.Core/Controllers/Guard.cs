@@ -181,8 +181,13 @@ public abstract class Guard
             if (_started && !Instance.HasExited)
             {
                 Instance.Kill();
-                await Instance.WaitForExitAsync();
+                using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+                await Instance.WaitForExitAsync(timeout.Token);
             }
+        }
+        catch (OperationCanceledException)
+        {
+            Log.Warning("Timed out waiting for {Name} to stop", Name);
         }
         catch (Exception e)
         {

@@ -145,7 +145,7 @@ jobs:
             }
             Push-Location $winuiPackage
             try {
-              & $sevenZip a -t7z -mx=9 -ms=on -bd -- $sevenZipPath *
+              & $sevenZip a -t7z -mx=9 -ms=off -mf=BCJ -m0=LZMA2:d=16m -bd -- $sevenZipPath *
               if ($LASTEXITCODE -ne 0) { throw "7z packaging failed for $($target.PackageName).7z" }
             }
             finally {

@@ -333,7 +333,8 @@ internal sealed class ModeEditor : UserControl
                     {
                         if (!await Downloads.UpdatePacRuleAsync(preset, customUrl))
                         {
-                            Report(T("Another download is already in progress.", "当前已有下载任务在进行中。"), InfoBarSeverity.Warning);
+                            if (Downloads.ActiveTransfer != null || Downloads.Applying || Downloads.Checking)
+                                Report(T("Another download is already in progress.", "当前已有下载任务在进行中。"), InfoBarSeverity.Warning);
                             return;
                         }
 

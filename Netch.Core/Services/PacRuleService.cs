@@ -155,7 +155,8 @@ public static class PacRuleService
         PacRulePreset preset,
         string content,
         string? baseDir = null,
-        CancellationToken cancellationToken = default)
+        CancellationToken cancellationToken = default,
+        Action? beforeReplace = null)
     {
         var file = GetFileName(preset)
             ?? throw new InvalidOperationException("The selected PAC preset does not use a remote rule list.");
@@ -173,6 +174,8 @@ public static class PacRuleService
         try
         {
             await File.WriteAllTextAsync(tempPath, content, cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
+            beforeReplace?.Invoke();
             File.Move(tempPath, targetPath, overwrite: true);
         }
         finally

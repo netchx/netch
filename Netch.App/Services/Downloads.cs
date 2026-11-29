@@ -27,37 +27,46 @@ internal sealed record UpdateChoice(string Version, string Url, string ReleaseUr
 {
     public bool Prerelease { get; init; }
 }
-internal readonly record struct TransferProgress(double Percent, ulong BytesPerSecond);
+internal enum TransferStage { Connecting, Downloading, Extracting, Verifying, StoppingCore, Replacing, Reconnecting, LaunchingUpdater, Restarting }
+internal sealed record TransferProgress(TransferStage Stage, double Percent = -1, ulong BytesPerSecond = 0,
+    long Completed = 0, long? Total = null, string? Detail = null, bool CountsFiles = false);
 internal sealed record DownloadEntry(DateTime Time, string Name, string Version, bool Success, string? Message = null);
 
-internal sealed class DownloadTransfer(CorePackage? core, PacRulePreset? pacPreset = null)
+internal sealed class DownloadTransfer(CorePackage? core, PacRulePreset? pacPreset = null) : IDisposable
 {
-    private TaskCompletionSource? _paused;
+    private readonly CancellationTokenSource _cancellation = new();
+    private readonly object _commitGate = new();
+    private bool _installing;
 
     public CorePackage? Core { get; } = core;
     public PacRulePreset? PacPreset { get; } = pacPreset;
     public bool IsApplication => Core == null && PacPreset == null;
-    public TransferProgress Progress { get; set; } = new(-1, 0);
-    public bool IsPaused => _paused != null;
-    public bool CanPause { get; private set; } = true;
+    public volatile TransferProgress Progress = new(TransferStage.Connecting);
+    public UpdateStreamTransfer Receiver { get; } = new(TimeSpan.FromSeconds(30));
+    public CancellationToken Token => _cancellation.Token;
+    public bool IsPaused => Receiver.IsPaused;
+    public bool CanCancel => !_installing && !_cancellation.IsCancellationRequested;
+    public bool CanPause => Progress.Stage == TransferStage.Downloading && Progress.Percent != 100 && CanCancel;
 
-    public void TogglePause()
+    public void Cancel()
     {
-        if (!CanPause)
-            return;
-        if (_paused == null)
-            _paused = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
-        else
+        lock (_commitGate)
         {
-            var paused = _paused;
-            _paused = null;
-            paused.TrySetResult();
+            if (CanCancel)
+                _cancellation.Cancel();
         }
     }
 
-    public Task WaitWhilePausedAsync() => _paused?.Task ?? Task.CompletedTask;
+    public void BeginInstall()
+    {
+        lock (_commitGate)
+        {
+            Token.ThrowIfCancellationRequested();
+            _installing = true;
+        }
+    }
 
-    public void FinishReceiving() => CanPause = false;
+    public void Dispose() => _cancellation.Dispose();
 }
 
 internal static partial class Downloads
@@ -1288,7 +1297,7 @@ internal static partial class Downloads
         RunTransferAsync(core, transfer => InstallCoreAsync(core, version, transfer));
 
     public static Task<bool> UpdateApplicationAsync() =>
-        RunTransferAsync(null, async transfer => await AppUpdate.RestartAsync(await DownloadApplicationAsync(transfer)));
+        RunTransferAsync(null, UpdateApplicationAsync);
 
     public static Task<bool> UpdatePacRuleAsync(PacRulePreset preset, string? customUrl = null, bool reloadActiveScene = true) =>
         RunTransferAsync(null, transfer => DownloadPacRuleAsync(preset, customUrl, transfer, reloadActiveScene), preset);
@@ -1314,7 +1323,7 @@ internal static partial class Downloads
         if (ActiveTransfer != null || Applying || Checking)
             return false;
 
-        var transfer = new DownloadTransfer(core, pacPreset);
+        using var transfer = new DownloadTransfer(core, pacPreset);
         ActiveTransfer = transfer;
         Applying = true;
         try
@@ -1322,6 +1331,10 @@ internal static partial class Downloads
             Changed?.Invoke();
             await download(transfer);
             return true;
+        }
+        catch (OperationCanceledException) when (transfer.Token.IsCancellationRequested)
+        {
+            return false;
         }
         finally
         {
@@ -1331,11 +1344,41 @@ internal static partial class Downloads
         }
     }
 
-    private static void ReportProgress(DownloadTransfer transfer, TransferProgress progress)
+    internal static void ReportProgress(DownloadTransfer transfer, TransferProgress progress)
     {
         transfer.Progress = progress;
         ProgressChanged?.Invoke();
     }
+
+    internal static string StageLabel(TransferStage stage) => stage switch
+    {
+        TransferStage.Connecting => i18N.Translate("Connecting…"),
+        TransferStage.Downloading => i18N.Translate("Downloading…"),
+        TransferStage.Extracting => i18N.Translate("Extracting…"),
+        TransferStage.Verifying => i18N.Translate("Verifying update…"),
+        TransferStage.StoppingCore => i18N.Translate("Stopping core…"),
+        TransferStage.Replacing => i18N.Translate("Installing update…"),
+        TransferStage.Reconnecting => i18N.Translate("Reconnecting scene…"),
+        TransferStage.LaunchingUpdater => i18N.Translate("Launching installer…"),
+        _ => i18N.Translate("Restarting Netch…")
+    };
+
+    internal static IProgress<ArchiveExtractProgress> ExtractionProgress(DownloadTransfer transfer) =>
+        new ArchiveProgressReporter(transfer);
+
+    private sealed class ArchiveProgressReporter(DownloadTransfer transfer) : IProgress<ArchiveExtractProgress>
+    {
+        public void Report(ArchiveExtractProgress value)
+        {
+            var countsFiles = value.TotalBytes == 0;
+            ReportProgress(transfer, new TransferProgress(TransferStage.Extracting, value.Percent,
+                Completed: countsFiles ? value.ProcessedEntries : value.ExtractedBytes,
+                Total: countsFiles ? value.TotalEntries : value.TotalBytes, Detail: value.CurrentEntry, CountsFiles: countsFiles));
+        }
+    }
+
+    private static string FailureMessage(DownloadTransfer transfer, Exception error) =>
+        $"{StageLabel(transfer.Progress.Stage)}\n{error.Message}";
 
     private static async Task DownloadPacRuleAsync(PacRulePreset preset, string? customUrl, DownloadTransfer transfer, bool reloadActiveScene)
     {
@@ -1362,7 +1405,7 @@ internal static partial class Downloads
         try
         {
             using var client = CreateClient();
-            client.Timeout = TimeSpan.FromMilliseconds(Math.Max(Global.Settings.RequestTimeout, 20000));
+            client.Timeout = TimeSpan.FromMilliseconds(Math.Max(Global.Settings.RequestTimeout, 30000));
 
             string? content = null;
             string? usedTag = null;
@@ -1370,29 +1413,31 @@ internal static partial class Downloads
             for (var attempt = 0; attempt < candidates.Count; attempt++)
             {
                 var (url, releaseTag) = candidates[attempt];
-                if (attempt > 0)
-                    ReportProgress(transfer, new TransferProgress(-1, 0));
+                ReportProgress(transfer, new TransferProgress(TransferStage.Connecting));
 
                 try
                 {
-                    using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead);
+                    using var response = await client.GetAsync(url, HttpCompletionOption.ResponseHeadersRead, transfer.Token);
                     if (response.StatusCode != HttpStatusCode.OK)
                         throw new HttpRequestException($"HTTP {(int)response.StatusCode} ({response.ReasonPhrase})", null, response.StatusCode);
 
                     using var buffer = new MemoryStream();
-                    await using (var source = await response.Content.ReadAsStreamAsync())
+                    await using (var source = await response.Content.ReadAsStreamAsync(transfer.Token))
                     {
                         await TransferAsync(source, buffer, response.Content.Headers.ContentLength, transfer);
                     }
 
                     buffer.Position = 0;
                     using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                    content = await reader.ReadToEndAsync();
+                    content = await reader.ReadToEndAsync(transfer.Token);
                     usedTag = releaseTag;
                     break;
                 }
-                catch (Exception ex) when (ex is HttpRequestException or IOException or TaskCanceledException)
+                catch (Exception ex) when (!transfer.Token.IsCancellationRequested &&
+                    ex is HttpRequestException or IOException or OperationCanceledException or TimeoutException)
                 {
+                    if (transfer.IsPaused)
+                        transfer.Receiver.TogglePause();
                     lastError = ex;
                     Log.Warning(ex, "PAC download attempt failed for {Url}", url);
                 }
@@ -1401,7 +1446,13 @@ internal static partial class Downloads
             if (content == null)
                 throw lastError ?? new HttpRequestException($"Failed to download PAC rule list {file}.");
 
-            var (_, ruleCount) = await PacRuleService.SaveValidatedContentAsync(preset, content);
+            ReportProgress(transfer, new TransferProgress(TransferStage.Verifying));
+            var rules = await Task.Run(() => PacRuleService.SaveValidatedContentAsync(preset, content,
+                cancellationToken: transfer.Token, beforeReplace: () =>
+                {
+                    transfer.BeginInstall();
+                    ReportProgress(transfer, new TransferProgress(TransferStage.Replacing));
+                }), transfer.Token);
 
             if (!string.IsNullOrWhiteSpace(usedTag))
                 _pacManifest.Versions[file] = usedTag;
@@ -1412,18 +1463,18 @@ internal static partial class Downloads
             WriteJson(PacManifestPath, _pacManifest);
             Errors.TryRemove("PAC", out _);
 
-            ReportProgress(transfer, new TransferProgress(100, 0));
             var versionLabel = !string.IsNullOrWhiteSpace(customUrl) ? "custom" : usedTag ?? PacRuleService.Branch;
-            Record($"PAC · {file}", versionLabel, true, $"{ruleCount:N0} rules");
+            Record($"PAC · {file}", versionLabel, true, $"{rules.RuleCount:N0} rules");
 
             if (reloadActiveScene)
                 ReloadActivePacSceneIfNeeded([preset]);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not OperationCanceledException || !transfer.Token.IsCancellationRequested)
         {
             var failedVersion = !string.IsNullOrWhiteSpace(customUrl) ? "custom" : RemotePacVersion ?? PacRuleService.Branch;
-            Record($"PAC · {file}", failedVersion, false, e.Message);
-            throw;
+            var message = FailureMessage(transfer, e);
+            Record($"PAC · {file}", failedVersion, false, message);
+            throw new InvalidOperationException(message, e);
         }
     }
 
@@ -1432,68 +1483,87 @@ internal static partial class Downloads
         try
         {
             using var client = CreateClient();
-            using var response = await client.GetAsync(Request(version.Url), HttpCompletionOption.ResponseHeadersRead);
+            client.Timeout = TimeSpan.FromMilliseconds(Math.Max(Global.Settings.RequestTimeout, 30000));
+            using var response = await client.GetAsync(Request(version.Url), HttpCompletionOption.ResponseHeadersRead, transfer.Token);
             response.EnsureSuccessStatusCode();
             using var archiveFile = File.Create(Path.GetTempFileName(), 81920, FileOptions.DeleteOnClose);
-            await using (var source = await response.Content.ReadAsStreamAsync())
+            await using (var source = await response.Content.ReadAsStreamAsync(transfer.Token))
             {
                 await TransferAsync(source, archiveFile, response.Content.Headers.ContentLength, transfer);
             }
-            archiveFile.Position = 0;
-            using var zip = new ZipArchive(archiveFile, ZipArchiveMode.Read);
-            var fileName = core.ArchiveFile ?? Path.GetFileName(core.File);
-            var entry = zip.Entries.SingleOrDefault(e => core.ArchiveFile?.Contains('/') == true ? e.FullName == fileName : e.Name == fileName)
-                ?? throw new InvalidDataException($"The archive is missing {fileName}.");
             var paths = CoreFiles(core);
-            Directory.CreateDirectory(Path.GetDirectoryName(paths[0])!);
             try
             {
-                entry.ExtractToFile(paths[0] + ".download", overwrite: true);
-                if (paths.Length > 1)
+                ReportProgress(transfer, new TransferProgress(TransferStage.Extracting));
+                await Task.Run(() =>
                 {
-                    var dllName = entry.FullName[..(entry.FullName.LastIndexOf('/') + 1)] + Path.GetFileName(paths[1]);
-                    var dll = zip.GetEntry(dllName) ?? throw new InvalidDataException($"The archive is missing {dllName}.");
-                    dll.ExtractToFile(paths[1] + ".download", overwrite: true);
-                }
-                await Session.Current.RunCoreReplacementAsync(() => ReplaceCoreAsync(core, paths, version.Version));
+                    archiveFile.Position = 0;
+                    using var zip = new ZipArchive(archiveFile, ZipArchiveMode.Read);
+                    var fileName = core.ArchiveFile ?? Path.GetFileName(core.File);
+                    var entry = zip.Entries.SingleOrDefault(e => core.ArchiveFile?.Contains('/') == true ? e.FullName == fileName : e.Name == fileName)
+                        ?? throw new InvalidDataException($"The archive is missing {fileName}.");
+                    var entries = new List<(ZipArchiveEntry, string)> { (entry, paths[0] + ".download") };
+                    if (paths.Length > 1)
+                    {
+                        var dllName = entry.FullName[..(entry.FullName.LastIndexOf('/') + 1)] + Path.GetFileName(paths[1]);
+                        var dll = zip.GetEntry(dllName) ?? throw new InvalidDataException($"The archive is missing {dllName}.");
+                        entries.Add((dll, paths[1] + ".download"));
+                    }
+                    UpdateArchiveExtractor.ExtractZipEntries(entries, ExtractionProgress(transfer), transfer.Token);
+                }, transfer.Token);
+                await Session.Current.RunCoreReplacementAsync(() =>
+                {
+                    transfer.BeginInstall();
+                    return ReplaceCoreAsync(core, paths, version.Version, transfer);
+                });
             }
             finally
             {
                 foreach (var path in paths)
-                    File.Delete(path + ".download");
+                    DeleteUpdateFile(path + ".download");
             }
 
-            ReportProgress(transfer, new TransferProgress(100, 0));
             Record(core.Name, version.Version, true);
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not OperationCanceledException || !transfer.Token.IsCancellationRequested)
         {
-            Record(core.Name, version.Version, false, e.Message);
-            throw;
+            var message = FailureMessage(transfer, e);
+            Record(core.Name, version.Version, false, message);
+            throw new InvalidOperationException(message, e);
         }
     }
 
-    private static async Task ReplaceCoreAsync(CorePackage core, string[] paths, string? expectedVersion = null)
+    private static async Task ReplaceCoreAsync(CorePackage core, string[] paths, string? expectedVersion = null,
+        DownloadTransfer? transfer = null)
     {
         var session = Session.Current;
         var scene = InUse(core) ? session.ActiveScene : null;
         var previous = PreviousPath(core);
         var hadFiles = paths.Select(File.Exists).ToArray();
         if (scene != null)
+        {
+            ReportStage(TransferStage.StoppingCore);
             await session.StopCoreAsync();
+        }
 
         var replaced = 0;
         try
         {
-            for (; replaced < paths.Length; replaced++)
+            await Task.Run(() =>
             {
-                var path = paths[replaced];
-                if (hadFiles[replaced])
-                    File.Replace(path + ".download", path, path + ".download-backup");
-                else
-                    File.Move(path + ".download", path);
-            }
+                for (; replaced < paths.Length; replaced++)
+                {
+                    var path = paths[replaced];
+                    ReportStage(TransferStage.Replacing, replaced, Path.GetFileName(path));
+                    if (hadFiles[replaced])
+                        File.Replace(path + ".download", path, path + ".download-backup");
+                    else
+                        File.Move(path + ".download", path);
+                }
+            });
 
+            ReportStage(TransferStage.Replacing, paths.Length);
+            ReportStage(TransferStage.Verifying);
             var installed = await ReadVersionAsync(core);
             if (installed.Length == 0)
                 throw new InvalidDataException(Helpers.Ui.T("The replacement core could not report its version.",
@@ -1503,6 +1573,7 @@ internal static partial class Downloads
             Installed[core] = installed;
             if (scene != null && !App.IsExiting)
             {
+                ReportStage(TransferStage.Reconnecting);
                 await session.StartCoreAsync(scene);
                 if (!session.IsRunning || session.ActiveScene != scene)
                     throw new InvalidDataException(Helpers.Ui.T("The updated core could not reconnect the scene.",
@@ -1513,7 +1584,7 @@ internal static partial class Downloads
                 if (paths.Length == 1)
                     File.Move(paths[0] + ".download-backup", previous, overwrite: true);
                 else
-                    SavePreviousSet(paths, previous);
+                    await Task.Run(() => SavePreviousSet(paths, previous));
             }
         }
         catch
@@ -1543,6 +1614,16 @@ internal static partial class Downloads
             try { File.Delete(path + ".download-backup"); }
             catch (IOException e) { Log.Warning(e, "Remove temporary core backup {Path}", path); }
             catch (UnauthorizedAccessException e) { Log.Warning(e, "Remove temporary core backup {Path}", path); }
+        }
+
+        void ReportStage(TransferStage stage, int completed = 0, string? detail = null)
+        {
+            if (transfer != null)
+            {
+                var replacing = stage == TransferStage.Replacing;
+                ReportProgress(transfer, new TransferProgress(stage, replacing ? 100.0 * completed / paths.Length : -1,
+                    Completed: completed, Total: replacing ? paths.Length : null, Detail: detail, CountsFiles: replacing));
+            }
         }
     }
 
@@ -1594,69 +1675,68 @@ internal static partial class Downloads
         }
     }
 
+    private static async Task UpdateApplicationAsync(DownloadTransfer transfer)
+    {
+        var version = AppRelease?.tag_name ?? "";
+        try
+        {
+            var archive = await DownloadApplicationAsync(transfer);
+            await AppUpdate.RestartAsync(archive, transfer, version, HistoryPath);
+        }
+        catch (Exception e) when (e is not OperationCanceledException || !transfer.Token.IsCancellationRequested)
+        {
+            var message = FailureMessage(transfer, e);
+            Record(UpdateChecker.Name, version, false, message);
+            throw new InvalidOperationException(message, e);
+        }
+    }
+
     private static async Task<string> DownloadApplicationAsync(DownloadTransfer transfer)
     {
         var asset = AppAsset ?? throw new InvalidOperationException("This release has no WinUI x64 package.");
         var extension = asset.name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase) ? ".7z" : ".zip";
         var file = Path.Combine(Path.GetTempPath(), $"Netch-update-{Guid.NewGuid():N}{extension}");
         using var client = CreateClient();
-        using var response = await client.GetAsync(Request(asset.browser_download_url), HttpCompletionOption.ResponseHeadersRead);
+        client.Timeout = TimeSpan.FromMilliseconds(Math.Max(Global.Settings.RequestTimeout, 30000));
+        using var response = await client.GetAsync(Request(asset.browser_download_url), HttpCompletionOption.ResponseHeadersRead, transfer.Token);
         response.EnsureSuccessStatusCode();
         try
         {
             await using var target = File.Create(file);
-            await using var source = await response.Content.ReadAsStreamAsync();
+            await using var source = await response.Content.ReadAsStreamAsync(transfer.Token);
             await TransferAsync(source, target, response.Content.Headers.ContentLength, transfer);
-            Record(UpdateChecker.Name, AppRelease!.tag_name, true);
             return file;
         }
         catch
         {
-            File.Delete(file);
+            DeleteUpdateFile(file);
             throw;
         }
     }
 
-    private static async Task TransferAsync(Stream source, Stream target, long? total, DownloadTransfer transfer)
+    private static Task TransferAsync(Stream source, Stream target, long? total, DownloadTransfer transfer) =>
+        transfer.Receiver.CopyAsync(source, target, total, value => ReportProgress(transfer,
+            new TransferProgress(TransferStage.Downloading, value.Percent, value.BytesPerSecond, value.BytesReceived,
+                value.TotalBytes)), transfer.Token);
+
+    internal static void DeleteUpdateFile(string path)
     {
-        var buffer = new byte[81920];
-        var reported = int.MinValue;
-        ulong speed = 0;
-        var transferred = 0L;
-        var sample = Stopwatch.StartNew();
-        while (await source.ReadAsync(buffer) is var count && count > 0)
+        try { File.Delete(path); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
-            sample.Stop();
-            await transfer.WaitWhilePausedAsync();
-            sample.Start();
-            await target.WriteAsync(buffer.AsMemory(0, count));
-            transferred += count;
-            var percent = total > 0 ? (int)(target.Length * 100.0 / total.Value) : -1;
-            var elapsed = sample.Elapsed.TotalSeconds;
-            var sampled = elapsed >= 0.25;
-            if (sampled)
-            {
-                speed = (ulong)(transferred / elapsed);
-                transferred = 0;
-                sample.Restart();
-            }
-            if (sampled || percent != reported)
-            {
-                reported = percent;
-                ReportProgress(transfer, new TransferProgress(percent, speed));
-            }
+            Log.Warning(e, "Could not remove temporary update file {Path}", path);
         }
-        while (transfer.IsPaused)
-            await transfer.WaitWhilePausedAsync();
-        transfer.FinishReceiving();
-        Changed?.Invoke();
     }
 
     private static void Record(string name, string version, bool ok, string? message = null)
     {
         History.Insert(0, new DownloadEntry(DateTime.Now, name, version, ok, message));
         if (History.Count > 100) History.RemoveAt(History.Count - 1);
-        WriteJson(HistoryPath, History);
+        try { WriteJson(HistoryPath, History); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning(e, "Could not save download history");
+        }
     }
 
     private static T? ReadJson<T>(string path)

@@ -39,13 +39,15 @@ public sealed partial class DownloadsPage : Page
     private readonly Dictionary<RuleChange, Task<(string[] Added, string[] Removed)>> _rulePreviews = [];
     private ProgressBar? _progress;
     private TextBlock? _progressLabel;
+    private Button? _pauseButton;
+    private Button? _cancelButton;
     private bool _present;
 
     public DownloadsPage()
     {
         InitializeComponent();
         _check = AsyncButton(T("Check updates", "检查更新"), () => Downloads.CheckAsync(isAuto: false), glyph: Icons.Refresh);
-        _apply = AsyncButton("", ApplyAsync, true, ChangeApply);
+        _apply = AsyncButton("", () => RunUpdateAsync(ApplyAsync), true, ChangeApply);
         _openDownloadSettings = Button(T("Download settings", "下载设置"), () => App.MainWindow?.Navigate("Settings", "updates"));
         _tabs.Items.Add(DownloadCategory(T("App and cores", "程序与核心"), _coreCount, _coreDetail));
         _tabs.Items.Add(DownloadCategory(T("Mode rules", "模式规则"), _rulesCount, _rulesDetail));
@@ -83,7 +85,7 @@ public sealed partial class DownloadsPage : Page
             Downloads.Errors.Keys.Any(k => k is not ("Rules" or "PAC"));
         _coreCount.Text = (pending + active).ToString();
         if (active > 0)
-            _coreDetail.Text = TF("{0} updates · {1} downloading", "{0} 个更新 · {1} 个下载中", pending, active);
+            _coreDetail.Text = TF("{0} updates · {1} in progress", "{0} 个更新 · {1} 个更新中", pending, active);
         else if (appPending > 0)
             _coreDetail.Text = TF("{0} updates (includes app)", "{0} 个更新（含主程序）", pending);
         else if (pending > 0)
@@ -110,7 +112,7 @@ public sealed partial class DownloadsPage : Page
         _pacCount.Text = (pacPending + pacActive).ToString();
         if (pacActive > 0)
         {
-            _pacDetail.Text = TF("{0} updates · {1} downloading", "{0} 个更新 · {1} 个下载中", pacPending, pacActive);
+            _pacDetail.Text = TF("{0} updates · {1} in progress", "{0} 个更新 · {1} 个更新中", pacPending, pacActive);
         }
         else if (pacPending > 0 && Downloads.RemotePacVersion != null)
         {
@@ -149,6 +151,7 @@ public sealed partial class DownloadsPage : Page
         Downloads.ProgressChanged -= UpdateProgress;
         _progress = null;
         _progressLabel = null;
+        _pauseButton = _cancelButton = null;
     }
 
     private void Refresh()
@@ -203,6 +206,7 @@ public sealed partial class DownloadsPage : Page
         _selection.Clear();
         _progress = null;
         _progressLabel = null;
+        _pauseButton = _cancelButton = null;
         _pane.Content = _tabs.SelectedIndex switch
         {
             TabRules => RulesPane(),
@@ -306,7 +310,7 @@ public sealed partial class DownloadsPage : Page
                     detail.Children.Add(delta);
                 }
                 var button = AsyncButton(current.Length == 0 ? T("Download", "下载") : T("Update", "更新"),
-                    () => Downloads.InstallAsync(core, update));
+                    () => RunUpdateAsync(() => Downloads.InstallAsync(core, update)));
                 button.IsEnabled = canUpdate;
                 detail.Children.Add(button);
             }
@@ -325,7 +329,7 @@ public sealed partial class DownloadsPage : Page
             detail.Children.Add(more);
             if (transfer?.Core == core)
             {
-                detail = Row(ProgressView(), PauseButton(transfer));
+                detail = ProgressView(transfer);
             }
             var role = core.Name switch
             {
@@ -398,12 +402,12 @@ public sealed partial class DownloadsPage : Page
         var appButtons = Row();
         if (transfer is { IsApplication: true })
         {
-            appButtons.Children.Add(ProgressView());
-            appButtons.Children.Add(PauseButton(transfer));
+            appButtons = ProgressView(transfer);
         }
         else if (appAvailable)
         {
-            var button = AsyncButton(T("Update and restart", "更新并重启"), Downloads.UpdateApplicationAsync, true);
+            var button = AsyncButton(T("Update and restart", "更新并重启"),
+                () => RunUpdateAsync(Downloads.UpdateApplicationAsync), true);
             button.IsEnabled = canUpdate;
             appButtons.Children.Add(button);
         }
@@ -687,7 +691,7 @@ public sealed partial class DownloadsPage : Page
             StackPanel detail;
             if (transfer?.PacPreset == preset)
             {
-                detail = Row(ProgressView(), PauseButton(transfer));
+                detail = ProgressView(transfer);
             }
             else
             {
@@ -749,14 +753,16 @@ public sealed partial class DownloadsPage : Page
         return Body(sourceCard, Card(Scroll(rows), 2));
     }
 
-    private async Task DownloadPacAsync(PacRulePreset preset)
+    private Task DownloadPacAsync(PacRulePreset preset) => RunUpdateAsync(() => Downloads.UpdatePacRuleAsync(preset));
+
+    private async Task RunUpdateAsync(Func<Task> update)
     {
-        try { await Downloads.UpdatePacRuleAsync(preset); }
+        try { await update(); }
         catch (Exception e)
         {
-            Log.Warning(e, "Download PAC rule {Preset} failed", preset);
-            if (_present && XamlRoot is { } root)
-                await ShowAsync(root, PacRuleService.GetFileName(preset) ?? "PAC", Text(e.Message));
+            Log.Warning(e, "Update failed");
+            var root = (_present ? XamlRoot : null) ?? App.MainWindow?.Content?.XamlRoot;
+            await ShowAsync(root, T("Update failed", "更新失败"), Text(e.Message));
         }
     }
 
@@ -837,7 +843,7 @@ public sealed partial class DownloadsPage : Page
         if (_present && XamlRoot is { } dialogRoot &&
             await ShowAsync(dialogRoot, core.Name, version, T("Download", "下载")) &&
             version.SelectedIndex >= 0)
-            await Downloads.InstallAsync(core, choices[version.SelectedIndex]);
+            await RunUpdateAsync(() => Downloads.InstallAsync(core, choices[version.SelectedIndex]));
     }
 
     private async Task RollbackCoreAsync(CorePackage core)
@@ -883,51 +889,67 @@ public sealed partial class DownloadsPage : Page
                 break;
     }
 
-    private StackPanel ProgressView()
+    private StackPanel ProgressView(DownloadTransfer transfer)
     {
-        _progress = new ProgressBar { Minimum = 0, Maximum = 100, Width = 165, Height = 5 };
+        _progress = new ProgressBar { Minimum = 0, Maximum = 100, Height = 5 };
         _progressLabel = Caption("");
-        _progressLabel.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
-        UpdateProgress();
         var panel = Stack(_progress, _progressLabel);
+        panel.Width = 230;
         panel.Spacing = 3;
         panel.VerticalAlignment = VerticalAlignment.Center;
-        return panel;
+        var style = Resource<Style>("NetchInlineButton");
+        _pauseButton = IconButton(Icons.Pause, T("Pause", "暂停"), () =>
+        {
+            if (transfer.CanPause)
+                transfer.Receiver.TogglePause();
+            UpdateProgress();
+        }, style: style);
+        _cancelButton = IconButton(Icons.Cancel, T("Cancel", "取消"), () =>
+        {
+            transfer.Cancel();
+            UpdateProgress();
+        }, style: style);
+        UpdateProgress();
+        return Row(panel, _pauseButton, _cancelButton);
     }
 
     private void UpdateProgress()
     {
-        if (_progress == null || _progressLabel == null || Downloads.ActiveTransfer is not { } transfer)
+        if (!DispatcherQueue.HasThreadAccess)
+        {
+            DispatcherQueue.TryEnqueue(UpdateProgress);
+            return;
+        }
+        if (!_present || _progress == null || _progressLabel == null || _pauseButton == null || _cancelButton == null ||
+            Downloads.ActiveTransfer is not { } transfer)
             return;
         var progress = transfer.Progress;
         _progress.IsIndeterminate = progress.Percent < 0;
         if (progress.Percent >= 0)
             _progress.Value = progress.Percent;
-        var percent = progress.Percent >= 0 ? $"{progress.Percent:0}%" : "";
-        var speed = progress.BytesPerSecond > 0 && !transfer.IsPaused ? Format.Rate(progress.BytesPerSecond) : "";
-        _progressLabel.Text = string.Join(" · ", new[] { percent, speed }.Where(text => text.Length > 0));
-    }
+        var paused = progress.Stage == TransferStage.Downloading && transfer.IsPaused;
+        var stage = transfer.Token.IsCancellationRequested ? i18N.Translate("Cancelling…")
+            : paused ? i18N.Translate("Download paused") : Downloads.StageLabel(progress.Stage);
+        var percent = progress.Percent >= 0 ? $"{Math.Floor(progress.Percent)}%" : "";
+        var speed = progress.BytesPerSecond > 0 && !paused ? Format.Rate(progress.BytesPerSecond) : "";
+        var item = progress.Detail == null ? "" : Path.GetFileName(progress.Detail);
+        var amount = progress.CountsFiles && progress.Total is { } files
+            ? TF("{0}/{1} files", "{0}/{1} 个文件", progress.Completed, files)
+            : progress.Total is { } bytes ? $"{Format.Bytes((ulong)progress.Completed)} / {Format.Bytes((ulong)bytes)}"
+            : progress.Stage == TransferStage.Downloading ? Format.Bytes((ulong)progress.Completed) : "";
+        _progressLabel.Text = string.Join(" · ", new[] { stage, percent, speed, item }.Where(value => value.Length > 0));
+        var description = string.Join(" · ", new[] { stage, percent, amount, speed, progress.Detail }
+            .Where(value => !string.IsNullOrEmpty(value)));
+        ToolTipService.SetToolTip(_progressLabel, description);
+        AutomationProperties.SetName(_progress, description);
 
-    private Button PauseButton(DownloadTransfer transfer)
-    {
-        var icon = new FontIcon { FontSize = 14 };
-        var button = new Button { Content = icon, Style = Resource<Style>("NetchInlineButton"), IsEnabled = transfer.CanPause };
-        UpdateButton();
-        button.Click += (_, _) =>
-        {
-            transfer.TogglePause();
-            UpdateButton();
-            UpdateProgress();
-        };
-        return button;
-
-        void UpdateButton()
-        {
-            var label = transfer.IsPaused ? T("Resume", "继续") : T("Pause", "暂停");
-            icon.Glyph = transfer.IsPaused ? Icons.Play : Icons.Pause;
-            AutomationProperties.SetName(button, label);
-            ToolTipService.SetToolTip(button, label);
-        }
+        _pauseButton.Visibility = transfer.CanPause ? Visibility.Visible : Visibility.Collapsed;
+        _cancelButton.IsEnabled = transfer.CanCancel;
+        var pauseLabel = paused ? T("Resume", "继续") : T("Pause", "暂停");
+        if (_pauseButton.Content is FontIcon icon)
+            icon.Glyph = paused ? Icons.Play : Icons.Pause;
+        AutomationProperties.SetName(_pauseButton, pauseLabel);
+        ToolTipService.SetToolTip(_pauseButton, pauseLabel);
     }
 
 }
