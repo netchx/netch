@@ -1,43 +1,64 @@
-name: 错误报告
-description: 创建错误报告以帮助我们改进
+name: 错误报告（简体中文）
+description: 报告 Netch 的错误或版本回归
 labels: bug
 body:
   - type: textarea
     id: error
     attributes:
-      label: 错误描述
-      description: 对错误的清晰简洁描述
+      label: 问题描述
+      description: 请说明实际发生了什么，以及预期结果。有报错时，请附上错误原文。
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
       label: 复现步骤
+      description: 从触发问题的操作写起。偶发问题可描述已知的触发条件。如果旧版正常，请补充最后正常的版本。
       placeholder: |
-        1. 打开 Netch 软件
-        2. ...
+        1. 打开 Netch。
+        2. 在「场景」页启动一个场景。
+        3. ...
     validations:
       required: true
-  - type: textarea
-    id: log
+  - type: input
+    id: version
     attributes:
-      label: 日志
-      description: 强烈建议附上任何在 `logging` 文件夹下面的日志
+      label: Netch 版本
+      description: 可通过「关于 → 复制诊断信息」查看版本号。测试构建可补充 commit SHA。如果打不开 Netch，可以填写下载包文件名。
+      placeholder: "2.1.2"
     validations:
       required: true
-  - type: textarea
+  - type: input
     id: environment
     attributes:
-      label: 操作环境
-      render: txt
-      placeholder: |
-        操作系统：[Windows 10 x64 Professional Workstation 20H2 19042.928]
-        软件版本：[1.0.0]
+      label: Windows 版本与架构
+      description: 请填写 Windows 版本、内部版本号和系统架构（x64 或 ARM64）。通过 `winver` 查看内部版本号，通过 Windows「设置 → 系统 → 关于」查看系统架构。
+      placeholder: Windows 11 24H2 (26100.6725), x64
     validations:
       required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: 工作模式
+      description: 选择问题涉及的工作模式。
+      multiple: true
+      options:
+        - 进程模式
+        - TUN 模式
+        - 共享模式
+        - 网页代理
   - type: textarea
     id: info
     attributes:
-      label: 额外信息
-      description: >
-        下面的文本框中你可以附上跟 issue 相关的截图、文件
+      label: 相关配置
+      description: >-
+        连接问题请注明节点协议和传输方式，例如 VLESS + XHTTP。
+        如果替换过代理内核，请填写内核名称和版本。
+        启动问题可补充包类型（自带框架版或系统框架版），共享模式问题可补充 Npcap 安装情况。
+  - type: textarea
+    id: log
+    attributes:
+      label: 日志或截图
+      description: >-
+        在「日志 → 打开目录」找到 `application.log`。可粘贴或附上复现时段的日志片段、内核日志或截图。
+        提交前请遮盖订阅链接、节点凭据和个人路径。

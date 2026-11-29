@@ -1,43 +1,65 @@
-name: Bug report
-description: Create a report to help us improve
+name: Bug report (English)
+description: Report a bug or regression in Netch
 labels: bug
 body:
   - type: textarea
     id: error
     attributes:
-      label: Describe the bug
-      description: A clear and concise description of what the bug is.
+      label: What happened?
+      description: Describe what happened and what you expected. Include the exact error message if one appeared.
     validations:
       required: true
   - type: textarea
     id: reproduce
     attributes:
-      label: To Reproduce
+      label: Steps to reproduce
+      description: Start with the action that triggers the problem. If it is intermittent, describe the conditions you know. If an older version worked, include the last working version.
       placeholder: |
-        1. Open Netch
-        2. ...
+        1. Open Netch.
+        2. Start a scene from the Scenes page.
+        3. ...
     validations:
       required: true
-  - type: textarea
-    id: log
+  - type: input
+    id: version
     attributes:
-      label: Log
-      description: Attaching any log files in the folder `logging` is strongly recommended.
+      label: Netch version
+      description: Use About → Copy diagnostics to find the version. For a test build, include the commit SHA if known. If Netch cannot open, enter the downloaded archive name.
+      placeholder: "2.1.2"
     validations:
       required: true
-  - type: textarea
+  - type: input
     id: environment
     attributes:
-      label: Environment
-      render: txt
-      placeholder: |
-        - OS: [e.g. Windows 10 x64 Professional Workstation 20H2 19042.928]
-        - Netch Version: [e.g. 1.0.0]
+      label: Windows version and architecture
+      description: Include your Windows version, OS build, and system architecture (x64 or ARM64). Use `winver` for the OS build and Settings → System → About for the architecture.
+      placeholder: Windows 11 24H2 (26100.6725), x64
     validations:
       required: true
+  - type: dropdown
+    id: mode
+    attributes:
+      label: Mode
+      description: Select the modes involved in the problem.
+      multiple: true
+      options:
+        - Process mode
+        - TUN mode
+        - Share mode
+        - Web proxy
   - type: textarea
     id: info
     attributes:
-      label: Additional information
-      description: >
-        If you have any additional information for us, use the field below.
+      label: Relevant configuration
+      description: >-
+        For connection issues, include the node protocol and transport, such as VLESS over XHTTP.
+        If you replaced the proxy core, include its name and version.
+        For startup issues, include the package type (self-contained or framework-dependent) if known.
+        For Share mode issues, include whether Npcap is installed.
+  - type: textarea
+    id: log
+    attributes:
+      label: Logs or screenshots
+      description: >-
+        Use Logs → Open directory to find `application.log`. Paste or attach the relevant excerpt, core log, or screenshot.
+        Redact subscription URLs, node credentials, and personal file paths before posting.

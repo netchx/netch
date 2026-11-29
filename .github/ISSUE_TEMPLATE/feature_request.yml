@@ -1,11 +1,11 @@
-name: Feature request
-description: Suggest an idea for this project
+name: Feature request (English)
+description: Suggest a feature or an improvement to Netch
 labels: enhancement
 body:
   - type: textarea
     id: description
     attributes:
-      label: Describe the feature you want
-      description: A clear and concise description of what you want to happen.
+      label: Use case and desired behavior
+      description: Describe what you are trying to do, what limits you today, and how you want Netch to work.
     validations:
       required: true

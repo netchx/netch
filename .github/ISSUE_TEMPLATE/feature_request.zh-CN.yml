@@ -1,11 +1,11 @@
-name: 功能请求
-description: 建议这个项目的想法
+name: 功能请求（简体中文）
+description: 提交 Netch 功能或使用体验改进建议
 labels: enhancement
 body:
   - type: textarea
     id: description
     attributes:
-      label: 功能描述
-      description: 简明扼要地描述需要的功能
+      label: 使用场景与期望
+      description: 请说明你想完成什么、目前遇到什么限制，以及希望 Netch 怎样工作。
     validations:
       required: true

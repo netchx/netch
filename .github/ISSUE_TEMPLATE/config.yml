@@ -1,9 +1,13 @@
 blank_issues_enabled: false
 contact_links:
-  - name: Telegram Channel
-    url: https://t.me/netch_channel
-    about: Telegram Channel
+  - name: 安装与依赖 / Setup & requirements
+    url: https://github.com/netchx/netch/blob/v2/README.md#%E5%AE%89%E8%A3%85%E4%B8%8E%E7%8E%AF%E5%A2%83%E4%BE%9D%E8%B5%96
+    about: 查看 Windows 要求、发行包和运行依赖。 / Check Windows requirements, release packages, and dependencies.
 
-  - name: Telegram Group
+  - name: 使用问答 / Telegram group
     url: https://t.me/netch_group
-    about: Telegram Group
+    about: 询问安装、配置和使用问题。 / Ask about setup, configuration, and usage.
+
+  - name: 版本公告 / Telegram channel
+    url: https://t.me/netch_channel
+    about: 查看 Netch 版本公告。 / Follow Netch release announcements.
