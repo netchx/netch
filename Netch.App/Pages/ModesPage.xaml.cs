@@ -204,7 +204,9 @@ public sealed partial class ModesPage : Page
         var heading = CategoryHeading(T("Groups", "分组"));
         heading.Height = 24;
         _groups.Items.Add(heading);
-        foreach (var group in Global.Modes.GroupBy(GroupOf).OrderBy(g => Format.ModeGroupOrder(g.Key)).ThenBy(g => g.Key))
+        var groups = Global.Modes.GroupBy(ModeService.Instance.GetGroup)
+            .OrderBy(g => Format.ModeGroupOrder(g.Key)).ThenBy(g => g.Key);
+        foreach (var group in groups)
         {
             var item = GroupCategory(Format.ModeGroupName(group.Key), group.Count());
             item.Tag = group.Key;
@@ -225,8 +227,6 @@ public sealed partial class ModesPage : Page
         AddSelectionIndicator(item);
         return item;
     }
-
-    internal static string GroupOf(Mode mode) => Path.GetDirectoryName(SceneService.GetModeId(mode)) ?? "";
 
     private Mode[] SelectedModes() =>
         _modes.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag).OfType<Mode>().ToArray();
@@ -378,7 +378,7 @@ public sealed partial class ModesPage : Page
             _modes.Items.Clear();
             foreach (var mode in Global.Modes)
             {
-                if (group != null && !group.Equals(GroupOf(mode), StringComparison.OrdinalIgnoreCase))
+                if (group != null && !group.Equals(ModeService.Instance.GetGroup(mode), StringComparison.OrdinalIgnoreCase))
                     continue;
                 if (_query.Text is { Length: > 0 } query && !mode.i18NRemark.Contains(query, StringComparison.OrdinalIgnoreCase) &&
                     !MatchesModeRules(mode, query))
@@ -471,7 +471,7 @@ public sealed partial class ModesPage : Page
             return;
 
         var mode = ModeHelper.LoadMode(file.Path);
-        mode.FullName = ModeEditor.NewPath("Custom", Path.GetFileNameWithoutExtension(file.Path));
+        mode.FullName = ModeService.Instance.GetNewPath("Custom", Path.GetFileNameWithoutExtension(file.Path));
         Directory.CreateDirectory(Path.GetDirectoryName(mode.FullName)!);
         ModeService.Instance.Add(mode);
         LoadGroups();

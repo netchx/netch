@@ -45,7 +45,7 @@ internal sealed class ModeEditor : UserControl
             : template != null ? TF("{0} (copy)", "{0} 副本", template.i18NRemark)
             : null;
         var seed = original ?? template;
-        var initialGroup = seed == null ? "Custom" : ModesPage.GroupOf(seed);
+        var initialGroup = seed == null ? "Custom" : ModeService.Instance.GetGroup(seed);
         if (template != null && initialGroup.Length == 0)
             initialGroup = "Custom";
         _name = Input(T("Name", "名称"), initialName, search: true);
@@ -657,10 +657,10 @@ internal sealed class ModeEditor : UserControl
 
         var oldId = _original == null ? null : SceneService.GetModeId(_original);
         if (_original != null && Path.GetExtension(_original.FullName).Equals(".json", StringComparison.OrdinalIgnoreCase) &&
-            group.Equals(ModesPage.GroupOf(_original), StringComparison.OrdinalIgnoreCase))
+            group.Equals(ModeService.Instance.GetGroup(_original), StringComparison.OrdinalIgnoreCase))
             mode.FullName = _original.FullName;
         else
-            mode.FullName = NewPath(group, name);
+            mode.FullName = ModeService.Instance.GetNewPath(group, name);
 
         mode.Remark = _original == null ? new() : new(_original.Remark);
         mode.i18NRemark = name;
@@ -706,20 +706,5 @@ internal sealed class ModeEditor : UserControl
             Session.Current.StartAsync(activeScene).Forget();
         }
         Close(saved: true);
-    }
-
-    internal static string NewPath(string group, string name)
-    {
-        var parts = group.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
-        if (parts.Any(part => part is "." or ".." || part.IndexOfAny(Path.GetInvalidFileNameChars()) >= 0))
-            throw new InvalidDataException(T("Invalid group directory.", "分组目录无效。"));
-        var directory = Path.Combine([ModeService.Instance.ModeDirectoryFullName, .. parts]);
-        var safe = string.Concat(name.Select(c => Path.GetInvalidFileNameChars().Contains(c) ? '_' : c)).TrimEnd('.', ' ');
-        if (safe.Length == 0)
-            safe = "Mode";
-        var path = Path.Combine(directory, safe + ".json");
-        for (var suffix = 2; File.Exists(path); suffix++)
-            path = Path.Combine(directory, $"{safe} ({suffix}).json");
-        return path;
     }
 }

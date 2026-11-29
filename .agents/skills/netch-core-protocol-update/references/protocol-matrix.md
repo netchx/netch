@@ -64,5 +64,5 @@ Checked in [CoreSelector.cs](../../../../Netch.Core/Servers/V2ray/CoreSelector.c
 7. **Clash YAML**: Add `type` branch and option extraction in [ClashProxyList.cs](../../../../Netch.Core/Utils/ClashProxyList.cs).
 8. **Core Selection & Config**: Update [CoreSelector.cs](../../../../Netch.Core/Servers/V2ray/CoreSelector.cs) and add builder support in [MihomoConfig.cs](../../../../Netch.Core/Servers/Mihomo/MihomoConfig.cs), [SingboxController.cs](../../../../Netch.Core/Servers/Singbox/SingboxController.cs), and/or [V2rayConfigUtils.cs](../../../../Netch.Core/Servers/V2ray/V2rayConfigUtils.cs).
 9. **WinUI Editor**: Add protocol controls, defaults, cleanup, and TLS/transport wiring in [NodeEditor.cs](../../../../Netch.App/Dialogs/NodeEditor.cs).
-10. **Localization**: Translate menu/label/validation strings in [Netch.Core/Resources/zh-CN](../../../../Netch.Core/Resources/zh-CN).
+10. **Localization**: Translate menu/label/validation strings in [Netch.Core/Resources/i18n/zh-CN](../../../../Netch.Core/Resources/i18n/zh-CN).
 11. **Tests**: Update `AllFifteenProtocolsAreRegisteredWithDisplayNamesAndDefaults` & `EditorSavesParametersUsedByItsCore` in [Tests/NodeEditors.cs](../../../../Tests/NodeEditors.cs), plus URI round-trip, Clash YAML, `ServerValidator`, `CoreSelector`, config builder, and `zh-CN` tests.

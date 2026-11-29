@@ -646,6 +646,40 @@ public class Scenes
     }
 
     [TestMethod]
+    public void NewModePathUsesTheSelectedGroupAndSanitizesTheFileName()
+    {
+        var modes = ModeService.Instance;
+        var group = Guid.NewGuid().ToString("N");
+        var path = modes.GetNewPath($"{group}/ Games ", "Steam: UDP. ");
+
+        Assert.AreEqual(Path.Combine(modes.ModeDirectoryFullName, group, "Games", "Steam_ UDP.json"), path);
+        Assert.AreEqual(Path.Combine(group, "Games"), modes.GetGroup(new Redirector { FullName = path }));
+        Assert.AreEqual(Path.Combine(modes.ModeDirectoryFullName, group, "Mode.json"), modes.GetNewPath(group, "..."));
+        Assert.ThrowsExactly<InvalidDataException>(() => modes.GetNewPath("Custom/../Other", "Steam"));
+    }
+
+    [TestMethod]
+    public void NewModePathSkipsNamesTakenByDirectoriesAndFiles()
+    {
+        var modes = ModeService.Instance;
+        var group = Guid.NewGuid().ToString("N");
+        var groupPath = modes.GetFullPath(group);
+        var directory = Directory.CreateDirectory(Path.Combine(groupPath, "Steam.json"));
+        var occupiedFile = Path.Combine(groupPath, "Steam (2).json");
+        try
+        {
+            File.WriteAllText(occupiedFile, "{}");
+            Assert.AreEqual(Path.Combine(groupPath, "Steam (3).json"), modes.GetNewPath(group, "Steam"));
+        }
+        finally
+        {
+            File.Delete(occupiedFile);
+            directory.Delete();
+            Directory.Delete(groupPath);
+        }
+    }
+
+    [TestMethod]
     public void ModeServiceFeaturesMatchModeControllersAndRejectUnknownType()
     {
         foreach (var type in new[] { ModeType.ProcessMode, ModeType.TunMode, ModeType.WebProxyMode })

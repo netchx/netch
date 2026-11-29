@@ -30,6 +30,27 @@ public class ModeService
         return Path.Combine(ModeDirectoryFullName, relativeName);
     }
 
+    public string GetGroup(Mode mode) => Path.GetDirectoryName(GetRelativePath(mode.FullName)) ?? string.Empty;
+
+    public string GetNewPath(string group, string name)
+    {
+        var invalidFileNameChars = Path.GetInvalidFileNameChars();
+        var parts = group.Split([Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
+            StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries);
+        if (parts.Any(part => part is "." or ".." || part.IndexOfAny(invalidFileNameChars) >= 0))
+            throw new InvalidDataException(i18N.Translate("Invalid group directory."));
+
+        var directory = Path.Combine([ModeDirectoryFullName, .. parts]);
+        var fileName = string.Concat(name.Select(c => invalidFileNameChars.Contains(c) ? '_' : c)).TrimEnd('.', ' ');
+        if (fileName.Length == 0)
+            fileName = "Mode";
+
+        var path = Path.Combine(directory, fileName + ".json");
+        for (var suffix = 2; Path.Exists(path); suffix++)
+            path = Path.Combine(directory, $"{fileName} ({suffix}).json");
+        return path;
+    }
+
     public void Load(bool completeSceneDefaults = false)
     {
         Global.Modes.Clear();

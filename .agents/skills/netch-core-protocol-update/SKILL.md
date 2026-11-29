@@ -2,10 +2,10 @@
 name: netch-core-protocol-update
 description: >-
   Use this skill when updating Netch's bundled proxy/auxiliary cores (mihomo,
-  sing-box with libcronet.dll, xray, tun2socks, aiodns, pcap2socks, wintun),
-  updating or adding proxy protocol parameters across URI/Clash parsers,
-  validators, core config generators, WinUI node editor and shared editor
-  helpers, i18n, and unit tests, or packaging releases.
+  sing-box with libcronet.dll, xray, tun2socks, pcap2socks, wintun), maintaining
+  the built-in AioDNS service, updating or adding proxy protocol parameters
+  across URI/Clash parsers, validators, core config generators, WinUI node
+  editor and shared editor helpers, i18n, and unit tests, or packaging releases.
 ---
 
 # Netch Core, Protocol, Parser & WinUI Update Runbook
@@ -26,7 +26,6 @@ Refer to [references/protocol-matrix.md](./references/protocol-matrix.md) for th
 | `tun2socks` | `Other/release/tun2socks-windows-amd64-v3.exe` -> `bin/` | [Other/tun2socks/build.ps1](../../../Other/tun2socks/build.ps1) | Both `Other/tun2socks/build.ps1` & [build.ps1](../../../build.ps1) | `Downloads.Cores` (`tun2socks`) |
 | `pcap2socks` | `Other/release/pcap2socks.exe` -> `bin/` | [Other/pcap2socks/build.ps1](../../../Other/pcap2socks/build.ps1) | Both `Other/pcap2socks/build.ps1` & [build.ps1](../../../build.ps1) | `Downloads.Cores` (`pcap2socks`) |
 | `wintun` | `Other/release/wintun.dll` -> `bin/` | [Other/wintun/build.ps1](../../../Other/wintun/build.ps1) | Both `Other/wintun/build.ps1` & [build.ps1](../../../build.ps1) | `Downloads.Cores` (`WinTUN`) |
-| `aiodns` | `Other/release/aiodns.bin` -> `bin/` | [Other/aiodns/build.ps1](../../../Other/aiodns/build.ps1) | `$null` in [build.ps1](../../../build.ps1) | — |
 
 ### Procedure
 
@@ -38,12 +37,15 @@ Refer to [references/protocol-matrix.md](./references/protocol-matrix.md) for th
    - Replace `sing-box.exe`, `libcronet.dll`, and `LICENSE` together in `Storage/sing_box/` from the same official release archive. Never ship `sing-box.exe` without sibling `libcronet.dll`.
    - Verify `Netch.App/Services/Downloads.cs` (`Cores` asset filename pattern, version CLI argument, and `CoreFiles` copying sibling `libcronet.dll`).
    - Check version-specific error hints or guards in [SingboxController.cs](../../../Netch.Core/Servers/Singbox/SingboxController.cs) (e.g., cert pin or MASQUE support messages).
-3. **`aiodns`**:
-   - Edit [Other/aiodns/main.go](../../../Other/aiodns/main.go) / `go.mod` and rebuild via `& .\Other\aiodns\build.ps1` (requires Go + MinGW UCRT64 GCC for `CGO_ENABLED=1`).
-4. **Upstream schema & metadata audit**:
+3. **Upstream schema & metadata audit**:
    - Inspect upstream release notes for new/renamed/deprecated protocol fields, TLS options, or CLI flags (`Guard` args / `StartedKeywords` / `FailedKeywords`).
    - Update [Storage/README.md](../../../Storage/README.md) (packaged as `licenses/Components.md`) if component notes change.
    - Run offline config checks (`mihomo.exe -t`, `sing-box.exe check`, `xray.exe run -test`) and `dotnet test Tests/Tests.csproj -p:Platform=x64`.
+
+### Built-in AioDNS
+
+- The C# service is in [AioDnsServer.cs](../../../Netch.Core/Services/AioDnsServer.cs) and starts through [DNSController.cs](../../../Netch.Core/Controllers/DNSController.cs).
+- The build copies [Storage/aiodns.conf](../../../Storage/aiodns.conf) to `bin/aiodns.conf`. Use [AioDnsTests.cs](../../../Tests/AioDnsTests.cs) to verify resolver and routing changes.
 
 ---
 
@@ -73,7 +75,7 @@ Follow this order whenever adding or changing a protocol field so import, export
    - Wire the control, visibility condition, and `ServerEditorHelper` integration in [NodeEditor.cs](../../../Netch.App/Dialogs/NodeEditor.cs).
    - Keep clipboard/file import and subscription entrypoints in sync in [NodesPage.xaml.cs](../../../Netch.App/Pages/NodesPage.xaml.cs).
 7. **Localization & Unit Tests**:
-   - Add every new label and validation string to [Netch.Core/Resources/zh-CN](../../../Netch.Core/Resources/zh-CN) (and update `Storage/i18n/*` if needed).
+   - Add every new label and validation string to [Netch.Core/Resources/i18n/zh-CN](../../../Netch.Core/Resources/i18n/zh-CN) and update the other built-in dictionaries in that directory as needed.
    - Add round-trip, negative-input, Clash YAML, `ServerValidator`, `CoreSelector`, core config, `ServerEditorHelper` (`Tests/NodeEditors.cs`), and `zh-CN` coverage in `Tests/`.
 
 ---
@@ -87,10 +89,10 @@ dotnet test Tests/Tests.csproj -p:Platform=x64 --nologo
 dotnet build Netch.App/Netch.App.csproj -p:Platform=x64 --nologo -v:minimal
 ```
 
-Validate [Netch.Core/Resources/zh-CN](../../../Netch.Core/Resources/zh-CN) with case-sensitive JSON (never PowerShell `ConvertFrom-Json`, because `zh-CN` has legacy case-variant keys like `OBFS` / `Obfs`):
+Validate [Netch.Core/Resources/i18n/zh-CN](../../../Netch.Core/Resources/i18n/zh-CN) with case-sensitive JSON (never PowerShell `ConvertFrom-Json`, because `zh-CN` has legacy case-variant keys like `OBFS` / `Obfs`):
 
 ```pwsh
-[System.Text.Json.JsonDocument]::Parse((Get-Content Netch.Core\Resources\zh-CN -Raw -Encoding UTF8)) | Out-Null
+[System.Text.Json.JsonDocument]::Parse((Get-Content Netch.Core\Resources\i18n\zh-CN -Raw -Encoding UTF8)) | Out-Null
 ```
 
 When preparing portable packages (see repo root `AGENTS.md` and [.github/workflows/release.yml](../../../.github/workflows/release.yml)):

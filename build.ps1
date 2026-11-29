@@ -142,37 +142,54 @@ function Test-ShouldBuild {
 	return (-Not $UseCache) -or ((Test-Path -LiteralPath $Files -PathType Leaf) -contains $false)
 }
 
-Push-Location (Split-Path $MyInvocation.MyCommand.Path -Parent)
+Push-Location -LiteralPath $PSScriptRoot
 try {
 	if (-not $PublishSingleFile) {
 		throw 'WinUI portable builds require PublishSingleFile.'
 	}
 
-	if ( Test-Path -Path $OutputPath ) {
-		Remove-Item -Recurse -Force $OutputPath
+	$OutputPath = [IO.Path]::TrimEndingDirectorySeparator([IO.Path]::GetFullPath($OutputPath, $PSScriptRoot))
+	$repoRoot = $PSScriptRoot.TrimEnd('\') + '\'
+	$outputRoot = $OutputPath.TrimEnd('\') + '\'
+	$relativeOutput = [IO.Path]::GetRelativePath($PSScriptRoot, $OutputPath)
+	if ($OutputPath -eq [IO.Path]::GetPathRoot($OutputPath) -or
+		$repoRoot.StartsWith($outputRoot, [StringComparison]::OrdinalIgnoreCase) -or
+		$relativeOutput -eq 'artifacts' -or $relativeOutput -match '^\.git(?:\\|$)') {
+		throw "Choose a dedicated build output directory, such as 'artifacts/test-win-x64'."
 	}
-	New-Item -ItemType Directory -Name $OutputPath | Out-Null
+	if (Test-Path -LiteralPath $OutputPath) {
+		if (-not (Test-Path -LiteralPath $OutputPath -PathType Container)) {
+			throw "The build output '$OutputPath' must be a directory."
+		}
+		if ($outputRoot.StartsWith($repoRoot, [StringComparison]::OrdinalIgnoreCase)) {
+			$trackedFiles = @(git --literal-pathspecs ls-files -- $relativeOutput)
+			if ($LASTEXITCODE -ne 0 -or $trackedFiles.Count -gt 0) {
+				throw "Cannot replace '$relativeOutput'. Choose a build output directory outside the tracked source files."
+			}
+		}
+		Remove-Item -LiteralPath $OutputPath -Recurse -Force
+	}
+	New-Item -ItemType Directory -Path $OutputPath | Out-Null
 
-	Push-Location $OutputPath
+	$storagePath = Join-Path $PSScriptRoot 'Storage'
+	Push-Location -LiteralPath $OutputPath
 	try {
 		New-Item -ItemType Directory -Name 'bin' | Out-Null
 		Copy-BundledModes (Join-Path $PWD 'mode') (Join-Path $PWD 'bin')
-		Copy-Item -Force '..\Storage\stun.txt' 'bin'
-		Copy-Item -Force '..\Storage\nfdriver.sys' 'bin'
-		Copy-Item -Recurse -Force '..\Storage\sing_box' 'bin'
-		Copy-Item -Force '..\Storage\aiodns.conf' 'bin'
+		Copy-Item -LiteralPath "$storagePath\stun.txt", "$storagePath\nfdriver.sys", "$storagePath\aiodns.conf" -Destination 'bin' -Force
+		Copy-Item -LiteralPath "$storagePath\sing_box" -Destination 'bin' -Recurse -Force
 
 		# The GeoIP database is only used to show the exit country. A network
 		# hiccup should not fail the whole build when a local copy is available.
 		$geoIpTarget = 'bin\GeoLite2-Country.mmdb'
-		$geoIpFallback = '..\Storage\GeoLite2-Country.mmdb'
+		$geoIpFallback = Join-Path $storagePath 'GeoLite2-Country.mmdb'
 		try {
 			Invoke-WebRequest -Uri 'https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country.mmdb' -OutFile $geoIpTarget
 		}
 		catch {
-			if (Test-Path $geoIpFallback) {
+			if (Test-Path -LiteralPath $geoIpFallback) {
 				Write-Warning "Download GeoIP database failed, using $geoIpFallback"
-				Copy-Item -Force $geoIpFallback $geoIpTarget
+				Copy-Item -LiteralPath $geoIpFallback -Destination $geoIpTarget -Force
 			}
 			else {
 				Write-Warning "Download GeoIP database failed and no local copy exists: $_"
@@ -182,7 +199,7 @@ try {
 		New-Item -ItemType Directory -Name 'pac' -Path 'bin' -Force | Out-Null
 		foreach ($pacName in @('proxy-list.txt', 'gfw.txt', 'direct-list.txt')) {
 			$pacTarget = "bin\pac\$pacName"
-			$pacFallback = "..\Storage\pac\$pacName"
+			$pacFallback = Join-Path $storagePath "pac\$pacName"
 			$downloaded = $false
 			foreach ($pacUrl in @(
 				"https://raw.githubusercontent.com/Loyalsoldier/v2ray-rules-dat/release/$pacName",
@@ -198,9 +215,9 @@ try {
 				}
 			}
 			if (-not $downloaded) {
-				if (Test-Path $pacFallback) {
+				if (Test-Path -LiteralPath $pacFallback) {
 					Write-Warning "Using local fallback $pacFallback for PAC rule $pacName"
-					Copy-Item -Force $pacFallback $pacTarget
+					Copy-Item -LiteralPath $pacFallback -Destination $pacTarget -Force
 				}
 				else {
 					Write-Warning "Download PAC rule $pacName failed and no local copy exists."
@@ -285,7 +302,7 @@ try {
 	}
 	$licensePath = Join-Path $OutputPath 'licenses'
 	Copy-Item -Force '.\LICENSE', '.\NOTICE.txt' $licensePath
-	Copy-Item -Force '.\Storage\README.md' (Join-Path $licensePath 'Components.md')
+	Copy-Item -LiteralPath "$storagePath\README.md" -Destination (Join-Path $licensePath 'Components.md') -Force
 	if (-not (Test-Path -LiteralPath (Join-Path $OutputPath 'bin\sing_box\libcronet.dll') -PathType Leaf)) {
 		throw 'Missing bin\sing_box\libcronet.dll in build output.'
 	}

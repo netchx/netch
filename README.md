@@ -126,6 +126,8 @@ cd Netch
 .\build.ps1 -Configuration Release -OutputPath release-framework-dependent -SelfContained $false # 系统 .NET 10 Runtime
 ```
 
+本地测试包可用 `-OutputPath artifacts/test-win-x64` 集中存放。每次构建会重建指定的输出目录。
+
 ## 致谢
 
 Netch 的实现离不开以下优秀的开源项目、驱动与数据维护者，谨此致谢：

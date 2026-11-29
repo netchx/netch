@@ -67,7 +67,7 @@ jobs:
         run: |
           .\build.ps1 -Configuration Release -OutputPath release -UseCache
           if ($LASTEXITCODE -ne 0) { throw 'WinUI self-contained build failed.' }
-          .\build.ps1 -Configuration Release -OutputPath release-framework-dependent -SelfContained $false -UseCache
+          .\build.ps1 -Configuration Release -OutputPath artifacts/release-framework-dependent -SelfContained $false -UseCache
           if ($LASTEXITCODE -ne 0) { throw 'WinUI framework-dependent build failed.' }
 
       - name: Build RedirectorTester

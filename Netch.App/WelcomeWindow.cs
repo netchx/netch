@@ -10,7 +10,6 @@ using Microsoft.Win32;
 using Microsoft.Windows.Storage.Pickers;
 using Netch.App.Dialogs;
 using Netch.App.Helpers;
-using Netch.App.Pages;
 using Netch.App.Services;
 using Netch.App.ViewModels;
 using Netch.Models;
@@ -1542,7 +1541,7 @@ internal sealed class WelcomeWindow : Window
             string PrepareCustomMode(Mode mode)
             {
                 ModeHelper.CompleteSceneDefaults(mode);
-                mode.FullName = ModeEditor.NewPath("Custom", finalName);
+                mode.FullName = ModeService.Instance.GetNewPath("Custom", finalName);
                 if (Path.GetDirectoryName(mode.FullName) is { } dir)
                     Directory.CreateDirectory(dir);
                 mode.Remark["en"] = mode.i18NRemark = finalName;

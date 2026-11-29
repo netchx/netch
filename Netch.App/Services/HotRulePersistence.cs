@@ -2,7 +2,6 @@ using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Netch.App.Helpers;
-using Netch.App.Pages;
 using Netch.Controllers;
 using Netch.Models;
 using Netch.Models.Modes.ProcessMode;
@@ -113,7 +112,7 @@ internal static class HotRulePersistence
         var source = ResolveSourceForSingleProcess(mode);
         var copyName = SafeCustomName(source);
         var copy = CloneWithOverlay(source);
-        copy.FullName = ModeEditor.NewPath("Custom", copyName);
+        copy.FullName = ModeService.Instance.GetNewPath("Custom", copyName);
         copy.Remark = new Dictionary<string, string>
         {
             [i18N.LangCode] = copyName,
@@ -160,7 +159,7 @@ internal static class HotRulePersistence
         var baseName = SafeBaseName(source);
         var group = SafeGroupOrCustom(source);
         var upgraded = CloneWithOverlay(source);
-        upgraded.FullName = ModeEditor.NewPath(group, baseName);
+        upgraded.FullName = ModeService.Instance.GetNewPath(group, baseName);
         upgraded.Remark = new(source.Remark);
         upgraded.i18NRemark = baseName;
         if (!upgraded.Remark.ContainsKey("en"))
@@ -249,7 +248,7 @@ internal static class HotRulePersistence
         var overlayName = SafeOverlayName(activeScene);
         var overlay = new Redirector
         {
-            FullName = ModeEditor.NewPath("Custom", overlayName),
+            FullName = ModeService.Instance.GetNewPath("Custom", overlayName),
             Remark = new Dictionary<string, string>
             {
                 [i18N.LangCode] = overlayName,
@@ -498,7 +497,7 @@ internal static class HotRulePersistence
 
     private static string SafeGroupOrCustom(Redirector mode)
     {
-        var group = ModesPage.GroupOf(mode);
+        var group = ModeService.Instance.GetGroup(mode);
         return string.IsNullOrWhiteSpace(group) ? "Custom" : group;
     }
 }

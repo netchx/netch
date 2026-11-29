@@ -126,6 +126,8 @@ cd Netch
 .\build.ps1 -Configuration Release -OutputPath release-framework-dependent -SelfContained $false # System .NET 10 Runtime
 ```
 
+Use `-OutputPath artifacts/test-win-x64` to keep local test builds under `artifacts/`. Each build recreates the specified output directory.
+
 ## Acknowledgments
 
 Netch builds upon the work of these open-source projects, driver vendors, and dataset maintainers:

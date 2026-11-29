@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Xaml;
 using Netch.App.Helpers;
-using Netch.App.Pages;
 using Netch.Models;
 using Netch.Models.Modes;
 using Netch.Models.Modes.ProcessMode;
@@ -340,7 +339,7 @@ public sealed partial class ModeOption : ObservableObject
     public ModeOption(Mode mode)
     {
         Mode = mode;
-        GroupKey = ModesPage.GroupOf(mode);
+        GroupKey = ModeService.Instance.GetGroup(mode);
         GroupName = Format.ModeGroupName(GroupKey);
         Name = mode.i18NRemark;
         TypeName = Format.ModeTypeName(mode.Type);
