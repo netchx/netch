@@ -7,6 +7,7 @@ using System.Text.Json;
 using System.Text.RegularExpressions;
 using Netch.Controllers;
 using Netch.Enums;
+using Netch.Models;
 using Netch.Models.GitHubRelease;
 using Netch.Models.Modes.WebProxyMode;
 using Netch.Services;
@@ -70,6 +71,9 @@ internal sealed class DownloadTransfer(CorePackage? core, PacRulePreset? pacPres
 
 internal static partial class Downloads
 {
+    public static readonly CorePackage Pcap2Socks =
+        new("pcap2socks", "zhxie/pcap2socks", "pcap2socks.exe", "--version", v => $"pcap2socks-v{v}-windows-amd64.zip");
+
     public static readonly CorePackage[] Cores =
     [
         new("sing-box", "SagerNet/sing-box", @"sing_box\sing-box.exe", "version", v => $"sing-box-{v}-windows-amd64.zip"),
@@ -77,7 +81,7 @@ internal static partial class Downloads
         new("Mihomo", "MetaCubeX/mihomo", "mihomo.exe", "-v", v => $"mihomo-windows-amd64-v1-v{v}.zip", "mihomo-windows-amd64-v1.exe"),
         new("tun2socks", "xjasonlyu/tun2socks", "tun2socks-windows-amd64-v3.exe", "--version", _ => "tun2socks-windows-amd64-v3.zip"),
         new("WinTUN", "", "wintun.dll", "", v => $"wintun-{v}.zip", "wintun/bin/amd64/wintun.dll"),
-        new("pcap2socks", "zhxie/pcap2socks", "pcap2socks.exe", "--version", v => $"pcap2socks-v{v}-windows-amd64.zip")
+        Pcap2Socks
     ];
 
     public static event Action? Changed;
@@ -85,6 +89,7 @@ internal static partial class Downloads
     public static DownloadTransfer? ActiveTransfer { get; private set; }
     public static Dictionary<CorePackage, List<UpdateChoice>> Versions { get; } = [];
     public static Dictionary<CorePackage, string> Installed { get; } = [];
+    public static IReadOnlyList<DependencyIssue> PcapDependencyIssues { get; private set; } = [];
     public static ConcurrentDictionary<string, string> Errors { get; } = [];
     public static List<RuleChange> Rules { get; private set; } = [];
     public static int RemoteRuleCount { get; private set; }
@@ -241,7 +246,6 @@ internal static partial class Downloads
     {
         EnsureCacheLoaded();
         await PopulateInstalledAsync();
-        Changed?.Invoke();
 
         DateTimeOffset? lastAuto;
         lock (CacheLock)
@@ -266,9 +270,10 @@ internal static partial class Downloads
         Checking = true;
         _proxyChannelBlocked = false;
         Errors.Clear();
-        Changed?.Invoke();
         try
         {
+            RefreshPcapDependencyIssues();
+            Changed?.Invoke();
             if (Global.Settings.DownloadChannel == DownloadChannel.Proxy && MainController.Socks5Server == null)
             {
                 var versions = await Task.WhenAll(Cores.Select(ReadVersionAsync));
@@ -622,6 +627,9 @@ internal static partial class Downloads
 
     public static UpdateChoice? AvailableCore(CorePackage core)
     {
+        if (core == Pcap2Socks && PcapDependencyIssues.Count > 0)
+            return null;
+
         var latest = LatestStable(core);
         var installed = Installed.GetValueOrDefault(core) ?? "";
         return latest != null && !(Global.Settings.CheckBetaUpdate && installed.StartsWith("alpha-", StringComparison.Ordinal))
@@ -631,11 +639,24 @@ internal static partial class Downloads
     public static async Task PopulateInstalledAsync()
     {
         EnsureCacheLoaded();
-        var pending = Cores.Where(core => !Installed.ContainsKey(core)).ToArray();
-        var values = await Task.WhenAll(pending.Select(ReadVersionAsync));
-        for (var i = 0; i < pending.Length; i++)
-            Installed.TryAdd(pending[i], values[i]);
-        Changed?.Invoke();
+        if (Checking || Applying)
+            return;
+
+        Checking = true;
+        try
+        {
+            RefreshPcapDependencyIssues();
+            Changed?.Invoke();
+            var pending = Cores.Where(core => core == Pcap2Socks || !Installed.ContainsKey(core)).ToArray();
+            var values = await Task.WhenAll(pending.Select(ReadVersionAsync));
+            for (var i = 0; i < pending.Length; i++)
+                Installed[pending[i]] = values[i];
+        }
+        finally
+        {
+            Checking = false;
+            Changed?.Invoke();
+        }
     }
 
     private static Task<string> ReadVersionAsync(CorePackage core) =>
@@ -648,6 +669,9 @@ internal static partial class Downloads
             return "";
         try
         {
+            if (core == Pcap2Socks && RefreshPcapDependencyIssues().Count > 0)
+                return "";
+
             if (core.VersionArgument.Length == 0)
                 return Utils.Utils.GetFileVersion(path);
 
@@ -1274,6 +1298,15 @@ internal static partial class Downloads
 
     public static bool HasRollback(CorePackage core) => File.Exists(PreviousPath(core));
 
+    private static IReadOnlyList<DependencyIssue> RefreshPcapDependencyIssues() =>
+        PcapDependencyIssues = EnvironmentChecker.GetPcapDependencyIssues();
+
+    private static void EnsureCoreDependencies(CorePackage core)
+    {
+        if (core == Pcap2Socks && RefreshPcapDependencyIssues().Count > 0)
+            throw new DependencyException(core.Name, PcapDependencyIssues);
+    }
+
     public static Task<bool> InstallAsync(CorePackage core, UpdateChoice version) =>
         RunTransferAsync(core, transfer => InstallCoreAsync(core, version, transfer));
 
@@ -1461,6 +1494,7 @@ internal static partial class Downloads
 
     private static async Task InstallCoreAsync(CorePackage core, UpdateChoice version, DownloadTransfer transfer)
     {
+        EnsureCoreDependencies(core);
         try
         {
             using var client = CreateClient();
@@ -1506,7 +1540,8 @@ internal static partial class Downloads
 
             Record(core.Name, version.Version, true);
         }
-        catch (Exception e) when (e is not OperationCanceledException || !transfer.Token.IsCancellationRequested)
+        catch (Exception e) when (e is not DependencyException &&
+                                  (e is not OperationCanceledException || !transfer.Token.IsCancellationRequested))
         {
             var message = FailureMessage(transfer, e);
             Record(core.Name, version.Version, false, message);
@@ -1517,6 +1552,7 @@ internal static partial class Downloads
     private static async Task ReplaceCoreAsync(CorePackage core, string[] paths, string? expectedVersion = null,
         DownloadTransfer? transfer = null)
     {
+        EnsureCoreDependencies(core);
         var session = Session.Current;
         var scene = InUse(core) ? session.ActiveScene : null;
         var previous = PreviousPath(core);
@@ -1547,8 +1583,13 @@ internal static partial class Downloads
             ReportStage(TransferStage.Verifying);
             var installed = await ReadVersionAsync(core);
             if (installed.Length == 0)
+            {
+                if (core == Pcap2Socks && PcapDependencyIssues.Count > 0)
+                    throw new DependencyException(core.Name, PcapDependencyIssues);
+
                 throw new InvalidDataException(Helpers.Ui.T("The replacement core could not report its version.",
                     "替换后的核心无法报告版本。"));
+            }
             if (expectedVersion != null && !string.Equals(installed, expectedVersion, StringComparison.OrdinalIgnoreCase))
                 throw new InvalidDataException($"Expected {expectedVersion}, but the replacement reports {installed}.");
             Installed[core] = installed;
@@ -1631,6 +1672,7 @@ internal static partial class Downloads
         var previous = PreviousPath(core);
         try
         {
+            EnsureCoreDependencies(core);
             Changed?.Invoke();
             if (paths.Length == 1)
                 File.Copy(previous, paths[0] + ".download", overwrite: true);

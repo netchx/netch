@@ -129,7 +129,9 @@ public sealed partial class AboutPage : Page
         if (env.Npcap == NpcapStatus.MissingWinPcapCompat)
             items.Add(T("Npcap no compat", "Npcap 未开兼容"));
         else if (env.Npcap == NpcapStatus.Missing)
-            items.Add(T("No Npcap", "未装 Npcap"));
+            items.Add(i18N.Translate("Neither Npcap nor WinPcap is installed"));
+        else if (env.Npcap == NpcapStatus.Incomplete)
+            items.Add(EnvironmentChecker.FormatNpcapStatus(env.Npcap));
         if (!env.HasVcRedistX64)
             items.Add(T("No VC++ x64", "缺 VC++ x64"));
 

@@ -7,6 +7,7 @@ using Netch.App.Helpers;
 using Netch.App.Services;
 using Netch.Controllers;
 using Netch.Enums;
+using Netch.Models;
 using Netch.Models.Modes.WebProxyMode;
 using Netch.Services;
 using Netch.Utils;
@@ -280,6 +281,23 @@ public sealed partial class DownloadsPage : Page
         };
         foreach (var core in Downloads.Cores)
         {
+            var role = core.Name switch
+            {
+                "sing-box" => T("Extended protocols", "扩展协议"),
+                "Xray-core" => "XHTTP",
+                "Mihomo" => T("Default proxy", "默认代理"),
+                "tun2socks" => "TUN",
+                "WinTUN" => T("Driver", "驱动"),
+                _ => T("Share mode", "共享模式")
+            };
+            var heading = Row(Text(core.Name, strong: true), Pill(role));
+            var isPcap = core == Downloads.Pcap2Socks;
+            if (isPcap && Downloads.PcapDependencyIssues.Count > 0 && transfer?.Core != core)
+            {
+                rows.Children.Add(PcapDependencyRow(heading, canUpdate));
+                continue;
+            }
+
             var current = Downloads.Installed.GetValueOrDefault(core) ?? "";
             var versions = Downloads.Versions.GetValueOrDefault(core)?.Where(choice => !choice.Prerelease ||
                 Global.Settings.CheckBetaUpdate && !string.Equals(choice.Version, current, StringComparison.OrdinalIgnoreCase)).ToList();
@@ -293,7 +311,9 @@ public sealed partial class DownloadsPage : Page
                 options.Add((T("Rollback", "回滚"), () => RollbackCoreAsync(core).Forget()));
             options.Add((T("Open release", "打开 Release"), () => Utils.Utils.Open(next?.ReleaseUrl ??
                 (core.Repo.Length == 0 ? "https://www.wintun.net/" : $"https://github.com/{core.Repo}/releases"))));
-            var version = Caption(current.Length == 0 ? T("Not installed", "未安装") : current);
+            var notInstalled = current.Length == 0 && (!isPcap || !File.Exists(Downloads.CorePath(core)));
+            var version = Caption(notInstalled ? T("Not installed", "未安装")
+                : current.Length == 0 ? T("Version unavailable", "版本未知") : current);
             version.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
             var detail = Row(version);
             if (update != null)
@@ -309,7 +329,7 @@ public sealed partial class DownloadsPage : Page
                     delta.Spacing = 4;
                     detail.Children.Add(delta);
                 }
-                var button = AsyncButton(current.Length == 0 ? T("Download", "下载") : T("Update", "更新"),
+                var button = AsyncButton(notInstalled ? T("Download", "下载") : T("Update", "更新"),
                     () => RunUpdateAsync(() => Downloads.InstallAsync(core, update)));
                 button.IsEnabled = canUpdate;
                 detail.Children.Add(button);
@@ -331,16 +351,7 @@ public sealed partial class DownloadsPage : Page
             {
                 detail = ProgressView(transfer);
             }
-            var role = core.Name switch
-            {
-                "sing-box" => T("Extended protocols", "扩展协议"),
-                "Xray-core" => "XHTTP",
-                "Mihomo" => T("Default proxy", "默认代理"),
-                "tun2socks" => "TUN",
-                "WinTUN" => T("Driver", "驱动"),
-                _ => T("Share mode", "共享模式")
-            };
-            var row = Split(Row(Text(core.Name, strong: true), Pill(role)), detail);
+            var row = Split(heading, detail);
             var surface = new Border
             {
                 Height = transfer?.Core == core ? 44 : 45, Padding = new Thickness(12, 0, 12, 0),
@@ -758,6 +769,30 @@ public sealed partial class DownloadsPage : Page
         return Body(sourceCard, Card(Scroll(rows), 2));
     }
 
+    private static Border PcapDependencyRow(UIElement heading, bool canRecheck)
+    {
+        var recheck = AsyncButton(T("Recheck", "重新检测"), Downloads.PopulateInstalledAsync);
+        recheck.IsEnabled = canRecheck;
+        var content = Stack(Split(heading, recheck));
+        foreach (var issue in Downloads.PcapDependencyIssues)
+        {
+            var title = Text(issue.Title, strong: true);
+            title.Style = Resource<Style>("NetchWarningText");
+            title.TextWrapping = TextWrapping.Wrap;
+            title.TextTrimming = TextTrimming.None;
+            var detail = Caption(issue.Detail);
+            detail.TextWrapping = TextWrapping.Wrap;
+            detail.TextTrimming = TextTrimming.None;
+            var description = Stack(title, detail);
+            description.Spacing = 2;
+            if (issue.ActionLabel is { } label && issue.ActionTarget is { } url)
+                content.Children.Add(Split(description, Button(label, () => Utils.Utils.Open(url))));
+            else
+                content.Children.Add(description);
+        }
+        return new Border { Padding = new Thickness(12, 6, 12, 9), Child = content };
+    }
+
     private Task DownloadPacAsync(PacRulePreset preset) => RunUpdateAsync(() => Downloads.UpdatePacRuleAsync(preset));
 
     private async Task RunUpdateAsync(Func<Task> update)
@@ -899,8 +934,17 @@ public sealed partial class DownloadsPage : Page
         }
 
         foreach (var (core, choice) in AvailableCores().ToArray())
-            if (!await Downloads.InstallAsync(core, choice))
-                break;
+        {
+            try
+            {
+                if (!await Downloads.InstallAsync(core, choice))
+                    break;
+            }
+            catch (DependencyException) when (core == Downloads.Pcap2Socks)
+            {
+                // The dependency issue is shown on the core row.
+            }
+        }
     }
 
     private StackPanel ProgressView(DownloadTransfer transfer)

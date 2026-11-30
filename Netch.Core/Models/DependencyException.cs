@@ -13,7 +13,8 @@ public enum NpcapStatus
 {
     Ready,
     Missing,
-    MissingWinPcapCompat
+    MissingWinPcapCompat,
+    Incomplete
 }
 
 public enum DependencyActionKind

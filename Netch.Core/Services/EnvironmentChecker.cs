@@ -1,9 +1,11 @@
 using System.ComponentModel;
 using System.Diagnostics;
+using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using System.ServiceProcess;
 using System.Text;
+using Microsoft.Win32;
 using Netch.Enums;
 using Netch.Models;
 using Netch.Models.Modes;
@@ -25,6 +27,10 @@ internal interface IEnvironmentProbe
     bool CanLoadNativeLibrary(string libraryName);
 
     string SystemDirectory { get; }
+
+    bool IsDriverInstalled(string serviceName);
+    bool? IsNpcapWinPcapCompatible();
+    bool HasX64Library(string path);
 
     bool SupportsX8664V3();
 
@@ -70,6 +76,40 @@ internal sealed class DefaultEnvironmentProbe : IEnvironmentProbe
     }
 
     public string SystemDirectory => Environment.SystemDirectory;
+
+    public bool IsDriverInstalled(string serviceName) =>
+        Registry.GetValue($@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\{serviceName}", "Type", null) is 1;
+
+    public bool? IsNpcapWinPcapCompatible() =>
+        Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\npcap\Parameters", "WinPcapCompatible", null)
+            is int value ? value != 0 : null;
+
+    public bool HasX64Library(string path)
+    {
+        try
+        {
+            using var reader = new PEReader(File.OpenRead(path));
+            var headers = reader.PEHeaders;
+            if (headers.PEHeader == null || !headers.IsDll)
+                return false;
+
+            if (headers.CoffHeader.Machine == Machine.Amd64)
+                return true;
+
+            // Npcap ships ARM64X DLLs on Windows on Arm.
+            const uint x64Compatible = (1u << 1) | (1u << 4);
+            return headers.CoffHeader.Machine == Machine.Arm64 && IsArm64Emulated()
+                && OperatingSystem.IsWindowsVersionAtLeast(10, 0, 22621)
+                && RtlGetImageFileMachines(path, out var machines) == 0 && (machines & x64Compatible) != 0;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
+    [DllImport("ntdll.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
+    private static extern int RtlGetImageFileMachines(string path, out uint machines);
 
     public bool SupportsX8664V3() =>
         Avx2.IsSupported
@@ -357,6 +397,7 @@ public static class EnvironmentChecker
     {
         NpcapStatus.Ready => i18N.Translate("WinPcap compatible"),
         NpcapStatus.MissingWinPcapCompat => i18N.Translate("WinPcap compatibility disabled"),
+        NpcapStatus.Incomplete => i18N.Translate("Capture driver installation incomplete"),
         _ => i18N.Translate("Not installed")
     };
 
@@ -459,41 +500,7 @@ public static class EnvironmentChecker
                             baseDir));
                     }
 
-                    var npcap = DetectNpcap(probe);
-                    if (npcap == NpcapStatus.Missing)
-                    {
-                        issues.Add(new DependencyIssue(
-                            "npcap_missing",
-                            DependencyScope.ShareMode,
-                            i18N.Translate("Npcap is not installed"),
-                            i18N.Translate("Share mode requires Npcap. Check \"Install Npcap in WinPcap API-compatible Mode\" during installation."),
-                            DependencyActionKind.OpenUrl,
-                            i18N.Translate("Download Npcap"),
-                            NpcapDownloadUrl));
-                    }
-                    else if (npcap == NpcapStatus.MissingWinPcapCompat)
-                    {
-                        issues.Add(new DependencyIssue(
-                            "npcap_winpcap_compat",
-                            DependencyScope.ShareMode,
-                            i18N.Translate("Npcap WinPcap compatibility mode is disabled"),
-                            i18N.Translate("Npcap is installed, but WinPcap API-compatible mode is not enabled. Reinstall Npcap with \"Install Npcap in WinPcap API-compatible Mode\" checked."),
-                            DependencyActionKind.OpenUrl,
-                            i18N.Translate("Download Npcap"),
-                            NpcapDownloadUrl));
-                    }
-
-                    if (!probe.CanLoadNativeLibrary("vcruntime140.dll"))
-                    {
-                        issues.Add(new DependencyIssue(
-                            "vcredist_x64_missing",
-                            DependencyScope.ShareMode,
-                            i18N.Translate("Missing Visual C++ v14 Redistributable (x64)"),
-                            i18N.Translate("pcap2socks.exe requires VCRUNTIME140.dll from Microsoft Visual C++ v14 Redistributable (x64)."),
-                            DependencyActionKind.OpenUrl,
-                            i18N.Translate("Download runtime"),
-                            VcRedistX64DownloadUrl));
-                    }
+                    issues.AddRange(GetPcapDependencyIssues(probe));
                     break;
             }
         }
@@ -507,15 +514,67 @@ public static class EnvironmentChecker
         i18N.Translate("x64 kernel drivers are not supported on ARM64 Windows"),
         i18N.Translate("Process mode and TUN mode rely on x64 drivers that cannot load under ARM64 emulation. Use Web proxy mode instead."));
 
+    public static IReadOnlyList<DependencyIssue> GetPcapDependencyIssues() =>
+        GetPcapDependencyIssues(DefaultEnvironmentProbe.Instance);
+
+    internal static IReadOnlyList<DependencyIssue> GetPcapDependencyIssues(IEnvironmentProbe probe)
+    {
+        var issues = new List<DependencyIssue>(2);
+        var captureIssue = DetectNpcap(probe) switch
+        {
+            NpcapStatus.Missing => (
+                "npcap_missing", "Neither Npcap nor WinPcap is installed",
+                "Install Npcap with \"Install Npcap in WinPcap API-compatible Mode\" checked."),
+            NpcapStatus.MissingWinPcapCompat => (
+                "npcap_winpcap_compat", "Npcap WinPcap compatibility mode is disabled",
+                "Npcap is installed, but WinPcap API-compatible mode is not enabled. Reinstall Npcap with \"Install Npcap in WinPcap API-compatible Mode\" checked."),
+            NpcapStatus.Incomplete => (
+                "pcap_install_incomplete", "Capture driver installation incomplete",
+                "A compatible Packet.dll is missing from the Windows system directory. Repair the capture driver installation."),
+            _ => default
+        };
+        if (captureIssue is (string code, string title, string detail))
+        {
+            issues.Add(new DependencyIssue(code, DependencyScope.ShareMode, i18N.Translate(title), i18N.Translate(detail),
+                DependencyActionKind.OpenUrl, i18N.Translate("Download Npcap"), NpcapDownloadUrl));
+        }
+
+        if (!probe.CanLoadNativeLibrary("vcruntime140.dll"))
+        {
+            issues.Add(new DependencyIssue(
+                "vcredist_x64_missing",
+                DependencyScope.ShareMode,
+                i18N.Translate("Missing Visual C++ v14 Redistributable (x64)"),
+                i18N.Translate("pcap2socks.exe requires VCRUNTIME140.dll from Microsoft Visual C++ v14 Redistributable (x64)."),
+                DependencyActionKind.OpenUrl,
+                i18N.Translate("Download runtime"),
+                VcRedistX64DownloadUrl));
+        }
+
+        return issues;
+    }
+
     private static NpcapStatus DetectNpcap(IEnvironmentProbe probe)
     {
-        if (probe.CanLoadNativeLibrary("packet.dll"))
+        var hasNpcap = probe.IsDriverInstalled("npcap");
+        var hasWinPcap = probe.IsDriverInstalled("npf");
+        if (!hasNpcap && !hasWinPcap)
+            return NpcapStatus.Missing;
+
+        var npcapOnly = hasNpcap && !hasWinPcap;
+        var compatible = npcapOnly ? probe.IsNpcapWinPcapCompatible() : null;
+        if (compatible == false)
+            return NpcapStatus.MissingWinPcapCompat;
+
+        var systemPacket = Path.Combine(probe.SystemDirectory, "Packet.dll");
+        if (probe.HasX64Library(systemPacket))
             return NpcapStatus.Ready;
 
-        var npcapPacketPath = Path.Combine(probe.SystemDirectory, "Npcap", "Packet.dll");
-        return probe.FileExists(npcapPacketPath)
-            ? NpcapStatus.MissingWinPcapCompat
-            : NpcapStatus.Missing;
+        if (npcapOnly && compatible == null && !probe.FileExists(systemPacket) &&
+            probe.FileExists(Path.Combine(probe.SystemDirectory, "Npcap", "Packet.dll")))
+            return NpcapStatus.MissingWinPcapCompat;
+
+        return NpcapStatus.Incomplete;
     }
 
     private static IReadOnlyList<string> CollectMissingFiles(string baseDir, IEnumerable<string> relativePaths, IEnvironmentProbe probe)

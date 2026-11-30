@@ -29,7 +29,10 @@ public class EnvironmentCheckerTests
         public string SystemDirectory { get; set; } = @"C:\Windows\System32";
         public bool Avx2V3 { get; set; } = true;
         public bool? BfeRunning { get; set; } = true;
+        public bool? NpcapWinPcapCompatible { get; set; } = true;
         public HashSet<string> ExistingFiles { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> InstalledDrivers { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public HashSet<string> X64Libraries { get; } = new(StringComparer.OrdinalIgnoreCase);
         public HashSet<string> LoadableLibraries { get; } = new(StringComparer.OrdinalIgnoreCase);
         public int FileExistsCallCount { get; private set; }
         public int CanLoadNativeLibraryCallCount { get; private set; }
@@ -76,6 +79,10 @@ public class EnvironmentCheckerTests
             return LoadableLibraries.Contains(libraryName);
         }
 
+        public bool IsDriverInstalled(string serviceName) => InstalledDrivers.Contains(serviceName);
+        public bool? IsNpcapWinPcapCompatible() => NpcapWinPcapCompatible;
+        public bool HasX64Library(string path) => X64Libraries.Contains(path);
+
         public bool SupportsX8664V3() => Avx2V3;
 
         public bool? IsServiceRunning(string serviceName)
@@ -114,7 +121,10 @@ public class EnvironmentCheckerTests
     {
         var probe = new FakeEnvironmentProbe();
         probe.SeedAllBinaries(baseDir);
-        probe.LoadableLibraries.Add("packet.dll");
+        probe.InstalledDrivers.Add("npcap");
+        var packet = Path.Combine(probe.SystemDirectory, "Packet.dll");
+        probe.ExistingFiles.Add(packet);
+        probe.X64Libraries.Add(packet);
         probe.LoadableLibraries.Add("vcruntime140.dll");
         return probe;
     }
@@ -150,26 +160,59 @@ public class EnvironmentCheckerTests
 
         Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new ShareMode()], baseDir, probe));
 
-        probe.LoadableLibraries.Remove("packet.dll");
+        probe.InstalledDrivers.Clear();
+        var systemPacket = Path.Combine(probe.SystemDirectory, "Packet.dll");
+        probe.X64Libraries.Clear();
+        probe.ExistingFiles.Remove(systemPacket);
         var missingNpcap = EnvironmentChecker.Inspect(baseDir, probe);
         Assert.AreEqual(NpcapStatus.Missing, missingNpcap.Npcap);
         var missingIssues = EnvironmentChecker.GetIssuesForModes([new ShareMode()], baseDir, probe);
         CollectionAssert.Contains(missingIssues.Select(i => i.Code).ToArray(), "npcap_missing");
 
+        probe.InstalledDrivers.Add("npcap");
+        probe.NpcapWinPcapCompatible = false;
         probe.ExistingFiles.Add(Path.Combine(probe.SystemDirectory, "Npcap", "Packet.dll"));
         var noCompat = EnvironmentChecker.Inspect(baseDir, probe);
         Assert.AreEqual(NpcapStatus.MissingWinPcapCompat, noCompat.Npcap);
         var noCompatIssues = EnvironmentChecker.GetIssuesForModes([new ShareMode()], baseDir, probe);
         CollectionAssert.Contains(noCompatIssues.Select(i => i.Code).ToArray(), "npcap_winpcap_compat");
 
-        probe.LoadableLibraries.Add("packet.dll");
-        probe.LoadableLibraries.Remove("vcruntime140.dll");
+        probe.NpcapWinPcapCompatible = true;
+        Assert.AreEqual(NpcapStatus.Incomplete, EnvironmentChecker.Inspect(baseDir, probe).Npcap);
+        Assert.AreEqual("pcap_install_incomplete", EnvironmentChecker.GetPcapDependencyIssues(probe).Single().Code);
+
+        probe.ExistingFiles.Add(systemPacket);
+        Assert.AreEqual("pcap_install_incomplete", EnvironmentChecker.GetPcapDependencyIssues(probe).Single().Code);
+
+        probe.X64Libraries.Add(systemPacket);
+        Assert.IsEmpty(EnvironmentChecker.GetPcapDependencyIssues(probe));
+        Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new ShareMode()], baseDir, probe));
+
+        probe.InstalledDrivers.Clear();
+        probe.InstalledDrivers.Add("npf");
+        Assert.IsEmpty(EnvironmentChecker.GetPcapDependencyIssues(probe));
+        CollectionAssert.AreEquivalent(new[] { "vcruntime140.dll" }, probe.LoadedLibraryQueries.ToArray());
+
+        probe.LoadableLibraries.Clear();
         var vcMissingShare = EnvironmentChecker.GetIssuesForModes([new ShareMode()], baseDir, probe);
         Assert.AreEqual(1, vcMissingShare.Count);
         Assert.AreEqual("vcredist_x64_missing", vcMissingShare[0].Code);
 
         Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new Redirector(), new WebProxyMode()], baseDir, probe));
         Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new TunMode()], baseDir, probe));
+    }
+
+    [TestMethod]
+    public void NpcapCompatibilityDisabledRequiresAWinPcapProviderEvenWithPacketDll()
+    {
+        const string baseDir = @"D:\Netch";
+        var probe = CreateHealthyProbe(baseDir);
+        probe.NpcapWinPcapCompatible = false;
+
+        Assert.AreEqual("npcap_winpcap_compat", EnvironmentChecker.GetPcapDependencyIssues(probe).Single().Code);
+
+        probe.InstalledDrivers.Add("npf");
+        Assert.IsEmpty(EnvironmentChecker.GetPcapDependencyIssues(probe));
     }
 
     [TestMethod]
@@ -234,7 +277,7 @@ public class EnvironmentCheckerTests
     {
         const string baseDir = @"D:\Netch";
         var probe = CreateHealthyProbe(baseDir);
-        probe.LoadableLibraries.Remove("packet.dll");
+        probe.InstalledDrivers.Clear();
         probe.LoadableLibraries.Remove("vcruntime140.dll");
         probe.BfeRunning = true;
 

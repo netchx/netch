@@ -101,6 +101,12 @@ internal static class AppUpdate
             var versions = await Task.WhenAll(
                 Downloads.ReadVersionAsync(core, installedFiles[0], cancellationToken),
                 Downloads.ReadVersionAsync(core, packagedFiles[0], cancellationToken));
+            if (core == Downloads.Pcap2Socks && Downloads.PcapDependencyIssues.Count > 0)
+            {
+                preservedFiles.Add(Path.GetRelativePath(source, packagedFiles[0]));
+                continue;
+            }
+
             if (!SuffixVersion.TryParse(versions[0], out var installed) ||
                 !SuffixVersion.TryParse(versions[1], out var packaged))
                 unknownVersions.Add(core.Name);
