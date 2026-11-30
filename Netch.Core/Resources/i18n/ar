@@ -633,6 +633,8 @@
   "Cancelling…": "جارٍ الإلغاء…",
   "Extracting…": "جارٍ فك الضغط…",
   "Verifying update…": "جارٍ التحقق من التحديث…",
+  "Core versions could not be compared": "تعذّرت مقارنة إصدارات النوى",
+  "Continuing will install the bundled versions for: {0}.": "ستؤدي المتابعة إلى تثبيت الإصدارات المرفقة للنوى التالية: {0}.",
   "Stopping core…": "جارٍ إيقاف النواة…",
   "Installing update…": "جارٍ تثبيت التحديث…",
   "Reconnecting scene…": "جارٍ إعادة اتصال المشهد…",

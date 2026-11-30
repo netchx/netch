@@ -638,20 +638,25 @@ internal static partial class Downloads
         Changed?.Invoke();
     }
 
-    private static async Task<string> ReadVersionAsync(CorePackage core)
+    private static Task<string> ReadVersionAsync(CorePackage core) =>
+        ReadVersionAsync(core, CorePath(core));
+
+    internal static async Task<string> ReadVersionAsync(CorePackage core, string path, CancellationToken cancellationToken = default)
     {
-        var path = Path.Combine(Bootstrap.BinDirectory, core.File);
+        cancellationToken.ThrowIfCancellationRequested();
         if (!File.Exists(path))
             return "";
-        if (core.VersionArgument.Length == 0)
-            return Utils.Utils.GetFileVersion(path);
         try
         {
+            if (core.VersionArgument.Length == 0)
+                return Utils.Utils.GetFileVersion(path);
+
             using var process = Process.Start(new ProcessStartInfo(path, core.VersionArgument)
                 { UseShellExecute = false, RedirectStandardOutput = true, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden });
             if (process == null)
                 return "";
-            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(5));
+            using var timeout = CancellationTokenSource.CreateLinkedTokenSource(cancellationToken);
+            timeout.CancelAfter(TimeSpan.FromSeconds(5));
             string? version;
             try
             {
@@ -662,11 +667,12 @@ internal static partial class Downloads
             {
                 if (!process.HasExited)
                     process.Kill();
+                cancellationToken.ThrowIfCancellationRequested();
                 return "";
             }
             return process.ExitCode == 0 ? VersionNumber().Match(version ?? "").Value : "";
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
         {
             Log.Debug(e, "Read {Name} version", core.Name);
             return "";
@@ -1257,9 +1263,9 @@ internal static partial class Downloads
 
     public static string CorePath(CorePackage core) => Path.Combine(Bootstrap.BinDirectory, core.File);
 
-    private static string[] CoreFiles(CorePackage core)
+    internal static string[] CoreFiles(CorePackage core, string? binDirectory = null)
     {
-        var path = CorePath(core);
+        var path = Path.Combine(binDirectory ?? Bootstrap.BinDirectory, core.File);
         return core.Name == "sing-box" ? [path, Path.Combine(Path.GetDirectoryName(path)!, "libcronet.dll")] : [path];
     }
 

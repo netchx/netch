@@ -558,6 +558,8 @@
   "Cancelling…": "キャンセル中…",
   "Extracting…": "展開中…",
   "Verifying update…": "更新を検証中…",
+  "Core versions could not be compared": "コアのバージョンを比較できませんでした",
+  "Continuing will install the bundled versions for: {0}.": "続行すると、次のコアに同梱版がインストールされます: {0}。",
   "Stopping core…": "コアを停止中…",
   "Installing update…": "更新をインストール中…",
   "Reconnecting scene…": "シーンに再接続中…",

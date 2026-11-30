@@ -558,6 +558,8 @@
   "Cancelling…": "در حال لغو…",
   "Extracting…": "در حال استخراج…",
   "Verifying update…": "در حال بررسی به‌روزرسانی…",
+  "Core versions could not be compared": "مقایسهٔ نسخه‌های هسته ممکن نبود",
+  "Continuing will install the bundled versions for: {0}.": "با ادامه، نسخه‌های همراه بسته برای این هسته‌ها نصب می‌شوند: {0}.",
   "Stopping core…": "در حال توقف هسته…",
   "Installing update…": "در حال نصب به‌روزرسانی…",
   "Reconnecting scene…": "در حال اتصال دوباره به صحنه…",

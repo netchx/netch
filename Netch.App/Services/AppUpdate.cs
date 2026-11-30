@@ -1,6 +1,8 @@
 using System.Diagnostics;
 using System.Text;
+using Netch.App.Helpers;
 using Netch.Controllers;
+using Netch.Models.GitHubRelease;
 using Netch.Services;
 using Netch.Utils;
 
@@ -23,6 +25,17 @@ internal static class AppUpdate
                 if (!File.Exists(Path.Combine(source, relative)))
                     throw new InvalidDataException($"The update archive is missing {relative}.");
 
+            var (preservedFiles, unknownVersions) = await SelectCoreFilesAsync(source, Bootstrap.BinDirectory, transfer.Token);
+            if (unknownVersions.Count > 0 && !await Ui.ShowAsync(App.MainWindow?.Content?.XamlRoot,
+                    i18N.Translate("Core versions could not be compared"),
+                    Ui.Text(i18N.TranslateFormat("Continuing will install the bundled versions for: {0}.",
+                        string.Join(", ", unknownVersions))),
+                    i18N.Translate("Update and restart")))
+            {
+                transfer.Cancel();
+                transfer.Token.ThrowIfCancellationRequested();
+            }
+
             var script = Path.Combine(staging, "install.ps1");
             await File.WriteAllTextAsync(script, Installer, new UTF8Encoding(true), transfer.Token);
             if (App.IsExiting)
@@ -42,6 +55,11 @@ internal static class AppUpdate
                          "-Failure", i18N.Translate("Update failed"),
                          "-ExitTimeout", i18N.Translate("Netch did not shut down within 30 seconds.") })
                 info.ArgumentList.Add(arg);
+            if (preservedFiles.Count > 0)
+            {
+                info.ArgumentList.Add("-PreservedCoreFiles");
+                info.ArgumentList.Add(string.Join("|", preservedFiles));
+            }
             using var worker = Process.Start(info) ?? throw new InvalidOperationException("The updater could not start.");
         }
         catch
@@ -61,11 +79,42 @@ internal static class AppUpdate
         await App.ExitAsync();
     }
 
+    private static async Task<(List<string> PreservedFiles, List<string> UnknownVersions)> SelectCoreFilesAsync(
+        string source, string installedBin, CancellationToken cancellationToken)
+    {
+        var packageBin = Path.Combine(source, "bin");
+        var preservedFiles = new List<string>();
+        var unknownVersions = new List<string>();
+        foreach (var core in Downloads.Cores)
+        {
+            cancellationToken.ThrowIfCancellationRequested();
+            var packagedFiles = Downloads.CoreFiles(core, packageBin);
+            if (!packagedFiles.Any(File.Exists))
+                continue;
+            if (Array.Find(packagedFiles, path => !File.Exists(path)) is { } missing)
+                throw new InvalidDataException($"The update archive is missing {Path.GetRelativePath(source, missing)}.");
+
+            var installedFiles = Downloads.CoreFiles(core, installedBin);
+            if (!installedFiles.All(File.Exists))
+                continue;
+
+            var versions = await Task.WhenAll(
+                Downloads.ReadVersionAsync(core, installedFiles[0], cancellationToken),
+                Downloads.ReadVersionAsync(core, packagedFiles[0], cancellationToken));
+            if (!SuffixVersion.TryParse(versions[0], out var installed) ||
+                !SuffixVersion.TryParse(versions[1], out var packaged))
+                unknownVersions.Add(core.Name);
+            else if (installed.CompareTo(packaged) > 0)
+                preservedFiles.AddRange(packagedFiles.Select(path => Path.GetRelativePath(source, path)));
+        }
+        return (preservedFiles, unknownVersions);
+    }
+
     private const string Installer = """
         param([int]$Previous, [string]$Source, [string]$Staging, [string]$Destination,
               [string]$Version, [string]$HistoryPath, [string]$AppName,
               [string]$Title, [string]$Waiting, [string]$Installing, [string]$Restoring,
-              [string]$Restarting, [string]$Failure, [string]$ExitTimeout)
+              [string]$Restarting, [string]$Failure, [string]$ExitTimeout, [string]$PreservedCoreFiles = '')
         $ErrorActionPreference = 'Stop'
         $exe = Join-Path $Destination 'Netch.App.exe'
         $errorLog = Join-Path $Destination 'data\update-error.log'
@@ -162,8 +211,10 @@ internal static class AppUpdate
         }
         try {
             Show-Stage $Installing
+            $preserved = $PreservedCoreFiles -split '\|'
             $files = @(Get-ChildItem -LiteralPath $Source -File -Recurse -Force | Where-Object {
-                $_.Name -ne 'install.ps1' -and $_.FullName.Substring($Source.Length + 1) -notmatch '^(data|logging|mode)\\'
+                $relative = $_.FullName.Substring($Source.Length + 1)
+                $_.Name -ne 'install.ps1' -and $relative -notmatch '^(data|logging|mode)\\' -and $relative -notin $preserved
             })
             foreach ($file in $files) {
                 $relative = $file.FullName.Substring($Source.Length + 1)

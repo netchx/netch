@@ -633,6 +633,8 @@
   "Cancelling…": "Отмена…",
   "Extracting…": "Распаковка…",
   "Verifying update…": "Проверка обновления…",
+  "Core versions could not be compared": "Не удалось сравнить версии ядер",
+  "Continuing will install the bundled versions for: {0}.": "При продолжении будут установлены версии из пакета для следующих ядер: {0}.",
   "Stopping core…": "Остановка ядра…",
   "Installing update…": "Установка обновления…",
   "Reconnecting scene…": "Повторное подключение сценария…",
