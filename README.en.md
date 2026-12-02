@@ -47,7 +47,7 @@
 | Mode | Mechanism | Best For | Extra Requirements |
 | --- | --- | --- | --- |
 | **Process Mode** | NetFilter driver (`nfdriver.sys`) intercepting by process & target IP | Recommended for PC games; supports live connection monitor & hot rules | Windows BFE service running |
-| **TUN Mode** | WinTUN + tun2socks + built-in AioDNS (UDP / TCP / DoT / DoH) | Hard-to-hook games, UWP apps, and global/split routing | CPU with AVX2 (`x86-64-v3`) |
+| **TUN Mode** | WinTUN + tun2socks + built-in AioDNS (UDP / TCP / DoT / DoH) | Hard-to-hook games, UWP apps, and global/split routing | Supports x64 CPUs without AVX2 |
 | **Share Mode** | `pcap2socks` packet capture & forwarding | Consoles (PS / Xbox / Switch) and LAN devices | Npcap & VC++ x64 Redistributable |
 | **Web Proxy** | Local mixed port + WinINet / PAC system proxy | Browsers and everyday web traffic; driverless, no UDP needed | None |
 
@@ -104,7 +104,6 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 <summary>FAQ</summary>
 
 - **Missing `bin/` files warning**: Antivirus software commonly quarantines `nfdriver.sys`, `Redirector.bin`, `nfapi.dll`, `RouteHelper.bin`, `wintun.dll`, or `bin/sing_box/libcronet.dll`. Add the Netch folder to your antivirus exclusion list and re-extract the archive.
-- **TUN mode fails to start on older PCs or VMs**: `bin/tun2socks-windows-amd64-v3.exe` requires a CPU with **AVX2 (`x86-64-v3`)** (enable AVX2 passthrough in VMs). If unsupported, use Process Mode or Web Proxy instead.
 - **Windows on ARM64**: The UI and **Web Proxy mode** run under x64 emulation, but x64 kernel drivers (`nfdriver.sys` / `wintun.dll`) cannot load, so Process Mode and TUN Mode are unavailable.
 
 </details>

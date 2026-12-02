@@ -81,7 +81,7 @@ function Resolve-MSBuild {
 function Test-OtherCoresCurrent {
 	$expectedHashes = @{
 		'.\Other\release\pcap2socks.exe'                  = 'de84f4a32c8c9d4888197345d52ba793e4bdf510614852e76f336f627e43def3'
-		'.\Other\release\tun2socks-windows-amd64-v3.exe'  = 'f08d327819f722da3ee3f591cb7e9e36b06640a92b3f63f5073a454be29be35f'
+		'.\Other\release\tun2socks-windows-amd64.exe'     = '076b3c3d6a372bae3f49f2b415a4105f70c30a3ed3caaed7979390e649892559'
 		'.\Other\release\wintun.dll'                      = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
 		'.\Other\release\xray.exe'                        = '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'
 		'.\Other\release\mihomo.exe'                      = $null
@@ -253,7 +253,7 @@ try {
 		Copy-Item -Force '.\Other\release\*.bin' "$OutputPath\bin"
 	}
 	Copy-Item -Force '.\Other\release\*.dll' "$OutputPath\bin"
-	Copy-Item -Force '.\Other\release\*.exe' "$OutputPath\bin" -Exclude 'v2ray-sn.exe'
+	Copy-Item -Force '.\Other\release\*.exe' "$OutputPath\bin" -Exclude 'v2ray-sn.exe', 'tun2socks-windows-amd64-v3.exe'
 
 	$executable = 'Netch.App.exe'
 	$project = '.\Netch.App\Netch.App.csproj'

@@ -459,15 +459,6 @@ public static class EnvironmentChecker
                         issues.Add(CreateArm64DriverIssue(DependencyScope.TunMode));
                     }
 
-                    if (!probe.SupportsX8664V3())
-                    {
-                        issues.Add(new DependencyIssue(
-                            "cpu_missing_avx2",
-                            DependencyScope.TunMode,
-                            i18N.Translate("CPU does not support AVX2 (x86-64-v3)"),
-                            i18N.Translate("tun2socks-windows-amd64-v3.exe requires an AVX2-capable CPU. Use Process mode or Web proxy mode instead.")));
-                    }
-
                     var missingTun = CollectMissingFiles(baseDir, TunFiles, probe);
                     if (missingTun.Count > 0)
                     {

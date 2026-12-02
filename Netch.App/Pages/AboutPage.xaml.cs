@@ -124,8 +124,6 @@ public sealed partial class AboutPage : Page
             items.Add(TF("Missing {0} files", "缺失 {0} 个文件", env.AllMissingBinFiles.Count));
         if (env.IsBfeRunning == false)
             items.Add(T("BFE stopped", "BFE 未运行"));
-        if (!env.SupportsAvx2V3)
-            items.Add(T("No AVX2", "无 AVX2"));
         if (env.Npcap == NpcapStatus.MissingWinPcapCompat)
             items.Add(T("Npcap no compat", "Npcap 未开兼容"));
         else if (env.Npcap == NpcapStatus.Missing)

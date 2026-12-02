@@ -47,7 +47,7 @@
 | 模式 | 机制 | 适用场景 | 额外条件 |
 | --- | --- | --- | --- |
 | **进程模式** | NetFilter 驱动（`nfdriver.sys`）按进程与目标 IP 拦截 | PC 游戏首选，支持实时连接监控与热规则 | 系统 BFE 服务需运行 |
-| **TUN 模式** | WinTUN + tun2socks + 内置 AioDNS（UDP / TCP / DoT / DoH） | 难捕获游戏、UWP 与全局/分流路由 | CPU 需支持 AVX2 (`x86-64-v3`) |
+| **TUN 模式** | WinTUN + tun2socks + 内置 AioDNS（UDP / TCP / DoT / DoH） | 难捕获游戏、UWP 与全局/分流路由 | 支持无 AVX2 的 x64 CPU |
 | **共享模式** | `pcap2socks` 抓包转发 | 主机（PS / Xbox / Switch）及局域网设备 | 需安装 Npcap 与 VC++ x64 |
 | **网页代理** | 本地混合端口 + WinINet / PAC 系统代理 | 浏览器与日常网页，免驱动、无 UDP 要求 | 无 |
 
@@ -104,7 +104,6 @@
 <summary>常见问题</summary>
 
 - **提示缺少 `bin/` 文件**：通常为安全软件隔离了 `nfdriver.sys`、`Redirector.bin`、`nfapi.dll`、`RouteHelper.bin`、`wintun.dll` 或 `bin/sing_box/libcronet.dll`，将目录加入白名单后重新解压即可。
-- **老电脑或虚拟机 TUN 启动失败**：`bin/tun2socks-windows-amd64-v3.exe` 要求 CPU 支持 **AVX2（`x86-64-v3`）**（虚拟机需开启 AVX2 透传），不支持时请改用进程模式或网页代理。
 - **ARM64 Windows**：可在 x64 仿真下运行主界面与**网页代理模式**，但无法加载 x64 内核驱动（`nfdriver.sys` / `wintun.dll`），进程模式与 TUN 模式不可用。
 
 </details>

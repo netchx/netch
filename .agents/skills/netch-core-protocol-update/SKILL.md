@@ -23,7 +23,7 @@ Refer to [references/protocol-matrix.md](./references/protocol-matrix.md) for th
 | `mihomo` | `Other/release/mihomo.exe` -> `bin/` | [Other/mihomo/build.ps1](../../../Other/mihomo/build.ps1) | `$null` in [build.ps1](../../../build.ps1) | `Downloads.Cores` (`Mihomo`) |
 | `sing-box` + `libcronet.dll` | `Storage/sing_box/` -> `bin/sing_box/` | Replace from `SagerNet/sing-box` Windows amd64 zip | — | `Downloads.Cores` (`sing-box`) + `CoreFiles` |
 | `xray` | `Other/release/xray.exe` -> `bin/` | [Other/xray/build.ps1](../../../Other/xray/build.ps1) | Both `Other/xray/build.ps1` & [build.ps1](../../../build.ps1) | `Downloads.Cores` (`Xray-core`) |
-| `tun2socks` | `Other/release/tun2socks-windows-amd64-v3.exe` -> `bin/` | [Other/tun2socks/build.ps1](../../../Other/tun2socks/build.ps1) | Both `Other/tun2socks/build.ps1` & [build.ps1](../../../build.ps1) | `Downloads.Cores` (`tun2socks`) |
+| `tun2socks` | `Other/release/tun2socks-windows-amd64.exe` -> `bin/` | [Other/tun2socks/build.ps1](../../../Other/tun2socks/build.ps1) | Both `Other/tun2socks/build.ps1` & [build.ps1](../../../build.ps1) | `Downloads.Cores` (`tun2socks`) |
 | `pcap2socks` | `Other/release/pcap2socks.exe` -> `bin/` | [Other/pcap2socks/build.ps1](../../../Other/pcap2socks/build.ps1) | Both `Other/pcap2socks/build.ps1` & [build.ps1](../../../build.ps1) | `Downloads.Cores` (`pcap2socks`) |
 | `wintun` | `Other/release/wintun.dll` -> `bin/` | [Other/wintun/build.ps1](../../../Other/wintun/build.ps1) | Both `Other/wintun/build.ps1` & [build.ps1](../../../build.ps1) | `Downloads.Cores` (`WinTUN`) |
 

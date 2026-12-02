@@ -2,12 +2,12 @@ Push-Location (Split-Path $MyInvocation.MyCommand.Path -Parent)
 $ErrorActionPreference = 'Stop'
 
 $version = 'v2.7.0'
-$archive = Join-Path $PWD 'tun2socks-windows-amd64-v3.zip'
-$expectedSha256 = 'ea9caa464664325afaaeded3e157a2152e29c5cfaa20a54157bcf330d6a93873'
-$expectedBinarySha256 = 'f08d327819f722da3ee3f591cb7e9e36b06640a92b3f63f5073a454be29be35f'
+$archive = Join-Path $PWD 'tun2socks-windows-amd64.zip'
+$expectedSha256 = 'c5d46e9452f6c9cc7c15ab9158d6d6a0169ceecd6bca019ce476b49337d2be43'
+$expectedBinarySha256 = '076b3c3d6a372bae3f49f2b415a4105f70c30a3ed3caaed7979390e649892559'
 
 try {
-    Invoke-WebRequest -Uri "https://github.com/xjasonlyu/tun2socks/releases/download/$version/tun2socks-windows-amd64-v3.zip" -OutFile $archive
+    Invoke-WebRequest -Uri "https://github.com/xjasonlyu/tun2socks/releases/download/$version/tun2socks-windows-amd64.zip" -OutFile $archive
     if ((Get-FileHash $archive -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedSha256) {
         throw 'tun2socks archive SHA-256 mismatch'
     }
@@ -17,9 +17,9 @@ try {
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $zip = [System.IO.Compression.ZipFile]::OpenRead($archive)
     try {
-        $entry = $zip.GetEntry('tun2socks-windows-amd64-v3.exe')
-        if ($null -eq $entry) { throw 'tun2socks-windows-amd64-v3.exe is missing from the official archive' }
-        $binary = Join-Path $destination 'tun2socks-windows-amd64-v3.exe'
+        $entry = $zip.GetEntry('tun2socks-windows-amd64.exe')
+        if ($null -eq $entry) { throw 'tun2socks-windows-amd64.exe is missing from the official archive' }
+        $binary = Join-Path $destination 'tun2socks-windows-amd64.exe'
         [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $binary, $true)
         if ((Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant() -ne $expectedBinarySha256) {
             Remove-Item $binary -ErrorAction SilentlyContinue

@@ -6,7 +6,7 @@
 | bin/xray.exe | 支持由 Xray 处理的 XHTTP 节点。https://github.com/XTLS/Xray-core |
 | bin/sing_box/sing-box.exe、libcronet.dll | sing-box 及 NaiveProxy 运行时。两者位于同一目录。https://github.com/SagerNet/sing-box |
 | bin/pcap2socks.exe | 共享模式。https://github.com/zhxie/pcap2socks |
-| bin/tun2socks-windows-amd64-v3.exe、wintun.dll | TUN 转发与虚拟网卡。https://github.com/xjasonlyu/tun2socks · https://www.wintun.net |
+| bin/tun2socks-windows-amd64.exe、wintun.dll | TUN 转发与虚拟网卡。https://github.com/xjasonlyu/tun2socks · https://www.wintun.net |
 | bin/nfdriver.sys、nfapi.dll、Redirector.bin | 进程模式驱动与转发组件。Redirector 由本仓库构建。 |
 | bin/RouteHelper.bin | 路由辅助组件，由本仓库构建。 |
 | bin/aiodns.conf | 内置 AioDNS 域名分流规则。 |

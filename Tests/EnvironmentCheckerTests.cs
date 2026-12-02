@@ -52,7 +52,7 @@ public class EnvironmentCheckerTests
                          @"bin\nfapi.dll",
                          @"bin\Redirector.bin",
                          @"bin\wintun.dll",
-                         @"bin\tun2socks-windows-amd64-v3.exe",
+                         @"bin\tun2socks-windows-amd64.exe",
                          @"bin\RouteHelper.bin",
                          @"bin\pcap2socks.exe"
                      })
@@ -216,7 +216,7 @@ public class EnvironmentCheckerTests
     }
 
     [TestMethod]
-    public void InspectChecksAvx2ForTunModeAndBfeForProcessMode()
+    public void TunModeAllowsCpuWithoutAvx2AndProcessModeStillRequiresBfe()
     {
         const string baseDir = @"D:\Netch";
         var probe = CreateHealthyProbe(baseDir);
@@ -224,9 +224,8 @@ public class EnvironmentCheckerTests
         probe.Avx2V3 = false;
         probe.BfeRunning = false;
 
-        var tunIssues = EnvironmentChecker.GetIssuesForModes([new TunMode()], baseDir, probe);
-        Assert.AreEqual(1, tunIssues.Count);
-        Assert.AreEqual("cpu_missing_avx2", tunIssues[0].Code);
+        Assert.IsFalse(EnvironmentChecker.Inspect(baseDir, probe).SupportsAvx2V3);
+        Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new TunMode()], baseDir, probe));
 
         var processIssues = EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe);
         Assert.AreEqual(1, processIssues.Count);
