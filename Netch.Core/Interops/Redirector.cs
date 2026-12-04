@@ -105,6 +105,26 @@ public static class Redirector
 
     private const string Redirector_bin = "Redirector.bin";
 
+    /// <summary>
+    ///     Every export imported below. A Redirector.bin from an older release lacks some of them
+    ///     and also rejects newer <see cref="NameList" /> options.
+    /// </summary>
+    internal static readonly string[] RequiredExports =
+    [
+        nameof(aio_register),
+        nameof(aio_unregister),
+        nameof(aio_dial),
+        nameof(aio_init),
+        nameof(aio_free),
+        nameof(aio_getUP),
+        nameof(aio_getDL),
+        nameof(aio_getConnectionsJson),
+        nameof(aio_drainConnectionEventsJson),
+        nameof(aio_closeConnection),
+        nameof(aio_closeAllConnections),
+        nameof(aio_clearClosedConnections)
+    ];
+
     [DllImport(Redirector_bin, CallingConvention = CallingConvention.Cdecl)]
     public static extern bool aio_register([MarshalAs(UnmanagedType.LPWStr)] string value);
 
