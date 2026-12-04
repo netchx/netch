@@ -107,7 +107,8 @@ public static class CoreSelector
             server.GetAlpn()?.All(value => value is "h2" or "http/1.1") != false &&
             server.ProtoExtra.Flow is null or "" or "none" &&
             server.ProtoExtra.VlessEncryption is null or "" or "none" &&
-            !(server.MuxEnabled ?? Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled);
+            // Preserve the Xray route of XHTTP nodes with an explicit legacy Mux setting.
+            server.MuxEnabled != true;
     }
 
     public static bool UsesXhttp(Server server)
@@ -135,10 +136,10 @@ public static class CoreSelector
             VMessServer => (network is "http" or "h2") && (security is null or "" or "none"),
             HttpServer => SingboxController.BuildHeaders(server.ProtoExtra.HttpHeaders).Values.Any(values => values.Count > 1)
                 || server.GetAlpn() is { Count: > 0 } || server.Fingerprint.IsNotEmpty() && server.Fingerprint != "none",
-            Hysteria2Server => server.ProtoExtra.HopIntervalMax.IsNotEmpty()
+            Hysteria2Server => server.CertSha.IsNullOrWhiteSpace() && (server.ProtoExtra.HopIntervalMax.IsNotEmpty()
                 || server.ProtoExtra.BbrProfile.IsNotEmpty()
                 || (server.ProtoExtra.Ports.IsNotEmpty() && server.ProtoExtra.HopInterval.IsNotEmpty() &&
-                    (!Hysteria2Util.TryParseHopSeconds(server.ProtoExtra.HopInterval, out var seconds) || seconds < 5)),
+                    (!Hysteria2Util.TryParseHopSeconds(server.ProtoExtra.HopInterval, out var seconds) || seconds < 5))),
             WireGuardServer => (Utils.Utils.String2List(server.ProtoExtra.WgInterfaceAddress) ?? [])
                 .GroupBy(address => address.Contains(':')).Any(family => family.Count() > 1),
             ShadowsocksServer => server.ProtoExtra.SsPluginOptions?.Split(';', StringSplitOptions.TrimEntries)

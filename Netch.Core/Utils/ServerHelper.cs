@@ -1,11 +1,22 @@
 using System.Reflection;
 using Netch.Enums;
 using Netch.Interfaces;
+using Netch.Models;
 
 namespace Netch.Utils;
 
 public static class ServerHelper
 {
+    internal static string GetRealityFingerprint(Server server)
+    {
+        var fingerprint = server.Fingerprint;
+        if (string.IsNullOrWhiteSpace(fingerprint) || fingerprint.Equals(Constants.None, StringComparison.OrdinalIgnoreCase))
+            fingerprint = Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint;
+        return string.IsNullOrWhiteSpace(fingerprint) || fingerprint.Equals(Constants.None, StringComparison.OrdinalIgnoreCase)
+            ? "chrome"
+            : fingerprint;
+    }
+
     static ServerHelper()
     {
         var serversUtilsTypes = Assembly.GetExecutingAssembly()

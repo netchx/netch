@@ -1,4 +1,5 @@
 using Microsoft.UI.Xaml;
+using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media.Imaging;
 using Microsoft.Windows.Storage.Pickers;
@@ -7,6 +8,7 @@ using Netch.App.Helpers;
 using Netch.Enums;
 using Netch.Models;
 using Netch.Servers;
+using Netch.Services;
 using Netch.Utils;
 using QRCoder;
 using static Netch.App.Helpers.Ui;
@@ -388,6 +390,31 @@ internal static class NodeEditor
             return box;
         }
 
+        string GlobalBoolLabel(bool value) =>
+            TF("Follow global ({0})", "跟随全局（当前：{0}）", value ? T("On", "开启") : T("Off", "关闭"));
+
+        ComboBox GlobalBoolOptions(string label, bool? value, bool globalValue, Action<bool?> set)
+        {
+            var box = new ComboBox
+            {
+                Header = label,
+                HorizontalAlignment = HorizontalAlignment.Stretch
+            };
+            AutomationProperties.SetName(box, label);
+            box.Items.Add(new ComboBoxItem { Content = GlobalBoolLabel(globalValue) });
+            box.Items.Add(new ComboBoxItem { Content = T("On", "开启") });
+            box.Items.Add(new ComboBoxItem { Content = T("Off", "关闭") });
+            box.SelectedIndex = value switch { true => 1, false => 2, _ => 0 };
+            fields.Children.Add(box);
+            apply.Add(() =>
+            {
+                if (box.Visibility == Visibility.Visible)
+                    set(box.SelectedIndex switch { 1 => true, 2 => false, _ => null });
+                return null;
+            });
+            return box;
+        }
+
         var secretLabel = protocol switch
         {
             EConfigType.WireGuard or EConfigType.AmneziaWG => T("Private key", "私钥"),
@@ -450,7 +477,8 @@ internal static class NodeEditor
                     extra.SsPluginOptions = s;
                     ServerEditorHelper.ResetShadowsocksTransport(server);
                 });
-                var ssAllowInsecure = Toggle(T("Allow insecure", "允许不安全连接"), server.AllowInsecure, b => server.AllowInsecure = b, threeState: true);
+                var ssAllowInsecure = GlobalBoolOptions(T("Allow insecure", "允许不安全连接"), server.AllowInsecure,
+                    Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure, b => server.AllowInsecure = b);
                 Toggle("UDP over TCP", extra.Uot, b => extra.Uot = b);
                 void RefreshSsPlugin()
                 {
@@ -767,6 +795,7 @@ internal static class NodeEditor
         }
 
         ComboBox? transportBox = null;
+        ComboBox? muxBox = null;
         if (protocol is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan)
         {
             var initialNetwork = string.IsNullOrWhiteSpace(server.Network) ? Constants.DefaultNetwork : server.Network.Trim().ToLowerInvariant();
@@ -780,7 +809,7 @@ internal static class NodeEditor
             var pathBox = Field(T("Path / service name", "路径 / 服务名"), server.Path, s => server.Path = s);
             var headerBox = Field(T("Header type", "伪装类型"), server.HeaderType, s => server.HeaderType = s);
             if (protocol is EConfigType.VLESS or EConfigType.VMess)
-                Toggle("Mux", server.MuxEnabled, b => server.MuxEnabled = b);
+                muxBox = GlobalBoolOptions("Mux", server.MuxEnabled, Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled, b => server.MuxEnabled = b);
             var extraBox = Field(T("Transport extensions", "传输扩展"), server.Extra, s => server.Extra = s, multiline: true);
             void RefreshTransport()
             {
@@ -816,16 +845,38 @@ internal static class NodeEditor
 
             var sniBox = Field("SNI", server.Sni, s => server.Sni = s);
             ComboBox? alpnBox = naive ? null : Options("ALPN", server.Alpn, s => server.Alpn = s, Constants.Alpn.ToArray());
-            ComboBox? fpBox = naive ? null : Options(T("Fingerprint", "指纹"), server.Fingerprint, s => server.Fingerprint = s, Constants.Fingerprints.ToArray());
-            CheckBox? insecureBox = naive ? null : Toggle(T("Allow insecure", "允许不安全连接"), server.AllowInsecure, b => server.AllowInsecure = b, threeState: true);
+            ComboBox? fpBox = null;
+            if (!naive)
+            {
+                var fpValues = Constants.Fingerprints.ToList();
+                var currentFp = server.Fingerprint ?? string.Empty;
+                if (!string.IsNullOrEmpty(currentFp) && !fpValues.Contains(currentFp))
+                    fpValues.Insert(0, currentFp);
+                var fpLabels = fpValues.Select(fp => string.IsNullOrEmpty(fp) ? T("Default", "默认") : fp);
+                fpBox = Choice(T("Fingerprint", "指纹"), fpLabels, Math.Max(0, fpValues.IndexOf(currentFp)));
+                fpBox.Header = T("Fingerprint", "指纹");
+                fpBox.HorizontalAlignment = HorizontalAlignment.Stretch;
+                fields.Children.Add(fpBox);
+                apply.Add(() =>
+                {
+                    if (fpBox.Visibility == Visibility.Visible)
+                    {
+                        var idx = fpBox.SelectedIndex;
+                        server.Fingerprint = idx >= 0 && idx < fpValues.Count ? fpValues[idx] : string.Empty;
+                    }
+                    return null;
+                });
+            }
+            ComboBox? insecureBox = naive ? null : GlobalBoolOptions(T("Allow insecure", "允许不安全连接"), server.AllowInsecure,
+                Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure, b => server.AllowInsecure = b);
             var certBox = Field(T("Certificate", "证书"), server.Cert, s =>
             {
                 server.Cert = s;
                 if (protocol is EConfigType.Hysteria2 or EConfigType.TrustTunnel && s.Length > 0) server.CertSha = "";
             }, multiline: true);
-            TextBox? certShaBox = naive || string.IsNullOrWhiteSpace(server.CertSha)
-                ? null
-                : Field(T("Certificate SHA", "证书 SHA"), server.CertSha, s => server.CertSha = s);
+            TextBox? certShaBox = protocol == EConfigType.Hysteria2 || !naive && !string.IsNullOrWhiteSpace(server.CertSha)
+                ? Field(T("Certificate SHA", "证书 SHA"), server.CertSha, s => server.CertSha = s)
+                : null;
 
             TextBox? pubKeyBox = null;
             TextBox? shortIdBox = null;
@@ -845,7 +896,7 @@ internal static class NodeEditor
                 echBox = Field("ECH", server.EchConfigList, s => server.EchConfigList = s);
                 echQueryBox = Options("ECH Force Query", server.EchForceQuery, s => server.EchForceQuery = s, Constants.EchForceQuerys.ToArray());
             }
-            else if (protocol == EConfigType.TrustTunnel)
+            else if (protocol is EConfigType.TrustTunnel or EConfigType.Hysteria2)
             {
                 echBox = Field("ECH", server.EchConfigList, s => server.EchConfigList = s);
             }
@@ -870,7 +921,7 @@ internal static class NodeEditor
                 if (shortIdBox != null) Show(shortIdBox, reality);
                 if (spiderXBox != null) Show(spiderXBox, reality && (xhttp || !string.IsNullOrEmpty(server.SpiderX)));
                 if (mldsaBox != null) Show(mldsaBox, reality && (xhttp || !string.IsNullOrEmpty(server.Mldsa65Verify)));
-                if (echBox != null) Show(echBox, tlsOnly && (xhttp || protocol == EConfigType.TrustTunnel || !string.IsNullOrEmpty(server.EchConfigList)));
+                if (echBox != null) Show(echBox, tlsOnly && (xhttp || protocol is EConfigType.TrustTunnel or EConfigType.Hysteria2 || !string.IsNullOrEmpty(server.EchConfigList)));
                 if (echQueryBox != null) Show(echQueryBox, tlsOnly && (xhttp || !string.IsNullOrEmpty(server.EchForceQuery)));
                 if (vlessFlowBox != null) Show(vlessFlowBox, secure && net is "tcp" or "raw");
             }
@@ -895,12 +946,14 @@ internal static class NodeEditor
             RefreshSecurity();
         }
 
+        ComboBox? coreBox = null;
+        List<(string Id, string Label)>? coreOptions = null;
         if (protocol != EConfigType.ExternalCli)
         {
             var protocolCores = CustomCoreHelper.GetForProtocol(protocol);
             if (protocolCores.Count > 0 || !string.IsNullOrWhiteSpace(extra.CustomCoreId))
             {
-                var coreOptions = new List<(string Id, string Label)>
+                coreOptions = new List<(string Id, string Label)>
                 {
                     (string.Empty, T("Follow default", "跟随默认")),
                     (CustomCoreHelper.BuiltInCoreId, T("Built-in core", "内置核心"))
@@ -913,7 +966,7 @@ internal static class NodeEditor
                 if (selectedIdx < 0)
                     selectedIdx = 0;
 
-                var coreBox = Choice(T("Running core", "运行核心"), coreOptions.Select(o => o.Label), selectedIdx);
+                coreBox = Choice(T("Running core", "运行核心"), coreOptions.Select(o => o.Label), selectedIdx);
                 coreBox.Header = T("Running core", "运行核心");
                 coreBox.HorizontalAlignment = HorizontalAlignment.Stretch;
                 fields.Children.Add(coreBox);
@@ -924,6 +977,30 @@ internal static class NodeEditor
                     return null;
                 });
             }
+        }
+
+        if (muxBox != null)
+        {
+            void RefreshMux()
+            {
+                var selectedCoreId = coreBox != null && coreOptions != null
+                    ? (coreBox.SelectedIndex > 0 && coreBox.SelectedIndex < coreOptions.Count ? coreOptions[coreBox.SelectedIndex].Id : null)
+                    : extra.CustomCoreId;
+                var probe = (Server)server.Clone();
+                probe.ProtoExtra = extra with { CustomCoreId = selectedCoreId };
+                probe.Network = transportBox?.SelectedItem as string ?? server.Network;
+                var supportsMux = !CoreSelector.UsesXhttp(probe) &&
+                    CustomCoreHelper.ResolveForServer(probe)?.Mode == CustomCoreMode.XrayConfig;
+                Show(muxBox, supportsMux || existing?.MuxEnabled == true || muxBox.SelectedIndex == 1);
+                ((ComboBoxItem)muxBox.Items[0]).Content = GlobalBoolLabel(supportsMux && Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled);
+                ((ComboBoxItem)muxBox.Items[1]).IsEnabled = supportsMux;
+            }
+
+            if (transportBox != null)
+                transportBox.SelectionChanged += (_, _) => RefreshMux();
+            if (coreBox != null)
+                coreBox.SelectionChanged += (_, _) => RefreshMux();
+            RefreshMux();
         }
 
         var title = existing == null ? T("Add node", "添加节点") : T("Edit node", "编辑节点");
@@ -959,15 +1036,27 @@ internal static class NodeEditor
                     return error;
 
             ServerEditorHelper.PrepareForSave(server);
+            if (server.MuxEnabled == true && CoreSelector.UsesXhttp(server) &&
+                !(existing is { MuxEnabled: true } && CoreSelector.UsesXhttp(existing)))
+                return T("Disable legacy V2Ray Mux for XHTTP.", "请为 XHTTP 关闭旧 V2Ray Mux。");
+
             return ServerEditorHelper.ValidateForSave(server, util) is { } validationError
                 ? i18N.Translate(validationError)
                 : null;
         }, contentMaxWidth: 560))
             return false;
 
-        if (existing != null && Global.Settings.Server.IndexOf(existing) is var index && index >= 0)
+        if (existing != null)
+        {
+            var index = Global.Settings.Server.IndexOf(existing);
+            if (index < 0)
+            {
+                AppEvents.Notify(T("The node changed. Reopen the editor and try again.", "节点已变更，请重新打开编辑器。"), false);
+                return false;
+            }
             Global.Settings.Server[index] = server;
-        else if (existing == null)
+        }
+        else
         {
             server.Group = Constants.DefaultGroup;
             server.IsSub = false;

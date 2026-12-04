@@ -27,17 +27,9 @@ public class ServerUtilBase
 
     protected static int ToUriQuery(Server item, string? securityDef, ref Dictionary<string, string> dicQuery)
     {
-        if (item.StreamSecurity.IsNotEmpty())
-        {
-            dicQuery.Add("security", item.StreamSecurity);
-        }
-        else
-        {
-            if (securityDef != null)
-            {
-                dicQuery.Add("security", securityDef);
-            }
-        }
+        var security = item.StreamSecurity.IsNotEmpty() ? item.StreamSecurity : securityDef;
+        if (security != null)
+            dicQuery.Add("security", security);
         if (item.Sni.IsNotEmpty())
         {
             dicQuery.Add("sni", Utils.Utils.UrlEncode(item.Sni));
@@ -63,7 +55,7 @@ public class ServerUtilBase
             dicQuery.Add("pqv", Utils.Utils.UrlEncode(item.Mldsa65Verify));
         }
 
-        if (item.StreamSecurity.Equals(Constants.StreamSecurity))
+        if (security == Constants.StreamSecurity)
         {
             if (item.Alpn.IsNotEmpty())
             {
@@ -357,25 +349,9 @@ public class ServerUtilBase
     {
         profileItem.ConfigVersion = 3;
 
-        if (profileItem.StreamSecurity.IsNotEmpty())
-        {
-            if (profileItem.StreamSecurity != Constants.StreamSecurity
-                 && profileItem.StreamSecurity != Constants.StreamSecurityReality)
-            {
-                profileItem.StreamSecurity = string.Empty;
-            }
-            else
-            {
-                if (profileItem.AllowInsecure == null)
-                {
-                    profileItem.AllowInsecure = Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure;
-                }
-                if (profileItem.Fingerprint.IsNullOrEmpty() && profileItem.StreamSecurity == Constants.StreamSecurityReality)
-                {
-                    profileItem.Fingerprint = Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint;
-                }
-            }
-        }
+        if (profileItem.StreamSecurity.IsNotEmpty() &&
+            profileItem.StreamSecurity is not (Constants.StreamSecurity or Constants.StreamSecurityReality))
+            profileItem.StreamSecurity = string.Empty;
 
         return 0;
     }

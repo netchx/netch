@@ -397,8 +397,7 @@ public sealed class SingboxController : Guard, IServerController
                 outbound["alter_id"] = extra.AlterId ?? 0;
             }
         }
-        if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess &&
-            (server.MuxEnabled ?? Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled))
+        if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess && server.MuxEnabled == true)
         {
             throw new MessageException(i18N.Translate("Disable legacy V2Ray Mux for this sing-box node."));
         }
@@ -557,30 +556,10 @@ public sealed class SingboxController : Guard, IServerController
                 return range.Contains(':') ? range : $"{range}:{range}";
             }).ToArray();
 
-            uint? explicitMin = null;
-            if (!string.IsNullOrWhiteSpace(extra.HopInterval))
-            {
-                if (!Hysteria2Util.TryParseHopSeconds(extra.HopInterval, out var parsedMin))
-                    throw new MessageException(i18N.Translate("Hop interval must be at least 5 seconds."));
-                explicitMin = parsedMin;
-            }
-
-            uint? explicitMax = null;
-            if (extra.HopIntervalMax.IsNotEmpty())
-            {
-                if (!Hysteria2Util.TryParseHopSeconds(extra.HopIntervalMax, out var parsedMax))
-                    throw new MessageException(i18N.Translate("Hop interval must be at least 5 seconds."));
-                if (explicitMin.HasValue && parsedMax < explicitMin.Value)
-                    throw new MessageException(i18N.Translate("Maximum hop interval cannot be smaller than minimum hop interval."));
-                explicitMax = parsedMax;
-            }
-
-            var minSeconds = explicitMin ?? (explicitMax.HasValue
-                ? Math.Min((uint)Math.Max(defaults.HopInterval, 5), explicitMax.Value)
-                : (uint)Math.Max(defaults.HopInterval, 5));
-            outbound["hop_interval"] = $"{minSeconds.ToString(CultureInfo.InvariantCulture)}s";
-            if (explicitMax.HasValue)
-                outbound["hop_interval_max"] = $"{explicitMax.Value.ToString(CultureInfo.InvariantCulture)}s";
+            var (min, max) = Hysteria2Util.ResolveHopInterval(extra, defaults.HopInterval);
+            outbound["hop_interval"] = $"{min.ToString(CultureInfo.InvariantCulture)}s";
+            if (max is { } end)
+                outbound["hop_interval_max"] = $"{end.ToString(CultureInfo.InvariantCulture)}s";
         }
         if (extra.BbrProfile.IsNotEmpty())
         {
@@ -618,7 +597,8 @@ public sealed class SingboxController : Guard, IServerController
         var certs = CertPemManager.ParsePemChain(server.Cert);
         if (server.CertSha.IsNotEmpty() && certs.Count == 0)
             throw new MessageException(i18N.Translate("sing-box 1.14.4 cannot pin the full certificate SHA-256. Import the corresponding PEM certificate."));
-        if (server.EchConfigList.IsNotEmpty() || (server.EchForceQuery.IsNotEmpty() && server.EchForceQuery != "none"))
+        if ((server is not Hysteria2Server && server.EchConfigList.IsNotEmpty()) ||
+            (server.EchForceQuery.IsNotEmpty() && server.EchForceQuery != "none"))
             throw new MessageException(i18N.Translate("sing-box cannot preserve this custom ECH configuration."));
         if (!required && !reality && security != "tls")
         {
@@ -637,6 +617,13 @@ public sealed class SingboxController : Guard, IServerController
         if (server.ConfigType == EConfigType.Naive)
             return tls;
 
+        if (server is Hysteria2Server && !string.IsNullOrWhiteSpace(server.EchConfigList))
+        {
+            byte[] echConfig;
+            try { echConfig = Convert.FromBase64String(server.EchConfigList); }
+            catch (FormatException) { throw new MessageException(i18N.Translate("ECH configuration must be valid Base64.")); }
+            tls["ech"] = new { enabled = true, config = System.Security.Cryptography.PemEncoding.WriteString("ECH CONFIGS", echConfig).Split('\n') };
+        }
         tls["insecure"] = !reality && certs.Count == 0 &&
             (server.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure);
         if (server.GetAlpn() is { Count: > 0 } alpn) tls["alpn"] = alpn;
@@ -650,10 +637,7 @@ public sealed class SingboxController : Guard, IServerController
             };
         }
 
-        var fp = server.Fingerprint;
-        if (reality && (fp.IsNullOrEmpty() || fp == "none"))
-            fp = Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint.IsNullOrEmpty()
-                ? "chrome" : Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint;
+        var fp = reality ? ServerHelper.GetRealityFingerprint(server) : server.Fingerprint;
         if (fp.IsNotEmpty() && fp != "none")
             tls["utls"] = new { enabled = true, fingerprint = fp };
         return tls;

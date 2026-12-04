@@ -501,7 +501,8 @@ public static class CustomCoreHelper
             ["security"] = server.StreamSecurity ?? string.Empty,
             ["sni"] = server.Sni ?? string.Empty,
             ["alpn"] = server.Alpn ?? string.Empty,
-            ["fingerprint"] = server.Fingerprint ?? string.Empty,
+            ["fingerprint"] = server.StreamSecurity == Constants.StreamSecurityReality
+                ? ServerHelper.GetRealityFingerprint(server) : server.Fingerprint ?? string.Empty,
             ["insecure"] = server.AllowInsecure == true ? "true" : string.Empty,
             ["flow"] = extra.Flow ?? string.Empty,
             ["alter_id"] = extra.AlterId?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,

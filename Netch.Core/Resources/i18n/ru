@@ -389,7 +389,7 @@
   "Conflict": "Конфликт",
   "Congestion control": "Контроль перегрузки",
   "Connect a scene to use the current proxy.": "Подключите сцену, чтобы использовать текущий прокси.",
-  "Connect this scene after sign-in": "Подключать эту сцену после входа в систему",
+  "Connect the last used scene after sign-in": "Подключать последнюю использованную сцену после входа",
   "Copy share link": "Копировать ссылку",
   "Cores": "Ядра",
   "Could not delete mode": "Не удалось удалить режим",
@@ -1137,5 +1137,11 @@
   "GitHub API rate limit": "Ограничение частоты GitHub API",
   "{0} updates (includes app)": "Обновлений: {0} (включая приложение)",
   "Up to date": "Актуально",
-  "Update cores ({0})": "Обновить ядра ({0})"
+  "Update cores ({0})": "Обновить ядра ({0})",
+  "On": "Вкл",
+  "Follow global ({0})": "По умолчанию ({0})",
+  "VMess and VLESS on Xray, excluding XHTTP": "Для узлов VMess и VLESS в Xray, кроме XHTTP",
+  "Connect the last used scene": "Подключать последний использованный сценарий",
+  "The node changed. Reopen the editor and try again.": "Узел изменился. Откройте редактор снова.",
+  "Disable legacy V2Ray Mux for XHTTP.": "Отключите устаревший V2Ray Mux для XHTTP."
 }

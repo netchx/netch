@@ -172,7 +172,7 @@ internal static class MihomoConfig
         {
             if (server.Password.IsNullOrWhiteSpace())
                 throw new MessageException(i18N.TranslateFormat("The {0} node is missing a UUID.", server.ConfigType));
-            if (server.MuxEnabled ?? Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled)
+            if (server.MuxEnabled == true)
                 throw new MessageException(i18N.Translate("Disable legacy V2Ray Mux for this Mihomo node."));
             proxy["uuid"] = Guid.TryParse(server.Password, out var id) ? id.ToString() : server.Password.GenerateUUIDv5();
             if (server.ConfigType == EConfigType.VMess)
@@ -373,8 +373,6 @@ internal static class MihomoConfig
     {
         var extra = server.ProtoExtra;
         var defaults = Global.Settings.V2RayConfig.HysteriaItem;
-        if (extra.HopIntervalMax.IsNotEmpty() || extra.BbrProfile.IsNotEmpty())
-            throw new MessageException(i18N.Translate("Mihomo does not support these Hysteria2 incremental options."));
         proxy["password"] = server.Password;
         var up = extra.UpMbps ?? defaults.UpMbps;
         var down = extra.DownMbps ?? defaults.DownMbps;
@@ -383,13 +381,12 @@ internal static class MihomoConfig
         if (Utils.Utils.String2List(extra.Ports) is { Count: > 0 } ports)
         {
             proxy["ports"] = string.Join(",", ports.Select(port => port.Trim().Replace(':', '-')));
-            var interval = extra.HopInterval;
-            proxy["hop-interval"] = interval.IsNullOrEmpty()
-                ? Math.Max(defaults.HopInterval, 5).ToString(System.Globalization.CultureInfo.InvariantCulture)
-                : Hysteria2Util.TryParseHopSeconds(interval, out var seconds)
-                    ? seconds.ToString(System.Globalization.CultureInfo.InvariantCulture)
-                    : throw new MessageException(i18N.Translate("Hop interval must be at least 5 seconds."));
+            var (min, max) = Hysteria2Util.ResolveHopInterval(extra, defaults.HopInterval);
+            proxy["hop-interval"] = max is { } end
+                ? FormattableString.Invariant($"{min}-{end}")
+                : min.ToString(System.Globalization.CultureInfo.InvariantCulture);
         }
+        if (extra.BbrProfile.IsNotEmpty()) proxy["bbr-profile"] = extra.BbrProfile;
         if (extra.SalamanderPass.IsNotEmpty())
         {
             proxy["obfs"] = extra.Obfs == "gecko" ? "gecko" : "salamander";
@@ -409,9 +406,11 @@ internal static class MihomoConfig
         var security = server.StreamSecurity?.Trim().ToLowerInvariant();
         if (security is not (null or "" or "none" or "tls" or "reality"))
             throw new MessageException(i18N.TranslateFormat("Mihomo does not support TLS type {0}.", security));
-        if (server.CertSha.IsNotEmpty())
+        var hysteria2 = server is Hysteria2Server;
+        if (!hysteria2 && server.CertSha.IsNotEmpty())
             throw new MessageException(i18N.Translate("Replace the certificate pin with the corresponding PEM certificate."));
-        if (server.EchConfigList.IsNotEmpty() || server.EchForceQuery.IsNotEmpty() && server.EchForceQuery != "none")
+        if ((!hysteria2 && server.EchConfigList.IsNotEmpty()) ||
+            (server.EchForceQuery.IsNotEmpty() && server.EchForceQuery != "none"))
             throw new MessageException(i18N.Translate("Mihomo cannot preserve this custom ECH configuration."));
         var reality = security == "reality";
         if (!required && !reality && security != "tls") return;
@@ -433,13 +432,17 @@ internal static class MihomoConfig
                 ["public-key"] = server.PublicKey,
                 ["short-id"] = server.ShortId ?? ""
             };
-            if (fingerprint.IsNullOrEmpty() || fingerprint == "none")
-                fingerprint = Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint;
-            if (fingerprint.IsNullOrEmpty() || fingerprint == "none")
-                fingerprint = "chrome";
+            fingerprint = ServerHelper.GetRealityFingerprint(server);
         }
         else
             proxy["skip-cert-verify"] = server.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure;
+        if (hysteria2 && !string.IsNullOrWhiteSpace(server.CertSha))
+        {
+            proxy["fingerprint"] = server.CertSha.Trim();
+            proxy["skip-cert-verify"] = false;
+        }
+        if (hysteria2 && !string.IsNullOrWhiteSpace(server.EchConfigList))
+            proxy["ech-opts"] = new { enable = true, config = server.EchConfigList.Trim() };
         if (fingerprint.IsNotEmpty() && fingerprint != "none" && server is VMessServer or VLESSServer or TrojanServer or AnyTLSServer or ShadowTLSServer)
             proxy["client-fingerprint"] = fingerprint;
     }

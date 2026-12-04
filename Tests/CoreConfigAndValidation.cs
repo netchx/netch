@@ -24,6 +24,7 @@ public class CoreConfigAndValidation
     private static readonly string WgKey = Convert.ToBase64String(Enumerable.Range(1, 32).Select(n => (byte)n).ToArray());
     private static readonly string Ss16Key = Convert.ToBase64String(Enumerable.Range(1, 16).Select(n => (byte)n).ToArray());
     private static readonly Lazy<string> SelfSignedPem = new(CreateSelfSignedPem);
+    private const string HysteriaEchConfig = "AEb+DQBCAAAgACDx3R7VP5d0J00cXwTYvfqib4/8L4BcZB47kS54vtTmZwAMAAEAAQABAAIAAQADAAtleGFtcGxlLmNvbQAA";
 
     private Setting _savedSettings;
 
@@ -598,7 +599,7 @@ public class CoreConfigAndValidation
                 {
                     new TUICServer { Address = "127.0.0.1", Port = 443, Username = Uuid, Password = "pw", ProtoExtra = { CongestionControl = "bbr", TuicUdpRelayMode = "quic", TuicReduceRtt = true, TuicDisableSni = true } },
                     new AnyTLSServer { Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { AnyTlsIdleSessionCheckIntervalSeconds = 20, AnyTlsIdleSessionTimeoutSeconds = 45, AnyTlsMinIdleSession = 2 } },
-                    new Hysteria2Server { Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { Obfs = "gecko", SalamanderPass = "obfs-pw", GeckoMinPacketSize = "128", GeckoMaxPacketSize = "512", Ports = "443,5000-6000", HopInterval = "15" } },
+                    new Hysteria2Server { Address = "127.0.0.1", Port = 443, Password = "pw", CertSha = new string('a', 64), EchConfigList = HysteriaEchConfig, ProtoExtra = { Obfs = "gecko", SalamanderPass = "obfs-pw", GeckoMinPacketSize = "128", GeckoMaxPacketSize = "512", Ports = "443,5000-6000", HopInterval = "15", HopIntervalMax = "30", BbrProfile = "standard" } },
                     new ShadowsocksServer { Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { SsMethod = "aes-128-gcm", Uot = true, SsPlugin = "v2ray-plugin", SsPluginOptions = "mode=websocket;mux=1;tls" } },
                     new WireGuardServer { Address = "127.0.0.1", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32", WgReserved = "1,2,3" } },
                     new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "xhttp", HeaderType = "packet-up", StreamSecurity = "tls", MuxEnabled = false },
@@ -628,7 +629,7 @@ public class CoreConfigAndValidation
                 {
                     new TUICServer { Address = "127.0.0.1", Port = 443, Username = Uuid, Password = "pw", Cert = pem, ProtoExtra = { CongestionControl = "bbr", TuicUdpRelayMode = "quic", TuicReduceRtt = true, TuicDisableSni = true } },
                     new AnyTLSServer { Address = "127.0.0.1", Port = 443, Password = "pw", Fingerprint = "chrome", ProtoExtra = { AnyTlsIdleSessionCheckIntervalSeconds = 20, AnyTlsIdleSessionTimeoutSeconds = 45, AnyTlsMinIdleSession = 2 } },
-                    new Hysteria2Server { Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { Obfs = "gecko", SalamanderPass = "obfs-pw", GeckoMinPacketSize = "128", GeckoMaxPacketSize = "512", Ports = "443,5000-6000", HopInterval = "15", HopIntervalMax = "30", BbrProfile = "standard" } },
+                    new Hysteria2Server { Address = "127.0.0.1", Port = 443, Password = "pw", Cert = pem, EchConfigList = HysteriaEchConfig, ProtoExtra = { Obfs = "gecko", SalamanderPass = "obfs-pw", GeckoMinPacketSize = "128", GeckoMaxPacketSize = "512", Ports = "443,5000-6000", HopInterval = "15", HopIntervalMax = "30", BbrProfile = "standard" } },
                     new NaiveServer { Address = "127.0.0.1", Port = 443, Username = "u", Password = "p", ProtoExtra = { NaiveQuic = true, CongestionControl = "bbr2", InsecureConcurrency = 2, Uot = true } },
                     new WireGuardServer { Address = "127.0.0.1", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32", WgReserved = "1,2,3" } },
                     new HttpServer("127.0.0.1", 443, "u", "p") { StreamSecurity = "tls", Alpn = "h2", Fingerprint = "chrome", ProtoExtra = { HttpHeaders = "Cookie: a=1\nCookie: b=2" } },
@@ -770,16 +771,88 @@ public class CoreConfigAndValidation
     }
 
     [TestMethod]
-    public void MihomoConfigRejectsUnsupportedIncrementalAndV1ShadowTlsAndSshClientVersion()
+    [DataRow(false)]
+    [DataRow(true)]
+    public void Hysteria2PinUsesMihomoWithPortHoppingAndKeepsTlsOptions(bool clash)
     {
-        Assert.ThrowsExactly<MessageException>(() => InvokeMihomoBuild(new Hysteria2Server
+        var pin = new string('a', 64);
+        var uri = $"hysteria2://pw@hy2.example:443,5000-6000/?pinSHA256={pin}&ech={Uri.EscapeDataString(HysteriaEchConfig)}&hop-interval=15-30&bbr-profile=aggressive&upmbps=0&downmbps=0";
+        var yaml = $"""
+            proxies:
+              - name: hy2
+                type: hysteria2
+                server: hy2.example
+                port: 443
+                password: pw
+                fingerprint: {pin}
+                ech-opts:
+                  enable: true
+                  config: {HysteriaEchConfig}
+                ports: 443,5000-6000
+                hop-interval: 15-30
+                bbr-profile: aggressive
+            """;
+        var node = (Hysteria2Server)ShareLink.ParseText(clash ? yaml : uri).Single();
+        node = (Hysteria2Server)ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+        Netch.Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure = true;
+        Netch.Global.Settings.V2RayConfig.HysteriaItem.UpMbps = 100;
+        Netch.Global.Settings.V2RayConfig.HysteriaItem.DownMbps = 200;
+
+        Assert.AreEqual("mihomo", SelectCore(node));
+        using var mihomo = BuildMihomoJson(node);
+        var proxy = mihomo.RootElement.GetProperty("proxies")[0];
+        Assert.AreEqual(pin, proxy.GetProperty("fingerprint").GetString());
+        Assert.IsFalse(proxy.GetProperty("skip-cert-verify").GetBoolean());
+        Assert.AreEqual(HysteriaEchConfig, proxy.GetProperty("ech-opts").GetProperty("config").GetString());
+        Assert.AreEqual("15-30", proxy.GetProperty("hop-interval").GetString());
+        Assert.AreEqual("aggressive", proxy.GetProperty("bbr-profile").GetString());
+        Assert.IsFalse(proxy.TryGetProperty("up", out _));
+        Assert.IsFalse(proxy.TryGetProperty("down", out _));
+    }
+
+    [TestMethod]
+    public void SharedTlsNodesPreservePemCertificate()
+    {
+        Server[] nodes =
+        [
+            new AnyTLSServer(), new TUICServer(), new MASQUEServer(), new NaiveServer(),
+            new Hysteria2Server(), new VMessServer(), new VLESSServer(), new TrojanServer()
+        ];
+        foreach (var node in nodes)
         {
-            Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { Ports = "443,5000-6000", HopIntervalMax = "30" }
-        }));
-        Assert.ThrowsExactly<MessageException>(() => InvokeMihomoBuild(new Hysteria2Server
+            node.Address = "node.example";
+            node.Port = 443;
+            node.Cert = SelfSignedPem.Value;
+            var link = ShareLink.GetShareLink(node);
+            StringAssert.StartsWith(link, "Netch://");
+            Assert.AreEqual(node.Cert, ShareLink.ParseText(link).Single().Cert);
+        }
+    }
+
+    [TestMethod]
+    public void RealityWithoutFingerprintFollowsGlobalInCoreConfigsAndCliTemplates()
+    {
+        var basic = Netch.Global.Settings.V2RayConfig.CoreBasicItem;
+        basic.DefFingerprint = "firefox";
+        var fromLink = ShareLink.ParseText($"vless://{Uuid}@node.example:443?security=reality&pbk=public").Single();
+        Assert.IsTrue(string.IsNullOrEmpty(fromLink.Fingerprint));
+        Assert.IsFalse(ShareLink.GetShareLink(fromLink).Contains("fp=", StringComparison.Ordinal));
+        foreach (var (setting, expected) in new[] { ("safari", "safari"), ("none", "chrome"), ("", "chrome") })
         {
-            Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { BbrProfile = "aggressive" }
-        }));
+            basic.DefFingerprint = setting;
+            using var mihomo = BuildMihomoJson(fromLink);
+            Assert.AreEqual(expected, mihomo.RootElement.GetProperty("proxies")[0].GetProperty("client-fingerprint").GetString());
+            using var singbox = BuildSingboxJson(fromLink);
+            Assert.AreEqual(expected, singbox.RootElement.GetProperty("outbounds")[0].GetProperty("tls").GetProperty("utls").GetProperty("fingerprint").GetString());
+            var xray = V2rayConfigUtils.GenerateClientConfig(fromLink, "127.0.0.1", 19081);
+            Assert.AreEqual(expected, xray.outbounds[0].streamSettings.realitySettings.fingerprint);
+            Assert.AreEqual(expected, CustomCoreHelper.RenderArguments("{fingerprint}", fromLink, "127.0.0.1", "127.0.0.1", 19081));
+        }
+    }
+
+    [TestMethod]
+    public void MihomoConfigRejectsV1ShadowTlsAndSshClientVersion()
+    {
         Assert.ThrowsExactly<MessageException>(() => InvokeMihomoBuild(new ShadowTLSServer
         {
             Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { SsMethod = "aes-128-gcm", ShadowTlsVersion = 1 }
@@ -866,5 +939,101 @@ public class CoreConfigAndValidation
         };
         using var sqDoc = BuildMihomoJson(sqCubic);
         Assert.IsFalse(sqDoc.RootElement.GetProperty("proxies")[0].TryGetProperty("bbr-profile", out _));
+    }
+
+    [TestMethod]
+    public void GlobalMuxOnlyAppliesToXrayAndExplicitMuxIsValidated()
+    {
+        var previousMux = Netch.Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled;
+        var previousCustomCores = Netch.Global.Settings.CustomCores;
+        try
+        {
+            Netch.Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled = true;
+
+            var mihomoVless = new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "ws", StreamSecurity = "tls" };
+            var mihomoVmess = new VMessServer { Address = "h", Port = 443, Password = Uuid };
+            Assert.IsNull(ServerValidator.Validate(mihomoVless));
+            Assert.IsNull(ServerValidator.Validate(mihomoVmess));
+            Assert.IsNotNull(InvokeMihomoBuild(mihomoVless));
+            Assert.IsNotNull(InvokeMihomoBuild(mihomoVmess));
+
+            var singboxVless = new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "quic", StreamSecurity = "tls" };
+            var singboxVmess = new VMessServer { Address = "h", Port = 443, Password = Uuid, Network = "quic", StreamSecurity = "tls" };
+            Assert.IsNull(ServerValidator.Validate(singboxVless));
+            Assert.IsNull(ServerValidator.Validate(singboxVmess));
+            Assert.IsNotNull(InvokeSingboxBuild(singboxVless));
+            Assert.IsNotNull(InvokeSingboxBuild(singboxVmess));
+
+            mihomoVless.MuxEnabled = false;
+            mihomoVmess.MuxEnabled = false;
+            singboxVless.MuxEnabled = false;
+            singboxVmess.MuxEnabled = false;
+            Assert.IsNotNull(InvokeMihomoBuild(mihomoVless));
+            Assert.IsNotNull(InvokeMihomoBuild(mihomoVmess));
+            Assert.IsNotNull(InvokeSingboxBuild(singboxVless));
+            Assert.IsNotNull(InvokeSingboxBuild(singboxVmess));
+
+            mihomoVless.MuxEnabled = true;
+            mihomoVmess.MuxEnabled = true;
+            singboxVless.MuxEnabled = true;
+            singboxVmess.MuxEnabled = true;
+            Assert.AreEqual("Disable legacy V2Ray Mux for this Mihomo node.", ServerValidator.Validate(mihomoVless));
+            Assert.AreEqual("Disable legacy V2Ray Mux for this Mihomo node.", ServerValidator.Validate(mihomoVmess));
+            Assert.AreEqual("Disable legacy V2Ray Mux for this sing-box node.", ServerValidator.Validate(singboxVless));
+            Assert.AreEqual("Disable legacy V2Ray Mux for this sing-box node.", ServerValidator.Validate(singboxVmess));
+            Assert.ThrowsExactly<MessageException>(() => InvokeMihomoBuild(mihomoVless));
+            Assert.ThrowsExactly<MessageException>(() => InvokeSingboxBuild(singboxVless));
+            Assert.ThrowsExactly<MessageException>(() => InvokeSingboxBuild(singboxVmess));
+
+            var xhttpInherited = new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls" };
+            Assert.AreEqual("mihomo", SelectCore(xhttpInherited));
+            Assert.IsNull(ServerValidator.Validate(xhttpInherited));
+            Assert.IsNotNull(InvokeMihomoBuild(xhttpInherited));
+            xhttpInherited.Extra = "{\"noGRPCHeader\":true}";
+            Assert.AreEqual("xray", SelectCore(xhttpInherited));
+            Assert.IsFalse(V2rayConfigUtils.GenerateClientConfig(xhttpInherited, "127.0.0.1", 19081).outbounds[0].mux.enabled);
+
+            var xhttpExplicit = new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", MuxEnabled = true };
+            Assert.AreEqual("xray", SelectCore(xhttpExplicit));
+            Assert.IsNull(ServerValidator.Validate(xhttpExplicit));
+            Assert.IsFalse(V2rayConfigUtils.GenerateClientConfig(xhttpExplicit, "127.0.0.1", 19081).outbounds[0].mux.enabled);
+
+            var customXray = new CustomCore
+            {
+                Id = "xray-vless",
+                Name = "Custom Xray",
+                Protocol = EConfigType.VLESS,
+                ExecutablePath = "xray.exe",
+                Mode = CustomCoreMode.XrayConfig
+            };
+            Netch.Global.Settings.CustomCores = [customXray];
+            var tcpCustomXrayInherited = new VLESSServer
+            {
+                Address = "h",
+                Port = 443,
+                Password = Uuid,
+                Network = "tcp",
+                ProtoExtra = { CustomCoreId = customXray.Id }
+            };
+            Assert.IsNull(ServerValidator.Validate(tcpCustomXrayInherited));
+            Assert.IsTrue(V2rayConfigUtils.GenerateClientConfig(tcpCustomXrayInherited, "127.0.0.1", 19081).outbounds[0].mux.enabled);
+
+            var tcpCustomXray = new VLESSServer
+            {
+                Address = "h",
+                Port = 443,
+                Password = Uuid,
+                Network = "tcp",
+                MuxEnabled = true,
+                ProtoExtra = { CustomCoreId = customXray.Id }
+            };
+            Assert.IsNull(ServerValidator.Validate(tcpCustomXray));
+            Assert.IsTrue(V2rayConfigUtils.GenerateClientConfig(tcpCustomXray, "127.0.0.1", 19081).outbounds[0].mux.enabled);
+        }
+        finally
+        {
+            Netch.Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled = previousMux;
+            Netch.Global.Settings.CustomCores = previousCustomCores;
+        }
     }
 }

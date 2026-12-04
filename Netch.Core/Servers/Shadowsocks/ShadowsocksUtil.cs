@@ -121,9 +121,9 @@ public class ShadowsocksUtil : ServerUtilBase, IServerUtil
         {
             dicQuery["uot"] = "1";
         }
-        if (item.AllowInsecure == true && (plugin.IsNotEmpty() || item.StreamSecurity == Constants.StreamSecurity))
+        if (item.AllowInsecure is { } allowInsecure && (plugin.IsNotEmpty() || item.StreamSecurity == Constants.StreamSecurity))
         {
-            dicQuery["allowInsecure"] = "1";
+            dicQuery["allowInsecure"] = allowInsecure ? "1" : "0";
         }
 
         return ToUri(EConfigType.Shadowsocks, item.Address, item.Port, pw, dicQuery, remark);

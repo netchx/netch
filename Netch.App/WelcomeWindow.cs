@@ -1292,7 +1292,7 @@ internal sealed class WelcomeWindow : Window
         var nodeField = Stack(_nodeFieldLabel, nodeRow);
         nodeField.Spacing = 5;
 
-        var startupLabel = T("Connect this scene after sign-in", "开机后自动连接此场景");
+        var startupLabel = T("Connect the last used scene after sign-in", "开机后自动连接最近使用的场景");
         var autoToggle = CompactToggle(new ToggleSwitch(), 26);
         autoToggle.IsOn = _autoConnect;
         AutomationProperties.SetName(autoToggle, startupLabel);

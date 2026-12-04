@@ -103,6 +103,7 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
     {
         RefreshCards();
         UpdateEmptyActions();
+        UpdateAlerts();
     });
 
     private void RefreshCards()
@@ -185,8 +186,21 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
             UpdateAlerts();
     }
 
-    private void UpdateAlerts() =>
+    private void UpdateAlerts()
+    {
         Alerts.Visibility = HasText(Session.ErrorMessage) || HasText(Tray.HotkeyConflicts) ? Visibility.Visible : Visibility.Collapsed;
+        var (scene, node) = GetErrorEditTarget();
+        ErrorActionButton.Content = i18N.Translate(node != null ? "Edit node" : scene != null ? "Edit scene" : "Open logs");
+    }
+
+    private (Scene? Scene, Server? Node) GetErrorEditTarget()
+    {
+        if (Session.SceneToEdit is not { } scene || !SceneService.Scenes.Contains(scene))
+            return (null, null);
+
+        var node = SceneService.FindServer(scene);
+        return (scene, node?.Id == Session.NodeIdToEdit ? node : null);
+    }
 
     public string HotkeyConflictText(string conflicts) => i18N.TranslateFormat("These hotkeys are already in use and do not work: {0}", conflicts);
 
@@ -202,7 +216,26 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
     private async void Nat_Click(object sender, RoutedEventArgs e) => await Session.RetestNatAsync();
 
-    private void OpenLogs_Click(object sender, RoutedEventArgs e) => App.MainWindow?.Navigate("Logs", true);
+    private async void ErrorAction_Click(object sender, RoutedEventArgs e)
+    {
+        var (scene, node) = GetErrorEditTarget();
+        if (node != null)
+        {
+            var error = Session.ErrorMessage;
+            if (await NodeEditor.EditAsync(XamlRoot, node, null))
+            {
+                RefreshCards();
+                if (ReferenceEquals(Session.ErrorMessage, error))
+                    Session.ClearError();
+            }
+            return;
+        }
+
+        if (scene != null)
+            await EditSceneAsync(scene);
+        else
+            App.MainWindow?.Navigate("Logs", true);
+    }
 
     private void DownloadRules_Click(object sender, RoutedEventArgs e) => App.MainWindow?.Navigate("Downloads", true);
 
@@ -229,7 +262,11 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
     private void OpenWizard_Click(object sender, RoutedEventArgs e) => App.OpenWizard();
 
-    private void ErrorBar_Closed(InfoBar sender, InfoBarClosedEventArgs args) => Session.ErrorMessage = null;
+    private void ErrorBar_Closed(InfoBar sender, InfoBarClosedEventArgs args)
+    {
+        if (args.Reason == InfoBarCloseReason.CloseButton)
+            Session.ClearError();
+    }
 
     #endregion
 
@@ -286,6 +323,8 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
         SceneService.Scenes.Remove(scene);
         LoadCards();
+        if (Session.SceneToEdit == scene)
+            Session.ClearError();
         await Configuration.SaveAsync();
     }
 
@@ -348,6 +387,9 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
             return;
 
         LoadCards();
+        if (scene != null && Session.SceneToEdit == scene &&
+            (Session.NodeIdToEdit == null || scene.ServerId != Session.NodeIdToEdit))
+            Session.ClearError();
 
         // A changed node or mode only takes effect on a restart; do it for the running scene.
         if (scene != null && Session.IsRunning && Session.ActiveScene == scene &&

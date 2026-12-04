@@ -263,7 +263,7 @@
   "Conflict": "沖突",
   "Congestion control": "擁塞控制",
   "Connect a scene to use the current proxy.": "請先連線場景，以透過當前代理檢查更新或下載。",
-  "Connect this scene after sign-in": "開機后自動連線此場景",
+  "Connect the last used scene after sign-in": "登入後自動連線最近使用的場景",
   "Copy link": "複製鏈接",
   "Copy share link": "複製分享鏈接",
   "Cores": "核心",
@@ -902,5 +902,12 @@
     "GitHub API rate limit": "GitHub API 速率限制",
     "{0} updates (includes app)": "{0} 個更新（含主程式）",
     "Up to date": "已是最新",
-    "Update cores ({0})": "更新核心 ({0})"
+    "Update cores ({0})": "更新核心 ({0})",
+    "Default": "預設",
+    "On": "開啟",
+    "Follow global ({0})": "跟隨全域（目前：{0}）",
+    "VMess and VLESS on Xray, excluding XHTTP": "適用於 Xray 的 VMess 與 VLESS 節點，XHTTP 除外",
+    "Connect the last used scene": "自動連線最近使用的場景",
+    "The node changed. Reopen the editor and try again.": "節點已變更，請重新開啟編輯器。",
+    "Disable legacy V2Ray Mux for XHTTP.": "請為 XHTTP 關閉舊 V2Ray Mux。"
 }

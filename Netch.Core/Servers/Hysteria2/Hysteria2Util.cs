@@ -36,6 +36,25 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         return uint.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out seconds) && seconds > 0;
     }
 
+    internal static (uint Min, uint? Max) ResolveHopInterval(ProtocolExtraItem extra, int defaultInterval)
+    {
+        uint? max = null;
+        if (!string.IsNullOrWhiteSpace(extra.HopIntervalMax))
+        {
+            if (!TryParseHopSeconds(extra.HopIntervalMax, out var explicitMax))
+                throw new MessageException(i18N.Translate("Hop interval must be at least 5 seconds."));
+            max = explicitMax;
+        }
+
+        if (string.IsNullOrWhiteSpace(extra.HopInterval))
+            return (Math.Min((uint)Math.Max(defaultInterval, 5), max ?? uint.MaxValue), max);
+        if (!TryParseHopSeconds(extra.HopInterval, out var min))
+            throw new MessageException(i18N.Translate("Hop interval must be at least 5 seconds."));
+        if (max < min)
+            throw new MessageException(i18N.Translate("Maximum hop interval cannot be smaller than minimum hop interval."));
+        return (min, max);
+    }
+
     internal static int? TryParseMbps(string? value)
     {
         if (string.IsNullOrWhiteSpace(value))
@@ -119,11 +138,11 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         {
             dicQuery.Add("bbr-profile", Utils.Utils.UrlEncode(protocolExtraItem.BbrProfile));
         }
-        if (protocolExtraItem.UpMbps is > 0)
+        if (protocolExtraItem.UpMbps is >= 0)
         {
             dicQuery.Add("upmbps", protocolExtraItem.UpMbps.Value.ToString(CultureInfo.InvariantCulture));
         }
-        if (protocolExtraItem.DownMbps is > 0)
+        if (protocolExtraItem.DownMbps is >= 0)
         {
             dicQuery.Add("downmbps", protocolExtraItem.DownMbps.Value.ToString(CultureInfo.InvariantCulture));
         }
@@ -137,6 +156,8 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
             }
             dicQuery.Add("pinSHA256", Utils.Utils.UrlEncode(sha));
         }
+        if (item.EchConfigList.IsNotEmpty())
+            dicQuery.Add("ech", Utils.Utils.UrlEncode(item.EchConfigList));
 
         return ToUri(EConfigType.Hysteria2, item.Address, item.Port, item.Password ?? string.Empty, dicQuery, remark);
     }
@@ -206,7 +227,8 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
             return false;
 
         var extra = s.ProtoExtra;
-        if (!ServerValidator.IsValidPortRange(extra.Ports))
+        if (!ServerValidator.IsValidPortRange(extra.Ports) ||
+            !string.IsNullOrWhiteSpace(s.EchConfigList) && !ServerValidator.IsValidBase64(s.EchConfigList))
             return false;
 
         if (!string.IsNullOrWhiteSpace(extra.BbrProfile) &&
@@ -216,7 +238,7 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         if (string.IsNullOrWhiteSpace(extra.Ports))
             return string.IsNullOrWhiteSpace(extra.HopIntervalMax);
 
-        uint minSec = (uint)Math.Max(Global.Settings.V2RayConfig.HysteriaItem.HopInterval, 5);
+        uint minSec = 0;
         if (!string.IsNullOrWhiteSpace(extra.HopInterval))
         {
             if (!TryParseHopSeconds(extra.HopInterval, out minSec))

@@ -250,7 +250,7 @@
   "Conflict": "競合",
   "Congestion control": "輻輳制御",
   "Connect a scene to use the current proxy.": "現在のプロキシを使うにはシーンに接続してください。",
-  "Connect this scene after sign-in": "サインイン後にこのシーンに接続",
+  "Connect the last used scene after sign-in": "サインイン後に最後に使用したシーンに自動接続",
   "Copy link": "リンクをコピー",
   "Copy share link": "共有リンクをコピー",
   "Cores": "コア",
@@ -891,5 +891,12 @@
     "GitHub API rate limit": "GitHub API レート制限",
     "{0} updates (includes app)": "{0} 件の更新（本体を含む）",
     "Up to date": "最新です",
-    "Update cores ({0})": "コアを更新 ({0})"
+    "Update cores ({0})": "コアを更新 ({0})",
+    "Default": "既定",
+    "On": "オン",
+    "Follow global ({0})": "グローバル設定に従う（現在：{0}）",
+    "VMess and VLESS on Xray, excluding XHTTP": "Xray の VMess と VLESS に適用（XHTTP を除く）",
+    "Connect the last used scene": "最後に使用したシーンに自動接続",
+    "The node changed. Reopen the editor and try again.": "ノードが変更されました。エディターを開き直してください。",
+    "Disable legacy V2Ray Mux for XHTTP.": "XHTTP では旧式の V2Ray Mux を無効にしてください。"
 }

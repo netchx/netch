@@ -79,7 +79,7 @@ public class VmessQRCode
     public string fp { get; set; } = string.Empty;
 
     [JsonConverter(typeof(FlexibleStringConverter))]
-    public string insecure { get; set; } = string.Empty;
+    public string? insecure { get; set; }
 
     public string? extra { get; set; }
     public string? pbk { get; set; }

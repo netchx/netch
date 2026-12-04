@@ -135,7 +135,7 @@ public sealed partial class SettingsPage : Page
             Group(T("Startup and window", "启动与窗口"),
                 SettingRow(Icons.Power, T("Start at sign-in", "开机启动"), startup, T("Run as administrator", "以管理员身份启动")),
                 SettingRow(Icons.Play, T("Start automatically at launch", "启动后自动开启"), autoStart,
-                    T("Connect the startup or last used scene", "自动连接启动场景或最近使用的场景")),
+                    T("Connect the last used scene", "自动连接最近使用的场景")),
                 SettingRow(Icons.Minimize, T("Minimize to tray when started", "启动后最小化到托盘"), minimizeOnStart),
                 SettingRow(Icons.CloseWindow, T("When closing the window", "关闭窗口时"), close)));
     }
@@ -219,7 +219,8 @@ public sealed partial class SettingsPage : Page
             Group("Xray / sing-box",
                 SettingRow(Icons.Lock, T("TLS fingerprint", "TLS 指纹"), fingerprint),
                 SettingRow(Icons.Filter, T("Fragment initial packets", "分片"), fragment),
-                SettingRow(Icons.Switch, T("Use Mux", "Mux 多路复用"), mux),
+                SettingRow(Icons.Switch, T("Use Mux", "Mux 多路复用"), mux,
+                    T("VMess and VLESS on Xray, excluding XHTTP", "适用于 Xray 的 VMess 和 VLESS 节点，XHTTP 除外")),
                 concurrencyRow,
                 SettingRow(Icons.Shield, T("Allow insecure connections", "允许不安全连接"), insecure),
                 ActionSettingRow(Icons.Settings, T("KCP parameters", "KCP 参数"), kcpSummary, async () =>

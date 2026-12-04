@@ -167,7 +167,6 @@ internal static class ClashProxyList
                 break;
             case VMessServer:
                 server.Password = ReadUuid(fields);
-                server.MuxEnabled = false;
                 if (server is VLESSServer)
                 {
                     extra.Flow = fields.Text("flow");
@@ -196,6 +195,7 @@ internal static class ClashProxyList
             case Hysteria2Server:
                 server.Password = fields.Required("password");
                 ReadTls(fields, server, "sni", required: true);
+                server.CertSha = fields.Text("fingerprint");
                 extra.UpMbps = ReadMbps(fields.Text("up"));
                 extra.DownMbps = ReadMbps(fields.Text("down"));
                 extra.Ports = fields.Text("ports");

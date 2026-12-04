@@ -99,6 +99,7 @@ public static class SubscriptionUtil
 
                 server.Id = match.Id;
                 server.ProtoExtra.CustomCoreId = match.ProtoExtra.CustomCoreId;
+                server.MuxEnabled ??= match.MuxEnabled;
                 previous.Remove(match);
                 unmatched.Remove(server);
             }

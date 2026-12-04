@@ -45,7 +45,7 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             sni = item.Sni,
             alpn = item.Alpn,
             fp = item.Fingerprint,
-            insecure = item.AllowInsecure == true ? "1" : "0",
+            insecure = item.AllowInsecure switch { true => "1", false => "0", _ => null },
             extra = item.Extra.IsNotEmpty() ? item.Extra : null,
             pbk = item.PublicKey.IsNotEmpty() ? item.PublicKey : null,
             sid = item.ShortId.IsNotEmpty() ? item.ShortId : null,

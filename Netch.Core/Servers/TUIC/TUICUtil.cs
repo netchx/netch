@@ -17,7 +17,7 @@ public sealed class TUICUtil : SingboxUtilBase, IServerUtil
     public string GetShareLink(Server s)
     {
         var query = TlsQuery(s);
-        if (s.AllowInsecure == true) query["allow_insecure"] = "1";
+        if (query.TryGetValue("insecure", out var insecure)) query["allow_insecure"] = insecure;
         if (s.ProtoExtra.CongestionControl.IsNotEmpty()) query["congestion_control"] = Utils.Utils.UrlEncode(s.ProtoExtra.CongestionControl);
         if (s.ProtoExtra.TuicUdpRelayMode.IsNotEmpty()) query["udp_relay_mode"] = Utils.Utils.UrlEncode(s.ProtoExtra.TuicUdpRelayMode);
         if (s.ProtoExtra.TuicReduceRtt == true) query["reduce_rtt"] = "1";

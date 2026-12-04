@@ -67,7 +67,7 @@ public class ClashImport
         Assert.AreEqual("h2,http/1.1", vless.Alpn);
         Assert.AreEqual("chrome", vless.Fingerprint);
         Assert.AreEqual(false, vless.AllowInsecure);
-        Assert.AreEqual(false, vless.MuxEnabled);
+        Assert.IsNull(vless.MuxEnabled);
     }
 
     [TestMethod]

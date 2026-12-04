@@ -250,7 +250,7 @@
   "Conflict": "تعارض",
   "Congestion control": "کنترل ازدحام",
   "Connect a scene to use the current proxy.": "برای استفاده از پروکسی فعلی، یک صحنه را متصل کنید.",
-  "Connect this scene after sign-in": "اتصال به این صحنه پس از ورود",
+  "Connect the last used scene after sign-in": "اتصال خودکار به آخرین صحنهٔ استفاده‌شده پس از ورود",
   "Copy link": "کپی پیوند",
   "Copy share link": "کپی پیوند اشتراک‌گذاری",
   "Cores": "هسته‌ها",
@@ -891,5 +891,12 @@
     "GitHub API rate limit": "محدودیت نرخ GitHub API",
     "{0} updates (includes app)": "{0} به‌روزرسانی (شامل برنامه)",
     "Up to date": "به‌روز است",
-    "Update cores ({0})": "به‌روزرسانی هسته‌ها ({0})"
+    "Update cores ({0})": "به‌روزرسانی هسته‌ها ({0})",
+    "Default": "پیش‌فرض",
+    "On": "روشن",
+    "Follow global ({0})": "پیروی از تنظیم سراسری ({0})",
+    "VMess and VLESS on Xray, excluding XHTTP": "برای گره‌های VMess و VLESS در Xray، به‌جز XHTTP",
+    "Connect the last used scene": "اتصال به آخرین سناریوی استفاده‌شده",
+    "The node changed. Reopen the editor and try again.": "گره تغییر کرده است. ویرایشگر را دوباره باز کنید.",
+    "Disable legacy V2Ray Mux for XHTTP.": "Mux قدیمی V2Ray را برای XHTTP غیرفعال کنید."
 }

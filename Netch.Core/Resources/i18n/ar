@@ -389,7 +389,7 @@
   "Conflict": "تعارض",
   "Congestion control": "التحكم في الازدحام",
   "Connect a scene to use the current proxy.": "وصّل مشهدًا لاستخدام الوكيل الحالي.",
-  "Connect this scene after sign-in": "الاتصال بهذا المشهد بعد تسجيل الدخول",
+  "Connect the last used scene after sign-in": "الاتصال بآخر مشهد مستخدم بعد تسجيل الدخول",
   "Copy share link": "نسخ رابط المشاركة",
   "Cores": "الأنوية",
   "Could not delete mode": "تعذر حذف الوضع",
@@ -1137,5 +1137,11 @@
   "GitHub API rate limit": "حد معدل GitHub API",
   "{0} updates (includes app)": "{0} تحديثات (تشمل التطبيق)",
   "Up to date": "محدّث بالكامل",
-  "Update cores ({0})": "تحديث الأنوية ({0})"
+  "Update cores ({0})": "تحديث الأنوية ({0})",
+  "On": "تشغيل",
+  "Follow global ({0})": "اتباع الإعداد العام ({0})",
+  "VMess and VLESS on Xray, excluding XHTTP": "ينطبق على عقد VMess وVLESS في Xray، باستثناء XHTTP",
+  "Connect the last used scene": "الاتصال بآخر مشهد مستخدم",
+  "The node changed. Reopen the editor and try again.": "تغيّرت العقدة. أعد فتح المحرر وحاول مجددًا.",
+  "Disable legacy V2Ray Mux for XHTTP.": "عطّل V2Ray Mux القديم مع XHTTP."
 }

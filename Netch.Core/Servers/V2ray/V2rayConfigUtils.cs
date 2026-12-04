@@ -381,7 +381,7 @@ public static class V2rayConfigUtils
 
                 TlsSettings4Ray realitySettings = new()
                 {
-                    fingerprint = server.Fingerprint.IsNullOrEmpty() ? Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint : server.Fingerprint,
+                    fingerprint = ServerHelper.GetRealityFingerprint(server),
                     serverName = !string.IsNullOrWhiteSpace(sni) ? sni : fallbackDomain,
                     publicKey = server.PublicKey,
                     shortId = server.ShortId,

@@ -44,9 +44,9 @@ public abstract class SingboxUtilBase : ServerUtilBase
         {
             query["fp"] = Utils.Utils.UrlEncode(server.Fingerprint);
         }
-        if (server.AllowInsecure == true)
+        if (server.AllowInsecure is { } allowInsecure)
         {
-            query["insecure"] = "1";
+            query["insecure"] = allowInsecure ? "1" : "0";
         }
         return query;
     }

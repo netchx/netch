@@ -420,6 +420,8 @@ public static class ServerValidator
                     return "BBR profile must be standard, conservative, or aggressive.";
                 if (extra.UpMbps is < 0 || extra.DownMbps is < 0)
                     return "Check the required protocol fields.";
+                if (!string.IsNullOrWhiteSpace(server.EchConfigList) && !IsValidBase64(server.EchConfigList))
+                    return "ECH configuration must be valid Base64.";
                 break;
 
             case EConfigType.ShadowTLS:
@@ -555,7 +557,20 @@ public static class ServerValidator
                 return "XHTTP extra must be a valid JSON object.";
         }
 
-        return null;
+        return ValidateLegacyMux(server);
+    }
+
+    public static string? ValidateLegacyMux(Server server)
+    {
+        if (server.ConfigType is not (EConfigType.VLESS or EConfigType.VMess) || server.MuxEnabled != true)
+            return null;
+
+        return CoreSelector.SelectCore(server) switch
+        {
+            CoreSelector.CoreKind.Mihomo => "Disable legacy V2Ray Mux for this Mihomo node.",
+            CoreSelector.CoreKind.Singbox => "Disable legacy V2Ray Mux for this sing-box node.",
+            _ => null
+        };
     }
 
     private static string? ValidateWireGuardCore(Server server)

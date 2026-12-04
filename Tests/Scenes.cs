@@ -357,6 +357,54 @@ public class Scenes
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void SubscriptionUpdatePreservesMuxAndUsesCurrentTlsSetting(bool clash)
+    {
+        const string uuid = "00000000-0000-4000-8000-000000000001";
+        var prevDefaultOmitted = new VLESSServer
+        {
+            Remarks = "VL 1",
+            Address = "vl1.example",
+            Port = 443,
+            Password = "u1",
+            MuxEnabled = false,
+            AllowInsecure = true
+        };
+        var prevExplicit = new VLESSServer
+        {
+            Remarks = "VL 2",
+            Address = "vl2.example",
+            Port = 443,
+            Password = "u2",
+            MuxEnabled = false,
+            AllowInsecure = true
+        };
+
+        var source = clash
+            ? $"proxies:\n  - {{name: 'VL 1', type: vless, server: vl1.example, port: 443, uuid: {uuid}, tls: true}}"
+            : $"vless://{uuid}@vl1.example:443?security=tls#VL%201";
+        var updatedOmitted = ShareLink.ParseText(source).Single();
+        var updatedExplicit = new VLESSServer
+        {
+            Remarks = "VL 2",
+            Address = "vl2.example",
+            Port = 443,
+            Password = "u2",
+            MuxEnabled = true,
+            AllowInsecure = false
+        };
+
+        SubscriptionUtil.InheritIds([prevDefaultOmitted, prevExplicit], [updatedOmitted, updatedExplicit]);
+
+        Assert.AreEqual(prevDefaultOmitted.Id, updatedOmitted.Id);
+        Assert.AreEqual(false, updatedOmitted.MuxEnabled);
+        Assert.AreEqual(clash ? false : (bool?)null, updatedOmitted.AllowInsecure);
+        Assert.AreEqual(true, updatedExplicit.MuxEnabled);
+        Assert.AreEqual(false, updatedExplicit.AllowInsecure);
+    }
+
+    [TestMethod]
     public void SceneIconLegacyEmojiMigrationMapsAllSixteenIcons()
     {
         var legacy = new[]

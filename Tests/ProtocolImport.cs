@@ -462,6 +462,9 @@ public class ProtocolImport
         Assert.AreEqual(true, ssRt.AllowInsecure);
         Assert.AreEqual(true, ssRt.ProtoExtra.Uot);
 
+        ss2022.AllowInsecure = false;
+        Assert.AreEqual(false, ShareLink.ParseText(ShareLink.GetShareLink(ss2022)).Single().AllowInsecure);
+
         var ssObfs = new ShadowsocksServer
         {
             Remarks = "SS Obfs", Address = "obfs.example", Port = 443, Password = "pw",
@@ -1240,5 +1243,64 @@ public class ProtocolImport
             ProtoExtra = { MieruTransport = "TCP", MieruPortRange = "   " }
         });
         StringAssert.Contains(mieruBlankRangeLink, "port=2012");
+    }
+
+    [TestMethod]
+    [DataRow("anytls://secret@node.example:443")]
+    [DataRow("masque://node.example:443")]
+    [DataRow("trusttunnel://node.example:443")]
+    [DataRow("tuic://ac7f559b-d6d0-4bdc-96b1-5e0bd260779f:secret@node.example:443")]
+    public void SharedTlsUrisPreserveExplicitVerification(string uri)
+    {
+        var node = ShareLink.ParseText(uri).Single();
+        foreach (var value in new bool?[] { null, false, true })
+        {
+            node.AllowInsecure = value;
+            var restored = ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+            Assert.AreEqual(value, restored.AllowInsecure);
+        }
+    }
+
+    [TestMethod]
+    public void V2rayUrisWithoutAllowInsecureKeepNullRegardlessOfGlobalDefault()
+    {
+        var previousSettings = Netch.Global.Settings;
+        try
+        {
+            Netch.Global.Settings = new Setting();
+            Netch.Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure = true;
+
+            var vless = (VLESSServer)ShareLink.ParseText($"vless://{Uuid}@vless.example:443?security=tls#VL").Single();
+            var trojan = (TrojanServer)ShareLink.ParseText("trojan://secret@trojan.example:443?security=tls#TR").Single();
+            var stdVmess = (VMessServer)ShareLink.ParseText($"vmess://auto:{Uuid}@vm.example:443?security=tls#VM").Single();
+            var jsonVmess = new
+            {
+                v = 2,
+                ps = "VMJ",
+                add = "vmj.example",
+                port = 443,
+                id = Uuid,
+                aid = 0,
+                net = "ws",
+                tls = "tls"
+            };
+            var vmessJson = (VMessServer)ShareLink.ParseText("vmess://" + ShareLink.ToBase64String(JsonSerializer.Serialize(jsonVmess))).Single();
+
+            Assert.IsNull(vless.AllowInsecure);
+            Assert.IsNull(trojan.AllowInsecure);
+            Assert.IsNull(stdVmess.AllowInsecure);
+            Assert.IsNull(vmessJson.AllowInsecure);
+
+            foreach (bool? allowInsecure in new bool?[] { null, false, true })
+            {
+                vmessJson.AllowInsecure = allowInsecure;
+                var reimported = ShareLink.ParseText(ShareLink.GetShareLink(vmessJson)).Single();
+                Assert.AreEqual(allowInsecure, reimported.AllowInsecure);
+            }
+        }
+        finally
+        {
+            Netch.Global.Settings = previousSettings;
+        }
     }
 }

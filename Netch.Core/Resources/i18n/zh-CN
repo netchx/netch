@@ -390,7 +390,7 @@
   "Conflict": "冲突",
   "Congestion control": "拥塞控制",
   "Connect a scene to use the current proxy.": "请先连接场景，以通过当前代理检查更新或下载。",
-  "Connect this scene after sign-in": "开机后自动连接此场景",
+  "Connect the last used scene after sign-in": "开机后自动连接最近使用的场景",
   "Copy share link": "复制分享链接",
   "Cores": "核心",
   "Could not delete mode": "无法删除模式",
@@ -1138,5 +1138,11 @@
   "GitHub API rate limit": "GitHub API 速率限制",
   "{0} updates (includes app)": "{0} 个更新（含主程序）",
   "Up to date": "已是最新",
-  "Update cores ({0})": "更新核心 ({0})"
+  "Update cores ({0})": "更新核心 ({0})",
+  "On": "开启",
+  "Follow global ({0})": "跟随全局（当前：{0}）",
+  "VMess and VLESS on Xray, excluding XHTTP": "适用于 Xray 的 VMess 和 VLESS 节点，XHTTP 除外",
+  "Connect the last used scene": "自动连接最近使用的场景",
+  "The node changed. Reopen the editor and try again.": "节点已变更，请重新打开编辑器。",
+  "Disable legacy V2Ray Mux for XHTTP.": "请为 XHTTP 关闭旧 V2Ray Mux。"
 }

@@ -238,7 +238,7 @@
                     Message="{x:Bind Session.ErrorMessage, Mode=OneWay}"
                     Severity="Error">
                     <InfoBar.ActionButton>
-                        <Button Click="OpenLogs_Click" Content="{h:Tr Text='Open logs'}" />
+                        <Button x:Name="ErrorActionButton" Click="ErrorAction_Click" Content="{h:Tr Text='Open logs'}" />
                     </InfoBar.ActionButton>
                 </InfoBar>
                 <InfoBar

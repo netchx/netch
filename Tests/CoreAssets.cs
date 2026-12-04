@@ -240,7 +240,14 @@ public class CoreAssets
             "Max 1",
             "Save to scene rules",
             "Create & attach scene rules",
-            "{0} (Rules)"
+            "{0} (Rules)",
+            "On",
+            "Follow global ({0})",
+            "VMess and VLESS on Xray, excluding XHTTP",
+            "Connect the last used scene",
+            "Connect the last used scene after sign-in",
+            "The node changed. Reopen the editor and try again.",
+            "Disable legacy V2Ray Mux for XHTTP."
         };
 
         try

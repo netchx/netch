@@ -48,6 +48,10 @@ public sealed partial class Session : ObservableObject
     [ObservableProperty]
     public partial string? ErrorMessage { get; set; }
 
+    public Scene? SceneToEdit { get; private set; }
+
+    public string? NodeIdToEdit { get; private set; }
+
     [ObservableProperty]
     public partial TimeSpan Elapsed { get; private set; }
 
@@ -138,15 +142,24 @@ public sealed partial class Session : ObservableObject
         await StartCoreAsync(scene);
     }
 
+    public void ClearError()
+    {
+        SceneToEdit = null;
+        NodeIdToEdit = null;
+        ErrorMessage = null;
+    }
+
     internal async Task StartCoreAsync(Scene scene)
     {
+        ClearError();
         var server = SceneService.FindServer(scene);
         var modeIds = scene.GetEffectiveModeIds();
         var missingModeIds = SceneService.FindMissingModeIds(scene);
         var modes = SceneService.FindModes(scene);
         if (server == null || modeIds.Count == 0 || missingModeIds.Count > 0)
         {
-            ErrorMessage = i18N.Translate(server == null
+            SceneToEdit = scene;
+            ErrorMessage = $"{scene.Name}: " + i18N.Translate(server == null
                 ? "The node of this scene no longer exists. Choose another node."
                 : modeIds.Count <= 1
                     ? "The mode of this scene no longer exists. Edit the scene to choose another mode."
@@ -156,14 +169,22 @@ public sealed partial class Session : ObservableObject
 
         if (!ModeComposer.ValidateSelection(modes, out var validationError))
         {
-            ErrorMessage = validationError;
+            SceneToEdit = scene;
+            ErrorMessage = $"{scene.Name}: {validationError}";
+            return;
+        }
+
+        if (ServerValidator.ValidateLegacyMux(server) is { } muxError)
+        {
+            SceneToEdit = scene;
+            NodeIdToEdit = server.Id;
+            ErrorMessage = $"{scene.Name} · {Helpers.Format.NodeName(server)}: {i18N.Translate(muxError)}";
             return;
         }
 
         if (IsRunning)
             await StopCoreAsync();
 
-        ErrorMessage = null;
         ActiveScene = scene;
 
         State = State.Starting;
@@ -185,7 +206,7 @@ public sealed partial class Session : ObservableObject
         {
             Progress = null;
             State = State.Stopped;
-            ErrorMessage = e.Message;
+            ErrorMessage = $"{scene.Name} · {Helpers.Format.NodeName(server)}: {e.Message}";
             return;
         }
 
