@@ -409,10 +409,9 @@ internal static class MihomoConfig
         var hysteria2 = server is Hysteria2Server;
         if (!hysteria2 && server.CertSha.IsNotEmpty())
             throw new MessageException(i18N.Translate("Replace the certificate pin with the corresponding PEM certificate."));
-        if ((!hysteria2 && server.EchConfigList.IsNotEmpty()) ||
-            (server.EchForceQuery.IsNotEmpty() && server.EchForceQuery != "none"))
-            throw new MessageException(i18N.Translate("Mihomo cannot preserve this custom ECH configuration."));
         var reality = security == "reality";
+        if (!ServerValidator.CanPreserveStaticEch(server, !reality && (required || security == "tls")))
+            throw new MessageException(i18N.Translate("Mihomo cannot preserve this custom ECH configuration."));
         if (!required && !reality && security != "tls") return;
         var handshakeHost = Utils.Utils.String2List(server.RequestHost)?.FirstOrDefault()?.Trim();
         proxy[sniKey] = server.Sni.IsNotEmpty() ? server.Sni : handshakeHost ?? server.Address;
@@ -441,7 +440,7 @@ internal static class MihomoConfig
             proxy["fingerprint"] = server.CertSha.Trim();
             proxy["skip-cert-verify"] = false;
         }
-        if (hysteria2 && !string.IsNullOrWhiteSpace(server.EchConfigList))
+        if (!string.IsNullOrWhiteSpace(server.EchConfigList))
             proxy["ech-opts"] = new { enable = true, config = server.EchConfigList.Trim() };
         if (fingerprint.IsNotEmpty() && fingerprint != "none" && server is VMessServer or VLESSServer or TrojanServer or AnyTLSServer or ShadowTLSServer)
             proxy["client-fingerprint"] = fingerprint;

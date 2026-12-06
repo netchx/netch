@@ -48,6 +48,8 @@ public abstract class SingboxUtilBase : ServerUtilBase
         {
             query["insecure"] = allowInsecure ? "1" : "0";
         }
+        if (ServerValidator.SupportsStaticEch(server.ConfigType) && !string.IsNullOrWhiteSpace(server.EchConfigList))
+            query["ech"] = Utils.Utils.UrlEncode(server.EchConfigList);
         return query;
     }
 

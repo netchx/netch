@@ -179,6 +179,7 @@ public static class MainController
                 case FileNotFoundException:
                     throw new Exception(e.Message + "\n\n" + i18N.Translate("Missing File or runtime components"));
                 case MessageException:
+                    Log.Warning("MainController start failed: {Message}", e.Message);
                     throw;
                 default:
                     Log.Error(e, "Unhandled Exception When Start MainController");
