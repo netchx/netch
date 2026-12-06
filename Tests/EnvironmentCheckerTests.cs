@@ -269,6 +269,13 @@ public class EnvironmentCheckerTests
         var diag = EnvironmentChecker.FormatDiagnostics(EnvironmentChecker.Inspect(baseDir, probe));
         Assert.Contains("Process mode files: Outdated bin\\Redirector.bin", diag);
 
+        var nfapi = Path.Combine(baseDir, @"bin\nfapi.dll");
+        probe.ExistingFiles.Remove(nfapi);
+        var mixedReport = EnvironmentChecker.Inspect(baseDir, probe);
+        Assert.Contains("Process mode files: Missing bin\\nfapi.dll · Outdated bin\\Redirector.bin",
+            EnvironmentChecker.FormatDiagnostics(mixedReport));
+        probe.ExistingFiles.Add(nfapi);
+
         // Other modes do not need Redirector.bin.
         Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new TunMode(), new WebProxyMode()], baseDir, probe));
 

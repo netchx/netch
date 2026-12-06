@@ -432,13 +432,14 @@ public static class EnvironmentChecker
 
     private static string FormatProcessFiles(EnvironmentReport report)
     {
+        var items = new List<string>();
         if (report.MissingProcessFiles.Count > 0)
-            return string.Format(i18N.Translate("Missing {0}"), string.Join(", ", report.MissingProcessFiles));
+            items.Add(string.Format(i18N.Translate("Missing {0}"), string.Join(", ", report.MissingProcessFiles)));
 
         if (report.OutdatedProcessFiles.Count > 0)
-            return string.Format(i18N.Translate("Outdated {0}"), string.Join(", ", report.OutdatedProcessFiles));
+            items.Add(string.Format(i18N.Translate("Outdated {0}"), string.Join(", ", report.OutdatedProcessFiles)));
 
-        return i18N.Translate("Complete");
+        return items.Count == 0 ? i18N.Translate("Complete") : string.Join(" · ", items);
     }
 
     public static string FormatBfeStatus(bool? running) => running switch
