@@ -64,7 +64,7 @@
     <PackageReference Include="Serilog" Version="4.4.2" />
     <PackageReference Include="Serilog.Extensions.Hosting" Version="11.0.1" />
     <PackageReference Include="Serilog.Sinks.Async" Version="2.2.0" />
-    <PackageReference Include="Serilog.Sinks.File" Version="7.0.0" />
+    <PackageReference Include="Serilog.Sinks.File" Version="8.0.0" />
     <PackageReference Include="Serilog.Sinks.Console" Version="6.1.1" />
     <PackageReference Include="SharpCompress" Version="0.50.12" />
     <PackageReference Include="System.Management" Version="11.0.0" />
