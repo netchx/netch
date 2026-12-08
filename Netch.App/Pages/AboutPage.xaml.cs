@@ -122,6 +122,8 @@ public sealed partial class AboutPage : Page
         var items = new List<string>();
         if (env.AllMissingBinFiles.Count > 0)
             items.Add(TF("Missing {0} files", "缺失 {0} 个文件", env.AllMissingBinFiles.Count));
+        if (env.OutdatedProcessFiles.Count > 0)
+            items.Add(i18N.Translate("Outdated Process mode files"));
         if (env.IsBfeRunning == false)
             items.Add(T("BFE stopped", "BFE 未运行"));
         if (env.Npcap == NpcapStatus.MissingWinPcapCompat)

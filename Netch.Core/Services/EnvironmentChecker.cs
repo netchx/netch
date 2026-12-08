@@ -32,6 +32,9 @@ internal interface IEnvironmentProbe
     bool? IsNpcapWinPcapCompatible();
     bool HasX64Library(string path);
 
+    /// <summary>Names exported by a PE image, or null when the file cannot be read as one.</summary>
+    IReadOnlySet<string>? GetNativeExports(string path);
+
     bool SupportsX8664V3();
 
     bool? IsServiceRunning(string serviceName);
@@ -111,6 +114,40 @@ internal sealed class DefaultEnvironmentProbe : IEnvironmentProbe
     [DllImport("ntdll.dll", ExactSpelling = true, CharSet = CharSet.Unicode)]
     private static extern int RtlGetImageFileMachines(string path, out uint machines);
 
+    public IReadOnlySet<string>? GetNativeExports(string path)
+    {
+        try
+        {
+            using var reader = new PEReader(File.OpenRead(path));
+            var exportTable = reader.PEHeaders.PEHeader?.ExportTableDirectory;
+            var names = new HashSet<string>(StringComparer.Ordinal);
+            if (exportTable is not { RelativeVirtualAddress: > 0, Size: > 0 } table)
+                return names;
+
+            // IMAGE_EXPORT_DIRECTORY: NumberOfNames at +24, AddressOfNames at +32.
+            var directory = reader.GetSectionData(table.RelativeVirtualAddress).GetReader();
+            directory.Offset = 24;
+            var count = directory.ReadInt32();
+            directory.Offset = 32;
+            var nameTable = reader.GetSectionData(directory.ReadInt32()).GetReader();
+            for (var i = 0; i < count; i++)
+            {
+                var name = reader.GetSectionData(nameTable.ReadInt32()).GetReader();
+                var length = name.IndexOf(0);
+                if (length < 0)
+                    return null;
+
+                names.Add(name.ReadUTF8(length));
+            }
+
+            return names;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            return null;
+        }
+    }
+
     public bool SupportsX8664V3() =>
         Avx2.IsSupported
         && Bmi1.IsSupported
@@ -149,6 +186,9 @@ public sealed record EnvironmentReport(
     bool SupportsAvx2V3,
     bool? IsBfeRunning)
 {
+    /// <summary>Present files left over from an older release that this version cannot use.</summary>
+    public IReadOnlyList<string> OutdatedProcessFiles { get; init; } = [];
+
     public IReadOnlyList<string> AllMissingBinFiles { get; } = MissingCoreFiles
         .Concat(MissingProcessFiles)
         .Concat(MissingTunFiles)
@@ -171,12 +211,13 @@ public static class EnvironmentChecker
     private const string SubdirSingboxFile = "bin\\sing_box\\sing-box.exe";
     private const string SubdirLibcronetFile = "bin\\sing_box\\libcronet.dll";
     private const string AioDnsRuleFile = Constants.AioDnsRuleFile;
+    private const string RedirectorFile = "bin\\Redirector.bin";
 
     private static readonly string[] ProcessFiles =
     [
         Constants.NFDriver,
         "bin\\nfapi.dll",
-        "bin\\Redirector.bin"
+        RedirectorFile
     ];
 
     private static readonly string[] TunFiles =
@@ -240,7 +281,10 @@ public static class EnvironmentChecker
             npcap,
             hasVcRedist,
             probe.SupportsX8664V3(),
-            probe.IsServiceRunning("BFE"));
+            probe.IsServiceRunning("BFE"))
+        {
+            OutdatedProcessFiles = CollectOutdatedProcessFiles(baseDir, missingProcess, probe)
+        };
     }
 
     public static IReadOnlyList<DependencyIssue> GetIssuesForModes(IReadOnlyList<Mode> modes, string? baseDir = null) =>
@@ -376,7 +420,7 @@ public static class EnvironmentChecker
 
         var sb = new StringBuilder();
         sb.AppendLine($"{i18N.Translate("Core files")}: {(report.MissingCoreFiles.Count == 0 ? i18N.Translate("Complete") : string.Format(i18N.Translate("Missing {0}"), string.Join(", ", report.MissingCoreFiles)))}");
-        sb.AppendLine($"{i18N.Translate("Process mode files")}: {(report.MissingProcessFiles.Count == 0 ? i18N.Translate("Complete") : string.Format(i18N.Translate("Missing {0}"), string.Join(", ", report.MissingProcessFiles)))}");
+        sb.AppendLine($"{i18N.Translate("Process mode files")}: {FormatProcessFiles(report)}");
         sb.AppendLine($"{i18N.Translate("TUN mode files")}: {(report.MissingTunFiles.Count == 0 ? i18N.Translate("Complete") : string.Format(i18N.Translate("Missing {0}"), string.Join(", ", report.MissingTunFiles)))}");
         sb.AppendLine($"{i18N.Translate("Share mode files")}: {(report.MissingShareFiles.Count == 0 ? i18N.Translate("Complete") : string.Format(i18N.Translate("Missing {0}"), string.Join(", ", report.MissingShareFiles)))}");
         sb.AppendLine($"{i18N.Translate("BFE service")}: {FormatBfeStatus(report.IsBfeRunning)}");
@@ -384,6 +428,18 @@ public static class EnvironmentChecker
         sb.AppendLine($"Npcap: {FormatNpcapStatus(report.Npcap)}");
         sb.Append($"VC++ v14 (x64): {(report.HasVcRedistX64 ? i18N.Translate("Installed") : i18N.Translate("Not installed"))}");
         return sb.ToString();
+    }
+
+    private static string FormatProcessFiles(EnvironmentReport report)
+    {
+        var items = new List<string>();
+        if (report.MissingProcessFiles.Count > 0)
+            items.Add(string.Format(i18N.Translate("Missing {0}"), string.Join(", ", report.MissingProcessFiles)));
+
+        if (report.OutdatedProcessFiles.Count > 0)
+            items.Add(string.Format(i18N.Translate("Outdated {0}"), string.Join(", ", report.OutdatedProcessFiles)));
+
+        return items.Count == 0 ? i18N.Translate("Complete") : string.Join(" · ", items);
     }
 
     public static string FormatBfeStatus(bool? running) => running switch
@@ -434,6 +490,21 @@ public static class EnvironmentChecker
                             string.Format(
                                 i18N.Translate("Missing: {0}. Extract the full release archive and check antivirus quarantine."),
                                 string.Join(", ", missingProcess)),
+                            DependencyActionKind.OpenDirectory,
+                            i18N.Translate("Open directory"),
+                            baseDir));
+                    }
+
+                    var outdatedProcess = CollectOutdatedProcessFiles(baseDir, missingProcess, probe);
+                    if (outdatedProcess.Count > 0)
+                    {
+                        issues.Add(new DependencyIssue(
+                            "outdated_process_files",
+                            DependencyScope.ProcessMode,
+                            i18N.Translate("Outdated Process mode files"),
+                            string.Format(
+                                i18N.Translate("Outdated: {0}. It is from an older Netch release. Extract the full release archive to a new folder."),
+                                string.Join(", ", outdatedProcess)),
                             DependencyActionKind.OpenDirectory,
                             i18N.Translate("Open directory"),
                             baseDir));
@@ -497,6 +568,22 @@ public static class EnvironmentChecker
         }
 
         return issues;
+    }
+
+    private static IReadOnlyList<string> CollectOutdatedProcessFiles(
+        string baseDir,
+        IReadOnlyList<string> missingProcessFiles,
+        IEnvironmentProbe probe)
+    {
+        if (missingProcessFiles.Contains(RedirectorFile, StringComparer.OrdinalIgnoreCase))
+            return [];
+
+        // Leave unreadable images to the loader; only flag a readable Redirector.bin that lacks imported functions.
+        var exports = probe.GetNativeExports(Path.Combine(baseDir, RedirectorFile));
+        if (exports == null || Interops.Redirector.RequiredExports.All(exports.Contains))
+            return [];
+
+        return [RedirectorFile];
     }
 
     private static DependencyIssue CreateArm64DriverIssue(DependencyScope scope) => new(

@@ -3,6 +3,8 @@ using System;
 using System.Collections.Generic;
 using System.IO;
 using System.Linq;
+using System.Reflection;
+using System.Runtime.InteropServices;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch;
 using Netch.Enums;
@@ -38,6 +40,7 @@ public class EnvironmentCheckerTests
         public int CanLoadNativeLibraryCallCount { get; private set; }
         public int IsServiceRunningCallCount { get; private set; }
         public HashSet<string> LoadedLibraryQueries { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, IReadOnlySet<string>> NativeExports { get; } = new(StringComparer.OrdinalIgnoreCase);
 
         public void SeedAllBinaries(string baseDir)
         {
@@ -82,6 +85,9 @@ public class EnvironmentCheckerTests
         public bool IsDriverInstalled(string serviceName) => InstalledDrivers.Contains(serviceName);
         public bool? IsNpcapWinPcapCompatible() => NpcapWinPcapCompatible;
         public bool HasX64Library(string path) => X64Libraries.Contains(path);
+
+        public IReadOnlySet<string>? GetNativeExports(string path) =>
+            NativeExports.TryGetValue(path, out var exports) ? exports : null;
 
         public bool SupportsX8664V3() => Avx2V3;
 
@@ -234,6 +240,95 @@ public class EnvironmentCheckerTests
         probe.BfeRunning = null;
         Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe));
         Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new ShareMode(), new WebProxyMode()], baseDir, probe));
+    }
+
+    [TestMethod]
+    public void ProcessModeReportsRedirectorFromOlderRelease()
+    {
+        const string baseDir = @"D:\Netch";
+        var probe = CreateHealthyProbe(baseDir);
+        var redirector = Path.Combine(baseDir, @"bin\Redirector.bin");
+
+        // Exports of a 1.9.x Redirector.bin, which rejects the rule and tracking options used by v2.
+        probe.NativeExports[redirector] = new HashSet<string>
+        {
+            "aio_register", "aio_unregister", "aio_dial", "aio_init", "aio_free", "aio_getUP", "aio_getDL"
+        };
+
+        var issues = EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe);
+        Assert.AreEqual(1, issues.Count);
+        Assert.AreEqual("outdated_process_files", issues[0].Code);
+        Assert.AreEqual(DependencyScope.ProcessMode, issues[0].Scope);
+        Assert.Contains("bin\\Redirector.bin", issues[0].Detail);
+        Assert.Contains("older Netch release", issues[0].Detail);
+
+        var server = new SocksServer("127.0.0.1", 1080);
+        var ex = Assert.ThrowsExactly<DependencyException>(() => EnvironmentChecker.EnsureReady(server, [new Redirector()], baseDir, probe));
+        Assert.AreEqual("outdated_process_files", ex.Issues.Single().Code);
+
+        var diag = EnvironmentChecker.FormatDiagnostics(EnvironmentChecker.Inspect(baseDir, probe));
+        Assert.Contains("Process mode files: Outdated bin\\Redirector.bin", diag);
+
+        var nfapi = Path.Combine(baseDir, @"bin\nfapi.dll");
+        probe.ExistingFiles.Remove(nfapi);
+        var mixedReport = EnvironmentChecker.Inspect(baseDir, probe);
+        Assert.Contains("Process mode files: Missing bin\\nfapi.dll · Outdated bin\\Redirector.bin",
+            EnvironmentChecker.FormatDiagnostics(mixedReport));
+        probe.ExistingFiles.Add(nfapi);
+
+        // Other modes do not need Redirector.bin.
+        Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new TunMode(), new WebProxyMode()], baseDir, probe));
+
+        probe.NativeExports[redirector] = new HashSet<string>(Netch.Interops.Redirector.RequiredExports);
+        Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe));
+        Assert.Contains("Process mode files: Complete", EnvironmentChecker.FormatDiagnostics(EnvironmentChecker.Inspect(baseDir, probe)));
+
+        // An unreadable image is left to the loader instead of being reported as outdated.
+        probe.NativeExports.Remove(redirector);
+        Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe));
+
+        // A missing file is reported once, as missing.
+        probe.NativeExports[redirector] = new HashSet<string>();
+        probe.ExistingFiles.Remove(redirector);
+        Assert.AreEqual("missing_process_files", EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe).Single().Code);
+    }
+
+    [TestMethod]
+    public void RequiredRedirectorExportsMatchInteropImports()
+    {
+        var imported = typeof(Netch.Interops.Redirector)
+            .GetMethods(BindingFlags.Static | BindingFlags.Public | BindingFlags.NonPublic)
+            .Select(m => (Method: m, Import: m.GetCustomAttribute<DllImportAttribute>()))
+            .Where(m => m.Import?.Value == "Redirector.bin")
+            .Select(m => m.Import!.EntryPoint ?? m.Method.Name)
+            .ToArray();
+
+        Assert.IsNotEmpty(imported);
+        CollectionAssert.AreEquivalent(imported, Netch.Interops.Redirector.RequiredExports);
+    }
+
+    [TestMethod]
+    public void DefaultProbeReadsPeExportNames()
+    {
+        var probe = DefaultEnvironmentProbe.Instance;
+
+        var kernel32 = probe.GetNativeExports(Path.Combine(Environment.SystemDirectory, "kernel32.dll"));
+        Assert.IsNotNull(kernel32);
+        Assert.Contains("GetProcAddress", kernel32);
+        Assert.Contains("LoadLibraryW", kernel32);
+
+        var temp = Path.GetTempFileName();
+        try
+        {
+            File.WriteAllText(temp, "not a PE image");
+            Assert.IsNull(probe.GetNativeExports(temp));
+        }
+        finally
+        {
+            File.Delete(temp);
+        }
+
+        Assert.IsNull(probe.GetNativeExports(Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"), "Redirector.bin")));
     }
 
     [TestMethod]
