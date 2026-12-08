@@ -1165,7 +1165,7 @@ public sealed partial class SettingsPage : Page
                     T("Clear Windows system proxy and PAC settings", "清除 Windows 系统代理与 PAC 自动配置")),
                 SettingRow(Icons.Warning, T("Uninstall NF driver service", "卸载 NF 驱动服务"),
                     uninstall,
-                    T("Remove the netfilter2 service", "移除 netfilter2 驱动服务"))));
+                    T("Stop and uninstall the netfilter2 driver service", "停止并卸载 netfilter2 驱动服务"))));
     }
 
     private static FontIcon SecondaryIcon(string glyph, double size, double? width = null)
@@ -2079,11 +2079,13 @@ public sealed partial class SettingsPage : Page
     private async Task UninstallAsync()
     {
         var title = T("Uninstall NF driver service", "卸载 NF 驱动服务");
-        if (!Session.Current.IsIdle)
+        if (!Session.Current.IsIdle || Session.Current.IsBusy)
             throw new InvalidOperationException(T("Disconnect before maintenance.", "请先断开连接，再执行维护操作。"));
-        if (!await ShowAsync(XamlRoot, title, Text(T("Remove the netfilter2 service?", "移除 netfilter2 服务？")), T("Uninstall", "卸载")))
+        if (!await ShowAsync(XamlRoot, title, Text(T("If the netfilter2 driver is running, it will be stopped before its service is uninstalled. Continue?", "如果 netfilter2 驱动正在运行，将先停止驱动，再卸载驱动服务。是否继续？")), T("Uninstall", "卸载")))
             return;
-        var success = await Task.Run(NFController.UninstallDriver);
-        await ShowAsync(XamlRoot, title, Text(success ? T("Service removed.", "服务已卸载。") : T("Uninstall failed.", "卸载失败。")));
+        if (!Session.Current.IsIdle || Session.Current.IsBusy)
+            throw new InvalidOperationException(T("Disconnect before maintenance.", "请先断开连接，再执行维护操作。"));
+        await MainController.UninstallNFDriverAsync();
+        await ShowAsync(XamlRoot, title, Text(T("Service removed.", "服务已卸载。")));
     }
 }

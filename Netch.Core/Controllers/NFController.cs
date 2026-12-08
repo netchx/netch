@@ -1,4 +1,5 @@
-﻿using System.Net;
+﻿using System.ComponentModel;
+using System.Net;
 using System.ServiceProcess;
 using Netch.Interfaces;
 using Netch.Models;
@@ -7,6 +8,7 @@ using Netch.Models.Modes.ProcessMode;
 using Netch.Servers;
 using Netch.Services;
 using Netch.Utils;
+using Windows.Win32.Foundation;
 using static Netch.Interops.Redirector;
 
 namespace Netch.Controllers;
@@ -17,8 +19,6 @@ public class NFController : IModeController
     private Redirector _mode = null!;
     private RedirectorConfig _rdrConfig = null!;
     private static readonly object RuleSync = new();
-
-    private static readonly ServiceController NFService = new("netfilter2");
 
     private static readonly string SystemDriver = $"{Environment.SystemDirectory}\\drivers\\netfilter2.sys";
 
@@ -272,7 +272,8 @@ public class NFController : IModeController
 
         if (!File.Exists(SystemDriver))
         {
-            // Install
+            if (DriverServiceExists())
+                UninstallDriver();
             InstallDriver();
             return;
         }
@@ -296,7 +297,11 @@ public class NFController : IModeController
         }
 
         if (!reinstall)
+        {
+            if (!DriverServiceExists())
+                RegisterDriver();
             return;
+        }
 
         Log.Information("Update netfilter2 driver");
         UninstallDriver();
@@ -306,7 +311,6 @@ public class NFController : IModeController
     /// <summary>
     ///     安装 NF 驱动
     /// </summary>
-    /// <returns>驱动是否安装成功</returns>
     private static void InstallDriver()
     {
         Log.Information("Install netfilter2 driver");
@@ -325,44 +329,92 @@ public class NFController : IModeController
             throw new MessageException($"Copy netfilter2.sys failed\n{e.Message}");
         }
 
-        // 注册驱动文件
-        if (Interops.Redirector.aio_register("netfilter2"))
-        {
-            Log.Information("Install netfilter2 driver finished");
-        }
-        else
-        {
-            Log.Error("Register netfilter2 failed");
-        }
+        RegisterDriver();
+    }
+
+    private static void RegisterDriver()
+    {
+        if (!Interops.Redirector.aio_register("netfilter2"))
+            throw new MessageException(i18N.Translate("Failed to register the netfilter2 driver service."));
+
+        Log.Information("Install netfilter2 driver finished");
     }
 
     /// <summary>
     ///     卸载 NF 驱动
     /// </summary>
-    /// <returns>是否成功卸载</returns>
-    public static bool UninstallDriver()
+    public static void UninstallDriver()
+    {
+        UninstallDriver(StopDriver, UnregisterDriver, () => File.Delete(SystemDriver));
+    }
+
+    internal static void UninstallDriver(Func<bool> stopDriver, Func<bool> unregisterDriver, Action deleteDriver)
     {
         Log.Information("Uninstall netfilter2");
+        var failure = "Failed to stop the netfilter2 driver.";
         try
         {
-            if (NFService.Status == ServiceControllerStatus.Running)
-            {
-                NFService.Stop();
-                NFService.WaitForStatus(ServiceControllerStatus.Stopped);
-            }
+            var serviceExists = stopDriver();
+            failure = "Failed to unregister the netfilter2 driver service.";
+            if (serviceExists && !unregisterDriver())
+                throw new MessageException(i18N.Translate(failure));
+
+            failure = "Failed to delete netfilter2.sys.";
+            deleteDriver();
         }
-        catch (Exception)
+        catch (Exception e) when (e is not MessageException)
         {
-            // ignored
+            Log.Error(e, "{Failure}", failure);
+            throw new MessageException($"{i18N.Translate(failure)}\n{e.GetBaseException().Message}");
         }
+    }
 
-        if (!File.Exists(SystemDriver))
-            return true;
+    private static bool StopDriver()
+    {
+        using var service = new ServiceController { ServiceName = "netfilter2" };
+        var status = GetDriverStatus(service);
+        if (status is null)
+            return false;
 
-        Interops.Redirector.aio_unregister("netfilter2");
-        File.Delete(SystemDriver);
+        if (status != ServiceControllerStatus.Stopped)
+        {
+            if (status != ServiceControllerStatus.StopPending)
+                service.Stop(false);
+
+            service.WaitForStatus(ServiceControllerStatus.Stopped, TimeSpan.FromSeconds(15));
+        }
 
         return true;
+    }
+
+    private static bool UnregisterDriver()
+    {
+        if (!Interops.Redirector.aio_unregister("netfilter2"))
+            return false;
+
+        if (DriverServiceExists())
+            throw new MessageException(i18N.Translate("The netfilter2 driver service is still registered or pending deletion."));
+
+        return true;
+    }
+
+    private static bool DriverServiceExists()
+    {
+        using var service = new ServiceController { ServiceName = "netfilter2" };
+        return GetDriverStatus(service) is not null;
+    }
+
+    internal static ServiceControllerStatus? GetDriverStatus(ServiceController service)
+    {
+        try
+        {
+            service.Refresh();
+            return service.Status;
+        }
+        catch (InvalidOperationException e) when (e.InnerException is Win32Exception { NativeErrorCode: (int)WIN32_ERROR.ERROR_SERVICE_DOES_NOT_EXIST })
+        {
+            return null;
+        }
     }
 
     #endregion

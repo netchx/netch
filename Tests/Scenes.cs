@@ -511,6 +511,47 @@ public class Scenes
     }
 
     [TestMethod]
+    public async Task DriverUninstallRejectsAnActiveSession()
+    {
+        SetMainControllerProperty("Server", new SocksServer("127.0.0.1", 1080));
+        var attempted = false;
+        try
+        {
+            await Assert.ThrowsExactlyAsync<MessageException>(() =>
+                MainController.UninstallNFDriverAsync(() => attempted = true));
+            Assert.IsFalse(attempted);
+        }
+        finally
+        {
+            SetMainControllerProperty("Server", null);
+        }
+    }
+
+    [TestMethod]
+    public async Task DriverUninstallSharesTheSessionLifecycleLock()
+    {
+        using var release = new ManualResetEventSlim();
+        var entered = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        var maintenance = MainController.UninstallNFDriverAsync(() =>
+        {
+            entered.SetResult();
+            if (!release.Wait(TimeSpan.FromSeconds(5)))
+                throw new TimeoutException();
+        });
+        await entered.Task.WaitAsync(TimeSpan.FromSeconds(5));
+        var stop = MainController.StopAsync();
+        try
+        {
+            Assert.IsFalse(stop.IsCompleted);
+        }
+        finally
+        {
+            release.Set();
+            await Task.WhenAll(maintenance, stop);
+        }
+    }
+
+    [TestMethod]
     public async Task DnsUtilsClearCachePreventsStaleInFlightWriteback()
     {
         DnsUtils.ClearCache();

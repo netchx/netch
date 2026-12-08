@@ -195,6 +195,17 @@ public static class MainController
         await StopCoreAsync();
     }
 
+    public static Task UninstallNFDriverAsync() => UninstallNFDriverAsync(NFController.UninstallDriver);
+
+    internal static async Task UninstallNFDriverAsync(Action uninstallDriver)
+    {
+        using var _ = await Lock.EnterAsync();
+        if (Server != null)
+            throw new MessageException(i18N.Translate("Disconnect before maintenance."));
+
+        await Task.Run(uninstallDriver);
+    }
+
     private static async Task StopCoreAsync()
     {
         if (ServerController == null &&
