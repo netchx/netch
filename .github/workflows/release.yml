@@ -6,7 +6,12 @@ on:
   workflow_dispatch:
     inputs:
       version:
-        description: 'Dry-run package version label (no leading v, e.g. 2.0.0 or 2.0.0-beta1; does not publish a GitHub Release)'
+        description: 'Branch dry-run version label (e.g. 2.0.0 or 2.0.0-beta1). Dispatching a release tag publishes that tag.'
+        required: false
+        default: ''
+        type: string
+      release_tag:
+        description: 'Existing release tag to build and publish from a branch (e.g. 2.1.5)'
         required: false
         default: ''
         type: string
@@ -19,28 +24,33 @@ jobs:
     name: Build
     runs-on: windows-2025
     steps:
-      - name: Checkout
-        uses: actions/checkout@v7.0.1
-
       - name: Resolve version
         shell: pwsh
         env:
-          EVENT_NAME: ${{ github.event_name }}
           INPUT_VERSION: ${{ inputs.version }}
+          INPUT_RELEASE_TAG: ${{ inputs.release_tag }}
           REF_NAME: ${{ github.ref_name }}
+          REF_TYPE: ${{ github.ref_type }}
         run: |
           $semVerPattern = '^\d+\.\d+\.\d+(?:-[0-9A-Za-z]+(?:\.[0-9A-Za-z]+)*)?$'
-          $rawTag = if ($env:EVENT_NAME -eq 'workflow_dispatch' -and -not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
+          $isTag = $env:REF_TYPE -eq 'tag' -or -not [string]::IsNullOrWhiteSpace($env:INPUT_RELEASE_TAG)
+          $rawTag = if ($env:REF_TYPE -eq 'tag') {
+            $env:REF_NAME
+          }
+          elseif ($isTag) {
+            $env:INPUT_RELEASE_TAG.Trim()
+          }
+          elseif (-not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION)) {
             $env:INPUT_VERSION.Trim()
           }
           else {
             $env:REF_NAME
           }
           $isSemVer = $rawTag -match $semVerPattern
-          if ($env:EVENT_NAME -eq 'push' -and -not $isSemVer) {
+          if ($isTag -and -not $isSemVer) {
             throw "Release tag '$rawTag' must be a SemVer tag without a leading 'v' (for example: 2.0.0 or 2.0.0-beta1)."
           }
-          if ($env:EVENT_NAME -eq 'workflow_dispatch' -and -not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION) -and -not $isSemVer) {
+          if (-not $isTag -and -not [string]::IsNullOrWhiteSpace($env:INPUT_VERSION) -and -not $isSemVer) {
             $candidate = $rawTag.TrimStart('v', 'V')
             if ($candidate -match $semVerPattern) {
               $rawTag = $candidate
@@ -49,10 +59,18 @@ jobs:
           }
           $releaseTag = $rawTag -replace '[^0-9A-Za-z._-]', '-'
           $buildVersion = if ($isSemVer) { $rawTag } else { '' }
+          $checkoutRef = if ($isTag) { "refs/tags/$rawTag" } else { $env:GITHUB_REF }
+          echo "CHECKOUT_REF=$checkoutRef" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
+          echo "PUBLISH_RELEASE=$($isTag.ToString().ToLowerInvariant())" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
           echo "RELEASE_TAG=$releaseTag" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
           echo "BUILD_VERSION=$buildVersion" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
           echo "WINUI_SELF_CONTAINED_PACKAGE_NAME=Netch-$releaseTag-winui-x64-self-contained" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
           echo "WINUI_FRAMEWORK_DEPENDENT_PACKAGE_NAME=Netch-$releaseTag-winui-x64-framework-dependent" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
+
+      - name: Checkout
+        uses: actions/checkout@v7.0.1
+        with:
+          ref: ${{ env.CHECKOUT_REF }}
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6.1.0
@@ -170,27 +188,15 @@ jobs:
             ''
             '## 下载与启动 / Download & Launch'
             ''
-            "- **自带框架版（推荐）**：下载 ``$scPkg.7z``，内置 ``.NET 10`` 与 Windows App SDK 运行时。"
-            "- **系统框架版（更轻量）**：下载 ``$fddPkg.7z``，内置 Windows App SDK，需系统已安装 [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)。"
+            "- **自带框架版（推荐）**：``$scPkg.7z``，无需额外安装运行时。"
+            "- **系统框架版**：``$fddPkg.7z``，需安装 [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)。"
+            '- 完整解压并保留目录结构，以管理员身份运行 `Netch.App.exe`。'
+            '- 手动升级请解压到新目录，用旧版 `mode/`、`data/` 替换对应目录。`2.0.0` 应用内升级需先安装 [2.1.1](https://github.com/${{ github.repository }}/releases/tag/2.1.1)；旧版外置运行时 DLL 的目录版请手动升级。'
             ''
-            '1. 两个版本均为单文件便携包，请完整解压并保留压缩包内的目录结构（包括 `bin/`、`mode/`、`logging/`、`data/` 与 `licenses/`）。'
-            '2. 右键 `Netch.App.exe`，选择“以管理员身份运行”。'
-            ''
-            "- **Self-contained (recommended)**: Download ``$scPkg.7z`` with bundled ``.NET 10`` and Windows App SDK runtimes."
-            "- **Framework-dependent (lightweight)**: Download ``$fddPkg.7z`` with the Windows App SDK bundled. It requires [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0) on your system."
-            ''
-            '1. Both archives are single-file portable bundles; extract the entire archive while preserving its directory layout (`bin/`, `mode/`, `logging/`, `data/`, and `licenses/`).'
-            '2. Right-click `Netch.App.exe` and choose **Run as administrator**.'
-            ''
-            '从 `2.0.0` 升级时，请先安装 [2.1.1](https://github.com/${{ github.repository }}/releases/tag/2.1.1)，再使用应用内更新，或直接手动解压本版发行包。'
-            ''
-            'If you are running `2.0.0`, install [2.1.1](https://github.com/${{ github.repository }}/releases/tag/2.1.1) before updating in-app, or extract an archive for this release manually.'
-            ''
-            '从要求外置运行时 DLL 的旧版目录版升级时，请手动解压便携包。 / When upgrading from an older directory-based build with external runtime DLLs, extract either portable archive manually.'
-            ''
-            '应用内升级会在新版首次启动时迁移本地内置模式。手动升级请解压到新位置，将旧安装的 `mode/` 和 `data/` 复制到新位置并替换这两个目录，再启动新版。旧安装目录可保留用于回退。'
-            ''
-            'In-app updates migrate installed bundled modes on first launch. To update manually, extract the new package to a separate folder, replace its `mode/` and `data/` with copies from the old installation, and start the new app. Keep the old installation for rollback.'
+            "- **Self-contained (recommended)**: ``$scPkg.7z``; no additional runtime needed."
+            "- **Framework-dependent**: ``$fddPkg.7z``; requires [.NET 10 Runtime (x64)](https://dotnet.microsoft.com/download/dotnet/10.0)."
+            '- Extract the entire archive, preserve its directory layout, and run `Netch.App.exe` as administrator.'
+            '- To update manually, extract to a new folder and replace `mode/` and `data/` with copies from the old installation. In-app updates from `2.0.0` require [2.1.1](https://github.com/${{ github.repository }}/releases/tag/2.1.1) first; older directory-based builds with external runtime DLLs require a manual update.'
             ''
             '## SHA256'
             ''
@@ -206,22 +212,23 @@ jobs:
           Get-Content release-notes.md -Encoding UTF8
 
       - name: Release
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        if: env.PUBLISH_RELEASE == 'true'
         uses: softprops/action-gh-release@v3.0.5
         env:
           GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         with:
-          name: ${{ github.ref_name }}
-          prerelease: ${{ contains(github.ref, '-') }}
+          tag_name: ${{ env.RELEASE_TAG }}
+          name: ${{ env.RELEASE_TAG }}
+          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
           draft: false
           body_path: release-notes.md
           files: ${{ env.WINUI_SELF_CONTAINED_PACKAGE_NAME }}.7z
 
       - name: Upload additional release assets
-        if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/')
+        if: env.PUBLISH_RELEASE == 'true'
         shell: pwsh
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "${{ github.ref_name }}" "$Env:WINUI_FRAMEWORK_DEPENDENT_PACKAGE_NAME.7z" --repo "${{ github.repository }}" --clobber
+          gh release upload "$Env:RELEASE_TAG" "$Env:WINUI_FRAMEWORK_DEPENDENT_PACKAGE_NAME.7z" --repo "${{ github.repository }}" --clobber
           if ($LASTEXITCODE -ne 0) { throw 'Uploading additional release assets failed.' }

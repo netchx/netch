@@ -1,6 +1,6 @@
 This program comes with ABSOLUTELY NO WARRANTY.
 This is free software, and you are welcome to redistribute it under certain conditions.
-Copyright (c) 2019 AmazingDM and Contributors
+Copyright (c) 2019 Netch and Contributors
 
 Libraries that have been used in Netch are listed below (Not in order):
 Copyright (c) .NET Foundation and Contributors(@dotnet): .NET (MIT)
