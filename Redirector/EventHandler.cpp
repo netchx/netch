@@ -347,16 +347,6 @@ namespace
 		}
 	}
 
-	struct ProcessInfo
-	{
-		wstring name;
-		DWORD parentId = 0;
-		// Creation time (FILETIME ticks) detects a parent PID that was recycled by a
-		// newer, unrelated process. 0 when unknown.
-		ULONGLONG createTime = 0;
-		bool parentLoaded = false;
-	};
-
 	constexpr int MaxParentDepth = 6;
 
 	struct ProcessCacheEntry
@@ -371,15 +361,6 @@ namespace
 		HANDLE processHandle = NULL;
 	};
 
-	struct ProcessDecision
-	{
-		ProcessInfo info;
-		bool bypass = false;
-		bool handle = false;
-		string matchedRule;
-		string ruleSource;
-		string parentName;
-	};
 
 	mutex processCacheLock;
 	unordered_map<DWORD, ProcessCacheEntry> processCache;
@@ -445,7 +426,7 @@ namespace
 		return name;
 	}
 
-	DWORD GetParentProcessId(DWORD id)
+	bool TryGetParentProcessId(DWORD id, DWORD& parentId)
 	{
 		PROCESSENTRY32W process;
 		memset(&process, 0, sizeof(process));
@@ -453,9 +434,9 @@ namespace
 
 		const auto snapshot = CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS, 0);
 		if (snapshot == INVALID_HANDLE_VALUE)
-			return 0;
+			return false;
 
-		DWORD parentId = 0;
+		bool found = false;
 		if (Process32FirstW(snapshot, &process))
 		{
 			do
@@ -463,13 +444,14 @@ namespace
 				if (process.th32ProcessID == id)
 				{
 					parentId = process.th32ParentProcessID;
+					found = true;
 					break;
 				}
 			} while (Process32NextW(snapshot, &process));
 		}
 
 		CloseHandle(snapshot);
-		return parentId;
+		return found;
 	}
 
 	struct ProcessBasicInformationRaw
@@ -560,7 +542,7 @@ namespace
 			{
 				if (IsProcessAlive(it->second.processHandle))
 				{
-					if (!includeParent || it->second.info.parentLoaded)
+					if (!includeParent || (it->second.info.parentLoaded && it->second.info.createTime != 0))
 					{
 						outGeneration = generation;
 						return it->second.info;
@@ -580,23 +562,21 @@ namespace
 		info.name = cached ? cached->name : GetProcessNameUncached(id);
 		if (includeParent)
 		{
-			if (!QueryProcessLineage(id, info.parentId, info.createTime))
-			{
-				info.parentId = GetParentProcessId(id);
-				info.createTime = 0;
-			}
-			info.parentLoaded = true;
-		}
-
-		if (!IsKnownProcessName(info.name))
-		{
-			outGeneration = generation;
-			return info;
+			info.parentLoaded = QueryProcessLineage(id, info.parentId, info.createTime) ||
+				TryGetParentProcessId(id, info.parentId);
 		}
 
 		const auto processHandle = OpenProcess(SYNCHRONIZE, FALSE, id);
 		if (processHandle == NULL)
 		{
+			info.exited = GetLastError() == ERROR_INVALID_PARAMETER;
+			outGeneration = generation;
+			return info;
+		}
+		info.exited = WaitForSingleObject(processHandle, 0) == WAIT_OBJECT_0;
+		if (info.exited || !IsKnownProcessName(info.name))
+		{
+			CloseHandle(processHandle);
 			outGeneration = generation;
 			return info;
 		}
@@ -616,8 +596,13 @@ namespace
 			if (IsProcessAlive(it->second.processHandle))
 			{
 				CloseHandle(processHandle);
-				if (info.parentLoaded && !it->second.info.parentLoaded)
-					it->second.info = info;
+				if (info.parentLoaded)
+				{
+					it->second.info.parentId = info.parentId;
+					it->second.info.parentLoaded = true;
+				}
+				if (info.createTime != 0)
+					it->second.info.createTime = info.createTime;
 				return it->second.info;
 			}
 
@@ -671,100 +656,32 @@ namespace
 			}
 		}
 
-		bool bypass = false;
-		bool handle = false;
-		bool hasHandleRules = false;
-		string bypassPattern;
-		string handlePattern;
+		const auto decision = ClassifyProcessRules(info, parentEnabled, [](DWORD parentId)
 		{
-			shared_lock<shared_mutex> sl(ruleLock);
-			hasHandleRules = !handleList.empty();
-			bypass = MatchesAnyRule(bypassList, info.name, bypassPattern);
-			handle = MatchesAnyRule(handleList, info.name, handlePattern);
-		}
+			uint64_t parentGeneration = 0;
+			return LoadProcessInfo(parentId, true, parentGeneration);
+		});
 
-		string matchedRule;
-		string ruleSource;
-		string parentName;
-
-		if (bypass)
+		if (!decision.lookupPending)
 		{
-			matchedRule = std::move(bypassPattern);
-			ruleSource = "Process.Bypass";
-		}
-		else if (handle)
-		{
-			matchedRule = std::move(handlePattern);
-			ruleSource = "Process.Handle";
-		}
-		else if (parentEnabled)
-		{
-			auto child = info;
-			for (int depth = 0; depth < MaxParentDepth && child.parentId != 0 && child.parentId != 4; depth++)
+			lock_guard<mutex> lg(processCacheLock);
+			if (generation == g_cacheGeneration)
 			{
-				uint64_t parentGen = 0;
-				const auto parent = LoadProcessInfo(child.parentId, true, parentGen);
-				UNREFERENCED_PARAMETER(parentGen);
-
-				const bool lineageKnown = child.createTime != 0 && parent.createTime != 0;
-				if (lineageKnown && parent.createTime > child.createTime)
-					break;
-
-				bool parentBypassed = false;
-				bool parentHandled = false;
-				string parentPattern;
+				auto it = processCache.find(id);
+				if (it != processCache.end() && IsProcessAlive(it->second.processHandle))
 				{
-					shared_lock<shared_mutex> sl(ruleLock);
-					parentBypassed = MatchesAnyRule(bypassList, parent.name, parentPattern);
-					if (!parentBypassed)
-						parentHandled = MatchesAnyRule(handleList, parent.name, parentPattern);
+					it->second.bypass = decision.bypass;
+					it->second.handle = decision.handle;
+					it->second.matchedRule = decision.matchedRule;
+					it->second.ruleSource = decision.ruleSource;
+					it->second.parentName = decision.parentName;
+					it->second.classified = true;
 				}
-
-				if (parentBypassed)
-				{
-					matchedRule = std::move(parentPattern);
-					ruleSource = "Parent.Bypass";
-					parentName = ConnectionTracker::ExtractProcessBaseName(parent.name);
-					break;
-				}
-
-				if (parentHandled)
-				{
-					handle = true;
-					matchedRule = std::move(parentPattern);
-					ruleSource = "Parent.Handle";
-					parentName = ConnectionTracker::ExtractProcessBaseName(parent.name);
-					break;
-				}
-
-				if (!lineageKnown)
-					break;
-
-				child = parent;
 			}
 		}
-
-		if (ruleSource.empty())
-			ruleSource = IsKnownProcessName(info.name) || !hasHandleRules ? "Process.Unmatched" : "Process.Unknown";
-
-		lock_guard<mutex> lg(processCacheLock);
-		if (generation == g_cacheGeneration)
-		{
-			auto it = processCache.find(id);
-			if (it != processCache.end() && IsProcessAlive(it->second.processHandle))
-			{
-				it->second.bypass = bypass;
-				it->second.handle = handle;
-				it->second.matchedRule = matchedRule;
-				it->second.ruleSource = ruleSource;
-				it->second.parentName = parentName;
-				it->second.classified = true;
-				return { it->second.info, bypass, handle, matchedRule, ruleSource, parentName };
-			}
-		}
-
-		return { info, bypass, handle, matchedRule, ruleSource, parentName };
+		return decision;
 	}
+
 	shared_ptr<UdpEndpointMeta> ClassifyUdpEndpoint(DWORD pid, uint16_t localPort)
 	{
 		const auto generation = g_cacheGeneration.load();
@@ -780,7 +697,7 @@ namespace
 		meta->matchedRule = decision.matchedRule;
 		meta->ruleSource = decision.ruleSource;
 		meta->generation = generation;
-		if (!IsKnownProcessName(decision.info.name))
+		if (decision.lookupPending)
 			meta->retryProcessLookup = chrono::steady_clock::now() + chrono::milliseconds(250);
 		const bool unresolved = meta->ruleSource == "Process.Unknown";
 		if (!meta->isHandledProcess && trackConnections.load() && (unresolved || trackUnmatched.load()))
@@ -788,7 +705,7 @@ namespace
 			ConnectionTracker::ConnectionEventInput ev{};
 			ev.action = unresolved ? ConnectionTracker::EventAction::Error : ConnectionTracker::EventAction::BypassProc;
 			if (unresolved)
-				ev.detail = "Process image lookup failed; waiting to classify UDP socket";
+				ev.detail = "Process or parent lookup failed; waiting to classify UDP socket";
 			ev.protocol = ConnectionTracker::Protocol::Udp;
 			ev.pid = pid;
 			ev.localPort = localPort;
@@ -933,6 +850,77 @@ namespace
 			(meta.isHandledProcess || !dnsOnly.load());
 	}
 
+}
+
+ProcessDecision ClassifyProcessRules(const ProcessInfo& info, bool parentEnabled,
+	const function<ProcessInfo(DWORD)>& loadParent)
+{
+	ProcessDecision decision{};
+	decision.info = info;
+	bool hasHandleRules = false;
+	auto match = [&](const wstring& name, const char* bypassSource, const char* handleSource)
+	{
+		shared_lock<shared_mutex> sl(ruleLock);
+		hasHandleRules = !handleList.empty();
+		if (MatchesAnyRule(bypassList, name, decision.matchedRule))
+		{
+			decision.bypass = true;
+			decision.ruleSource = bypassSource;
+		}
+		else if (MatchesAnyRule(handleList, name, decision.matchedRule))
+		{
+			decision.handle = true;
+			decision.ruleSource = handleSource;
+		}
+		return decision.bypass || decision.handle;
+	};
+
+	if (match(info.name, "Process.Bypass", "Process.Handle"))
+		return decision;
+	if (!IsKnownProcessName(info.name))
+		decision.lookupPending = true;
+	else if (parentEnabled)
+	{
+		auto child = info;
+		for (int depth = 0; depth < MaxParentDepth; ++depth)
+		{
+			if (!child.parentLoaded)
+			{
+				decision.lookupPending = !child.exited;
+				break;
+			}
+			if (child.parentId == 0 || child.parentId == 4)
+				break;
+			const auto parent = loadParent(child.parentId);
+			const bool lineageKnown = child.createTime != 0 && parent.createTime != 0;
+			if (parent.exited || (lineageKnown && parent.createTime > child.createTime))
+				break;
+			if (!IsKnownProcessName(parent.name))
+			{
+				decision.lookupPending = true;
+				break;
+			}
+			const bool matched = match(parent.name, "Parent.Bypass", "Parent.Handle");
+			if (!lineageKnown)
+			{
+				// A parent PID alone cannot establish an inherited rule or a deeper lineage.
+				decision.lookupPending = matched || !parent.parentLoaded || (parent.parentId != 0 && parent.parentId != 4);
+				decision.bypass = false;
+				decision.handle = false;
+				decision.matchedRule.clear();
+				decision.ruleSource.clear();
+				break;
+			}
+			if (matched)
+			{
+				decision.parentName = ConnectionTracker::ExtractProcessBaseName(parent.name);
+				return decision;
+			}
+			child = parent;
+		}
+	}
+	decision.ruleSource = decision.lookupPending && hasHandleRules ? "Process.Unknown" : "Process.Unmatched";
+	return decision;
 }
 
 void eh_clearProcessCache()
@@ -1130,9 +1118,10 @@ void tcpConnectRequest(ENDPOINT_ID id, PNF_TCP_CONN_INFO info)
 			ev.action = ConnectionTracker::EventAction::Error;
 			ev.protocol = ConnectionTracker::Protocol::Tcp;
 			ev.pid = info->processId;
-			ev.processName = "Unknown";
+			ev.processName = ConnectionTracker::ExtractProcessBaseName(decision.info.name);
+			ev.processPath = ConnectionTracker::WideToUtf8(decision.info.name);
 			ev.ruleSource = decision.ruleSource;
-			ev.detail = "Process image lookup failed; TCP connection blocked";
+			ev.detail = "Process or parent lookup failed; TCP connection blocked";
 			ev.deduplicate = true;
 			if (validFamily)
 				FormatNormalizedIpPort(reinterpret_cast<const sockaddr*>(info->remoteAddress), ev.remoteIp, ev.remotePort);

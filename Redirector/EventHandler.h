@@ -6,6 +6,30 @@
 
 #include "ConnectionTracker.h"
 
+struct ProcessInfo
+{
+	wstring name;
+	DWORD parentId = 0;
+	// Creation time (FILETIME ticks) detects a recycled parent PID.
+	ULONGLONG createTime = 0;
+	bool parentLoaded = false;
+	bool exited = false;
+};
+
+struct ProcessDecision
+{
+	ProcessInfo info;
+	bool bypass = false;
+	bool handle = false;
+	string matchedRule;
+	string ruleSource;
+	string parentName;
+	bool lookupPending = false;
+};
+
+ProcessDecision ClassifyProcessRules(const ProcessInfo& info, bool parentEnabled,
+	const function<ProcessInfo(DWORD)>& loadParent);
+
 bool eh_init();
 void eh_free();
 void eh_clearProcessCache();

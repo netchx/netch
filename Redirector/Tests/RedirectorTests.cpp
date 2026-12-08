@@ -58,6 +58,7 @@ namespace
 	vector<CapturedIpReceive> g_ipReceives;
 
 	wstring g_mockProcessName = L"C:\\Games\\game.exe";
+	unordered_map<DWORD, wstring> g_mockProcessNames;
 
 	void ResetMocks()
 	{
@@ -74,6 +75,7 @@ namespace
 		g_udpReceives.clear();
 		g_ipReceives.clear();
 		g_mockProcessName = L"C:\\Games\\game.exe";
+		g_mockProcessNames.clear();
 	}
 }
 
@@ -228,13 +230,13 @@ extern "C" {
 
 	BOOL __cdecl nf_getProcessNameW(DWORD processId, wchar_t* buf, DWORD len)
 	{
-		UNREFERENCED_PARAMETER(processId);
 		if (buf == nullptr || len == 0)
 			return FALSE;
 		wstring procName;
 		{
 			lock_guard<mutex> lg(g_mockLock);
-			procName = g_mockProcessName;
+			const auto it = g_mockProcessNames.find(processId);
+			procName = it == g_mockProcessNames.end() ? g_mockProcessName : it->second;
 		}
 		wcsncpy_s(buf, len, procName.c_str(), _TRUNCATE);
 		return TRUE;
@@ -752,6 +754,118 @@ namespace
 		aio_dial(AIO_TGTPASS, const_cast<LPWSTR>(L""));
 
 		puts("[PASS] TestTcpRelayAuthPayloadHalfCloseAndCleanFree");
+	}
+
+	void TestParentProcessRuleResolution()
+	{
+		ResetMocks();
+		CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L"game\\.exe$")) == TRUE);
+		CHECK(aio_dial(AIO_BYPNAME, const_cast<LPWSTR>(L"launcher\\.exe$")) == TRUE);
+		ProcessInfo child{ L"C:\\Games\\worker.exe", 20, 200, true };
+		ProcessInfo parent{ L"C:\\Games\\launcher.exe", 0, 100, true };
+		int lookups = 0;
+		auto loadParent = [&](DWORD pid)
+		{
+			CHECK(pid == 20);
+			++lookups;
+			return parent;
+		};
+		// An unknown child cannot inherit a bypass before its own rule is known.
+		auto unknown = child;
+		unknown.name = L"Unknown";
+		auto decision = ClassifyProcessRules(unknown, true, loadParent);
+		CHECK(decision.lookupPending && decision.ruleSource == "Process.Unknown");
+		CHECK(!decision.bypass && !decision.handle && lookups == 0);
+		// A known direct child rule keeps precedence over its parent's bypass.
+		auto game = child;
+		game.name = L"C:\\Games\\game.exe";
+		decision = ClassifyProcessRules(game, true, loadParent);
+		CHECK(decision.handle && !decision.bypass && !decision.lookupPending && lookups == 0);
+		CHECK(decision.ruleSource == "Process.Handle");
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(decision.bypass && !decision.handle && !decision.lookupPending);
+		CHECK(decision.ruleSource == "Parent.Bypass");
+		// A matched parent with incomplete timestamps must not resolve to a bypass.
+		parent.createTime = 0;
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(decision.lookupPending && decision.ruleSource == "Process.Unknown");
+		CHECK(!decision.bypass && !decision.handle);
+		parent.createTime = 100;
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(decision.bypass && !decision.lookupPending);
+		// An unresolved intermediate link cannot turn the remaining chain into a non-match.
+		parent.name = L"C:\\Games\\helper.exe";
+		parent.parentId = 30;
+		parent.createTime = 0;
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(decision.lookupPending && decision.ruleSource == "Process.Unknown");
+		parent.parentId = 0;
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(!decision.lookupPending && decision.ruleSource == "Process.Unmatched");
+		parent.createTime = 100;
+		// A live but unreadable parent is unresolved, not a stable non-match.
+		parent.name = L"Unknown";
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(decision.lookupPending && decision.ruleSource == "Process.Unknown");
+		parent.name = L"C:\\Games\\game.exe";
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(decision.handle && !decision.lookupPending && decision.ruleSource == "Parent.Handle");
+		// Exited and recycled parents cannot supply inherited rules.
+		parent.exited = true;
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(!decision.handle && !decision.bypass && !decision.lookupPending && decision.ruleSource == "Process.Unmatched");
+		parent.exited = false;
+		parent.createTime = 300;
+		decision = ClassifyProcessRules(child, true, loadParent);
+		CHECK(!decision.handle && !decision.lookupPending && decision.ruleSource == "Process.Unmatched");
+		// An unavailable parent-id lookup must also be retried.
+		auto missingLineage = child;
+		missingLineage.parentLoaded = false;
+		decision = ClassifyProcessRules(missingLineage, true, loadParent);
+		CHECK(decision.lookupPending && decision.ruleSource == "Process.Unknown");
+
+		// Verify the inherited bypass flag is honored on the actual UDP DNS path.
+		CHECK(aio_dial(AIO_FILTERPARENT, const_cast<LPWSTR>(L"true")) == TRUE);
+		CHECK(aio_dial(AIO_FILTERUDP, const_cast<LPWSTR>(L"true")) == TRUE);
+		CHECK(aio_dial(AIO_FILTERDNS, const_cast<LPWSTR>(L"true")) == TRUE);
+		CHECK(aio_dial(AIO_DNSONLY, const_cast<LPWSTR>(L"false")) == TRUE);
+		CHECK(aio_dial(AIO_DNSPROX, const_cast<LPWSTR>(L"true")) == TRUE);
+		CHECK(aio_init() == TRUE);
+		wchar_t imagePath[1024]{};
+		CHECK(GetModuleFileNameW(nullptr, imagePath, static_cast<DWORD>(std::size(imagePath))) != 0);
+		STARTUPINFOW startup{};
+		startup.cb = sizeof(startup);
+		PROCESS_INFORMATION process{};
+		CHECK(CreateProcessW(imagePath, nullptr, nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+			nullptr, nullptr, &startup, &process));
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockProcessNames[process.dwProcessId] = child.name;
+			g_mockProcessNames[GetCurrentProcessId()] = L"C:\\Games\\launcher.exe";
+		}
+		NF_UDP_CONN_INFO udpInfo{};
+		udpInfo.processId = process.dwProcessId;
+		udpInfo.ip_family = AF_INET;
+		udpCreated(181, &udpInfo);
+		SOCKADDR_IN6 dnsTarget{};
+		auto* v4 = reinterpret_cast<sockaddr_in*>(&dnsTarget);
+		v4->sin_family = AF_INET;
+		v4->sin_port = htons(53);
+		v4->sin_addr.S_un.S_addr = htonl(INADDR_LOOPBACK);
+		const char dnsPacket[12]{};
+		udpSend(181, reinterpret_cast<const unsigned char*>(&dnsTarget), dnsPacket, sizeof(dnsPacket), nullptr);
+		udpClosed(181, &udpInfo);
+		TerminateProcess(process.hProcess, 0);
+		CloseHandle(process.hThread);
+		CloseHandle(process.hProcess);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_directUdpSends == 1);
+		}
+		aio_free();
+		CHECK(aio_dial(AIO_FILTERPARENT, const_cast<LPWSTR>(L"false")) == TRUE);
+		puts("[PASS] TestParentProcessRuleResolution");
 	}
 
 	void TestUdpRelayNonBlockingSendOptionsAndContextLimit()
@@ -2006,6 +2120,7 @@ int main()
 	TestDialValidationAndSharedRules();
 	TestAioInitRollbackAndLifecycle();
 	TestTcpRelayAuthPayloadHalfCloseAndCleanFree();
+	TestParentProcessRuleResolution();
 	TestUdpRelayNonBlockingSendOptionsAndContextLimit();
 	TestIcmpSchedulerOrderingAndCancellation();
 	TestDnsDirectAndProxiedMultiplexing();
