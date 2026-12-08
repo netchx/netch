@@ -5,8 +5,10 @@ using System.IO;
 using System.Linq;
 using System.Net;
 using System.Text.Json;
+using System.Text.RegularExpressions;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Netch.Controllers;
 using Netch.Models;
 using Netch.Models.Modes.ProcessMode;
 using Netch.Services;
@@ -17,6 +19,24 @@ namespace Tests;
 [TestClass]
 public class ProcessConnectionAndIpFilterTests
 {
+    [TestMethod]
+    public void RedirectorSelfBypassRulesMatchOnlyAppBinAndSelectedCore()
+    {
+        const string root = @"D:\Apps\Netch";
+        const string app = @"D:\Apps\Netch\Netch.App.exe";
+        const string core = @"D:\Cores\mihomo.exe";
+        var rules = NFController.BuildSelfBypassRules(root, app, core);
+        bool IsBypassed(string path) => rules.Any(rule => Regex.IsMatch(path, rule, RegexOptions.IgnoreCase | RegexOptions.ECMAScript));
+        Assert.IsTrue(IsBypassed(app));
+        Assert.IsTrue(IsBypassed(@"D:\Apps\NETCH\bin\sing_box\sing-box.exe"));
+        Assert.IsTrue(IsBypassed(core));
+        Assert.IsFalse(IsBypassed(@"D:\Apps\NetchOther\game.exe"));
+        Assert.IsFalse(IsBypassed(@"D:\Apps\Netch\game.exe"));
+        Assert.IsFalse(IsBypassed(@"D:\Apps\Netch\bin_backup\game.exe"));
+        Assert.IsFalse(IsBypassed(@"D:\Cores\other.exe"));
+        Assert.IsFalse(IsBypassed(@"D:\Cores\mihomo.exe.old"));
+    }
+
     [TestMethod]
     public void RouteUtilsNormalizesIpAndCidrCorrectly()
     {

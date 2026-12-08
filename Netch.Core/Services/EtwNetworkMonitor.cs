@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Session;
+using Netch.Controllers;
 using Netch.Models;
 
 namespace Netch.Services;
@@ -51,7 +52,7 @@ public sealed class EtwNetworkMonitor : IDisposable
     private readonly List<ProcessConnectionEvent> _pendingNewEvents = new();
     private readonly Dictionary<uint, CachedProcess> _processCache = new();
     private readonly Func<uint, (string Name, string Path, bool Excluded)>? _processResolverOverride;
-    private readonly string _netchDirPrefix;
+    private readonly string _netchBinPrefix;
     private readonly uint _currentPid;
     private readonly bool _subscribedNetworkChange;
 
@@ -76,7 +77,7 @@ public sealed class EtwNetworkMonitor : IDisposable
         IReadOnlySet<IPAddress>? broadcastAddressesOverride = null)
     {
         _processResolverOverride = processResolverOverride;
-        _netchDirPrefix = BuildNetchDirPrefix();
+        _netchBinPrefix = NFController.SelfBypassBinPrefix(Global.NetchDir);
         _currentPid = (uint)Environment.ProcessId;
         if (localAddressesOverride != null)
         {
@@ -701,8 +702,12 @@ public sealed class EtwNetworkMonitor : IDisposable
             }
         }
 
+        var coreExecutable = (MainController.ServerController as Guard)?.ExecutablePath;
         var excluded = !string.IsNullOrEmpty(fullPath) &&
-            fullPath.StartsWith(_netchDirPrefix, StringComparison.OrdinalIgnoreCase);
+            (string.Equals(fullPath, Global.NetchExecutable, StringComparison.OrdinalIgnoreCase) ||
+             fullPath.StartsWith(_netchBinPrefix, StringComparison.OrdinalIgnoreCase) ||
+             (!string.IsNullOrWhiteSpace(coreExecutable) &&
+              string.Equals(fullPath, Path.GetFullPath(coreExecutable), StringComparison.OrdinalIgnoreCase)));
 
         if (!string.IsNullOrEmpty(procName) || excluded)
         {
@@ -842,14 +847,6 @@ public sealed class EtwNetworkMonitor : IDisposable
         }
 
         return (local, broadcast);
-    }
-
-    private static string BuildNetchDirPrefix()
-    {
-        var dir = Path.GetFullPath(Global.NetchDir);
-        return dir.EndsWith(Path.DirectorySeparatorChar)
-            ? dir
-            : dir + Path.DirectorySeparatorChar;
     }
 
     private static string QueryProcessPath(uint pid)

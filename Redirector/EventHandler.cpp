@@ -63,6 +63,7 @@ namespace
 		string matchedRule;
 		string ruleSource;
 		uint64_t generation = 0;
+		chrono::steady_clock::time_point retryProcessLookup = (chrono::steady_clock::time_point::max)();
 	};
 
 	mutex udpContextLock;
@@ -401,6 +402,11 @@ namespace
 		return buffer;
 	}
 
+	bool IsKnownProcessName(wstring_view name)
+	{
+		return !name.empty() && name != L"Unknown";
+	}
+
 	wstring GetProcessNameUncached(DWORD id)
 	{
 		if (id == 0)
@@ -414,11 +420,18 @@ namespace
 		}
 
 		wchar_t name[1024]{};
-		if (!nf_getProcessNameFromKernel(id, name, static_cast<DWORD>(std::size(name))))
+		if (!nf_getProcessNameFromKernel(id, name, static_cast<DWORD>(std::size(name))) || !IsKnownProcessName(name))
 		{
-			if (!nf_getProcessNameW(id, name, static_cast<DWORD>(std::size(name))))
+			if (!nf_getProcessNameW(id, name, static_cast<DWORD>(std::size(name))) || !IsKnownProcessName(name))
 			{
-				return L"Unknown";
+				const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
+				if (process == NULL)
+					return L"Unknown";
+				DWORD size = static_cast<DWORD>(std::size(name));
+				const bool resolved = QueryFullProcessImageNameW(process, 0, name, &size) && size != 0;
+				CloseHandle(process);
+				if (!resolved)
+					return L"Unknown";
 			}
 		}
 
@@ -575,6 +588,12 @@ namespace
 			info.parentLoaded = true;
 		}
 
+		if (!IsKnownProcessName(info.name))
+		{
+			outGeneration = generation;
+			return info;
+		}
+
 		const auto processHandle = OpenProcess(SYNCHRONIZE, FALSE, id);
 		if (processHandle == NULL)
 		{
@@ -618,6 +637,11 @@ namespace
 
 	bool MatchesAnyRule(const vector<ProcessRuleEntry>& rules, const wstring& name, string& outPattern)
 	{
+		if (!IsKnownProcessName(name))
+		{
+			outPattern.clear();
+			return false;
+		}
 		for (const auto& rule : rules)
 		{
 			if (regex_search(name, rule.regex))
@@ -649,10 +673,12 @@ namespace
 
 		bool bypass = false;
 		bool handle = false;
+		bool hasHandleRules = false;
 		string bypassPattern;
 		string handlePattern;
 		{
 			shared_lock<shared_mutex> sl(ruleLock);
+			hasHandleRules = !handleList.empty();
 			bypass = MatchesAnyRule(bypassList, info.name, bypassPattern);
 			handle = MatchesAnyRule(handleList, info.name, handlePattern);
 		}
@@ -719,7 +745,7 @@ namespace
 		}
 
 		if (ruleSource.empty())
-			ruleSource = "Process.Unmatched";
+			ruleSource = IsKnownProcessName(info.name) || !hasHandleRules ? "Process.Unmatched" : "Process.Unknown";
 
 		lock_guard<mutex> lg(processCacheLock);
 		if (generation == g_cacheGeneration)
@@ -754,10 +780,15 @@ namespace
 		meta->matchedRule = decision.matchedRule;
 		meta->ruleSource = decision.ruleSource;
 		meta->generation = generation;
-		if (!meta->isHandledProcess && trackConnections.load() && trackUnmatched.load())
+		if (!IsKnownProcessName(decision.info.name))
+			meta->retryProcessLookup = chrono::steady_clock::now() + chrono::milliseconds(250);
+		const bool unresolved = meta->ruleSource == "Process.Unknown";
+		if (!meta->isHandledProcess && trackConnections.load() && (unresolved || trackUnmatched.load()))
 		{
 			ConnectionTracker::ConnectionEventInput ev{};
-			ev.action = ConnectionTracker::EventAction::BypassProc;
+			ev.action = unresolved ? ConnectionTracker::EventAction::Error : ConnectionTracker::EventAction::BypassProc;
+			if (unresolved)
+				ev.detail = "Process image lookup failed; waiting to classify UDP socket";
 			ev.protocol = ConnectionTracker::Protocol::Udp;
 			ev.pid = pid;
 			ev.localPort = localPort;
@@ -862,7 +893,8 @@ namespace
 			}
 			it = g_udpMeta.emplace(id, ClassifyUdpEndpoint(info.processId, UdpLocalPort(info))).first;
 		}
-		if (it->second->generation != g_cacheGeneration.load())
+		if (it->second->generation != g_cacheGeneration.load() ||
+			chrono::steady_clock::now() >= it->second->retryProcessLookup)
 		{
 			const auto previous = it->second;
 			it->second = ClassifyUdpEndpoint(previous->pid, previous->localPort.load());
@@ -884,6 +916,16 @@ namespace
 		return true;
 	}
 
+
+	bool IsUnresolvedUdpRoute(const UdpEndpointMeta& meta, const unsigned char* target)
+	{
+		if (meta.ruleSource != "Process.Unknown")
+			return false;
+		if (DNSHandler::IsDNS((PSOCKADDR_IN6)target))
+			return filterDNS.load();
+		return filterUDP.load() &&
+			EvaluateUdpIpFilter(reinterpret_cast<const sockaddr*>(target)).action == IpFilterAction::Proxy;
+	}
 
 	bool ShouldRedirectUdpDns(const UdpEndpointMeta& meta)
 	{
@@ -1073,6 +1115,31 @@ void tcpConnectRequest(ENDPOINT_ID id, PNF_TCP_CONN_INFO info)
 		ev.deduplicate = true;
 		ConnectionTracker::RecordEvent(ev);
 	};
+
+	if (decision.ruleSource == "Process.Unknown")
+	{
+		if (validFamily && EvaluateUdpIpFilter(reinterpret_cast<const sockaddr*>(info->remoteAddress)).action != IpFilterAction::Proxy)
+		{
+			nf_tcpDisableFiltering(id);
+			return;
+		}
+		info->filteringFlag = NF_BLOCK;
+		if (trackConnections.load())
+		{
+			ConnectionTracker::ConnectionEventInput ev{};
+			ev.action = ConnectionTracker::EventAction::Error;
+			ev.protocol = ConnectionTracker::Protocol::Tcp;
+			ev.pid = info->processId;
+			ev.processName = "Unknown";
+			ev.ruleSource = decision.ruleSource;
+			ev.detail = "Process image lookup failed; TCP connection blocked";
+			ev.deduplicate = true;
+			if (validFamily)
+				FormatNormalizedIpPort(reinterpret_cast<const sockaddr*>(info->remoteAddress), ev.remoteIp, ev.remotePort);
+			ConnectionTracker::RecordEvent(ev);
+		}
+		return;
+	}
 
 	if (decision.bypass)
 	{
@@ -1286,6 +1353,9 @@ void udpSend(ENDPOINT_ID id, const unsigned char* target, const char* buffer, in
 		nf_udpPostSend(id, target, buffer, length, options);
 		return;
 	}
+
+	if (IsUnresolvedUdpRoute(*meta, target))
+		return;
 
 	if (DNSHandler::IsDNS((PSOCKADDR_IN6)target))
 	{
@@ -1511,6 +1581,8 @@ void udpReceive(ENDPOINT_ID id, const unsigned char* target, const char* buffer,
 		return;
 	if (meta)
 	{
+		if (IsUnresolvedUdpRoute(*meta, target))
+			return;
 		if (DNSHandler::IsDNS((PSOCKADDR_IN6)target))
 		{
 			if (ShouldRedirectUdpDns(*meta))

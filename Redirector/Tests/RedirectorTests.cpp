@@ -844,6 +844,85 @@ namespace
 			CHECK(g_udpReceives.size() == 3);
 			g_udpReceives.clear();
 		}
+		// If both NetFilter lookups fail, a real process image is resolved through Windows.
+		wchar_t imagePath[1024]{};
+		CHECK(GetModuleFileNameW(nullptr, imagePath, static_cast<DWORD>(std::size(imagePath))) != 0);
+		STARTUPINFOW startup{};
+		startup.cb = sizeof(startup);
+		PROCESS_INFORMATION child{};
+		CHECK(CreateProcessW(imagePath, nullptr, nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+			nullptr, nullptr, &startup, &child));
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockProcessName.clear();
+		}
+		CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L".+")) == TRUE);
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"true")) == TRUE);
+		NF_TCP_CONN_INFO fallbackTcp{};
+		fallbackTcp.processId = child.dwProcessId;
+		fallbackTcp.ip_family = AF_INET;
+		fallbackTcp.filteringFlag = NF_INDICATE_CONNECT_REQUESTS;
+		memcpy(fallbackTcp.remoteAddress, &target, sizeof(SOCKADDR_IN));
+		tcpConnectRequest(106, &fallbackTcp);
+		const bool redirected = fallbackTcp.filteringFlag != NF_BLOCK &&
+			reinterpret_cast<sockaddr_in*>(fallbackTcp.remoteAddress)->sin_port == tcpListen.load();
+		tcpClosed(106, &fallbackTcp);
+		TerminateProcess(child.hProcess, 0);
+		CloseHandle(child.hThread);
+		CloseHandle(child.hProcess);
+		CHECK(redirected);
+		CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L"game\\.exe$")) == TRUE);
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"false")) == TRUE);
+
+		// A temporarily unknown process must not be treated as an unmatched direct route.
+		NF_UDP_CONN_INFO unknownInfo = info;
+		unknownInfo.processId = 0xFFFFFFF0;
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockProcessName = L"Unknown";
+		}
+		udpCreated(104, &unknownInfo);
+		udpSend(104, targetBytes, msg, msgLen, opts);
+		udpReceive(104, targetBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"true")) == TRUE);
+		NF_TCP_CONN_INFO unknownTcp{};
+		unknownTcp.processId = unknownInfo.processId;
+		unknownTcp.ip_family = AF_INET;
+		unknownTcp.filteringFlag = NF_INDICATE_CONNECT_REQUESTS;
+		memcpy(unknownTcp.remoteAddress, &target, sizeof(SOCKADDR_IN));
+		tcpConnectRequest(105, &unknownTcp);
+		CHECK(unknownTcp.filteringFlag == NF_BLOCK);
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"false")) == TRUE);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_directUdpSends == 0);
+			CHECK(g_udpReceives.empty());
+			CHECK(find(g_disabledTcpEndpoints.begin(), g_disabledTcpEndpoints.end(), 105) == g_disabledTcpEndpoints.end());
+		}
+		// Explicit IP bypass remains valid even if the process image is unavailable.
+		CHECK(aio_dial(AIO_BYPIP, const_cast<LPWSTR>(L"127.0.0.1/32")) == TRUE);
+		udpSend(104, targetBytes, msg, msgLen, opts);
+		udpReceive(104, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_directUdpSends == 1 && g_udpReceives.size() == 1);
+			g_directUdpSends = 0;
+			g_udpReceives.clear();
+			g_mockProcessName = L"C:\\Games\\game.exe";
+		}
+		CHECK(aio_dial(AIO_CLRIP, const_cast<LPWSTR>(L"")) == TRUE);
+		// The original UDP endpoint recovers without a rules reload or socket recreation.
+		this_thread::sleep_for(chrono::milliseconds(260));
+		udpSend(104, targetBytes, msg, msgLen, opts);
+		{
+			unique_lock<mutex> ul(g_mockLock);
+			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
+			CHECK(g_udpReceives[0].id == 104);
+			CHECK(g_directUdpSends == 0);
+			g_udpReceives.clear();
+		}
+		udpClosed(104, &unknownInfo);
 		CHECK(!eh_closeUdpFlow(101, 0));
 		const auto t0 = chrono::steady_clock::now();
 		udpSend(101, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
