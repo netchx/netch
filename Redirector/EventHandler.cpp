@@ -60,6 +60,7 @@ namespace
 		string parentName;
 		bool isHandledProcess = false;
 		bool bypass = false;
+		bool lookupPending = false;
 		string matchedRule;
 		string ruleSource;
 		uint64_t generation = 0;
@@ -694,6 +695,7 @@ namespace
 		meta->parentName = decision.parentName;
 		meta->isHandledProcess = decision.handle && !decision.bypass;
 		meta->bypass = decision.bypass;
+		meta->lookupPending = decision.lookupPending;
 		meta->matchedRule = decision.matchedRule;
 		meta->ruleSource = decision.ruleSource;
 		meta->generation = generation;
@@ -836,11 +838,19 @@ namespace
 
 	bool IsUnresolvedUdpRoute(const UdpEndpointMeta& meta, const unsigned char* target)
 	{
-		if (meta.ruleSource != "Process.Unknown")
+		if (!meta.lookupPending)
 			return false;
 		if (DNSHandler::IsDNS((PSOCKADDR_IN6)target))
-			return filterDNS.load();
-		return filterUDP.load() &&
+		{
+			if (!filterDNS.load())
+				return false;
+			if (meta.ruleSource == "Process.Unknown")
+				return true;
+			// Global DNS interception also depends on resolving possible process bypass rules.
+			shared_lock<shared_mutex> sl(ruleLock);
+			return !dnsOnly.load() && !bypassList.empty();
+		}
+		return meta.ruleSource == "Process.Unknown" && filterUDP.load() &&
 			EvaluateUdpIpFilter(reinterpret_cast<const sockaddr*>(target)).action == IpFilterAction::Proxy;
 	}
 

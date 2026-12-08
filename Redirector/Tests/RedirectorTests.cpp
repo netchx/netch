@@ -863,6 +863,25 @@ namespace
 			lock_guard<mutex> lg(g_mockLock);
 			CHECK(g_directUdpSends == 1);
 		}
+		// DNS-only configurations may still depend on a parent/process bypass rule.
+		CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_BYPNAME, const_cast<LPWSTR>(L"launcher\\.exe$")) == TRUE);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockProcessName = L"Unknown";
+		}
+		udpInfo.processId = 0xFFFFFFF0;
+		udpCreated(182, &udpInfo);
+		const auto previousUpload = aio_getUP();
+		udpSend(182, reinterpret_cast<const unsigned char*>(&dnsTarget), dnsPacket, sizeof(dnsPacket), nullptr);
+		CHECK(aio_getUP() == previousUpload); // No DNS proxy while the bypass decision is pending.
+		v4->sin_port = htons(12345);
+		udpSend(182, reinterpret_cast<const unsigned char*>(&dnsTarget), dnsPacket, sizeof(dnsPacket), nullptr);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_directUdpSends == 2); // Ordinary UDP stays direct when there are no handle rules.
+		}
+		udpClosed(182, &udpInfo);
 		aio_free();
 		CHECK(aio_dial(AIO_FILTERPARENT, const_cast<LPWSTR>(L"false")) == TRUE);
 		puts("[PASS] TestParentProcessRuleResolution");
