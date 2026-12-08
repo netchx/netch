@@ -203,7 +203,7 @@ public sealed partial class SettingsPage : Page
         var (concurrencyRow, setConcurrencyVisible) = OptionalRow(SettingRow(Icons.Settings, T("Mux concurrency", "Mux 并发数"), concurrency));
         setConcurrencyVisible(basic.MuxEnabled);
 
-        var mux = SettingToggle(basic.MuxEnabled, v => basic.MuxEnabled = v, enabled => setConcurrencyVisible(enabled));
+        var mux = SettingToggle(basic.MuxEnabled, write: v => basic.MuxEnabled = v, saved: enabled => setConcurrencyVisible(enabled));
         var insecure = SettingToggle(basic.DefAllowInsecure, v => basic.DefAllowInsecure = v);
         var kcpSummary = SummaryText($"MTU {kcp.Mtu} · TTI {kcp.Tti}", mono: true);
 
