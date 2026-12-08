@@ -252,16 +252,19 @@ extern "C" {
 			}
 			break;
 		case AIO_CLRIP:
-			RuleClearIps();
+			if (RuleClearIps() == RuleOpResult::Applied)
+				ConnectionTracker::ReconcileUdpIpRules();
 			break;
 		case AIO_BYPIP:
-			if (RuleAddBypassIp(value) == RuleOpResult::Invalid)
-				return FALSE;
-			break;
 		case AIO_ADDIP:
-			if (RuleAddHandleIp(value) == RuleOpResult::Invalid)
+		{
+			const auto op = name == AIO_BYPIP ? RuleAddBypassIp(value) : RuleAddHandleIp(value);
+			if (op == RuleOpResult::Invalid)
 				return FALSE;
+			if (op == RuleOpResult::Applied)
+				ConnectionTracker::ReconcileUdpIpRules();
 			break;
+		}
 		case AIO_TRACKCONNECTIONS:
 			if (value == nullptr)
 				return FALSE;
@@ -289,6 +292,7 @@ extern "C" {
 			if (!RuleCommitTransaction())
 				return FALSE;
 			eh_clearProcessCache();
+			ConnectionTracker::ReconcileUdpIpRules();
 			break;
 		default:
 			return FALSE;

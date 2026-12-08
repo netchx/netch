@@ -956,6 +956,11 @@ namespace
 		udpClosed(102, &info);
 		udpSend(2029, targetBytes, msg, msgLen, opts);
 		CHECK(eh_closeUdpFlow(2029, 0));
+		// Closing all relays releases slots even while the application's sockets remain open.
+		aio_closeAllConnections();
+		CHECK(!eh_closeUdpFlow(1000, 0));
+		udpSend(2029, targetBytes, msg, msgLen, opts);
+		CHECK(eh_closeUdpFlow(2029, 0));
 		udpClosed(2029, &info);
 		udpClosed(101, &info);
 		aio_free();
@@ -1818,6 +1823,12 @@ namespace
 		udpConnInfo.processId = GetCurrentProcessId() + 70004;
 		udpConnInfo.ip_family = AF_INET;
 		udpCreated(950, &udpConnInfo);
+		// A socket can be unbound at creation; query the assigned port on first traffic.
+		reinterpret_cast<sockaddr_in*>(udpConnInfo.localAddress)->sin_port = htons(50123);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockUdpInfo[950] = udpConnInfo;
+		}
 
 		SOCKADDR_IN6 udpTarget{};
 		auto* udpT4 = reinterpret_cast<SOCKADDR_IN*>(&udpTarget);
@@ -1836,12 +1847,61 @@ namespace
 		CHECK(udpActiveJson.find("\"protocol\":\"UDP\"") != string::npos);
 		CHECK(udpActiveJson.find("\"upBytes\":11") != string::npos);
 		CHECK(udpActiveJson.find("\"downBytes\":11") != string::npos);
+		CHECK(udpActiveJson.find("\"localPort\":50123") != string::npos);
 
+		// Apply an IP bypass while the socket is still open; close the old proxy record immediately.
+		CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_BYPIP, const_cast<LPWSTR>(L"127.0.0.1/32")) == TRUE);
+		CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(QueryConnectionsJson().find("\"active\":[]") != string::npos);
+		CHECK(QueryConnectionsJson().find("UDP IP rule changed") != string::npos);
+		CHECK(aio_dial(AIO_CLRIP, const_cast<LPWSTR>(L"")) == TRUE);
+		const auto* targetBytes = reinterpret_cast<const unsigned char*>(&udpTarget);
+		const int payloadLen = static_cast<int>(sizeof(udpPayload) - 1);
+		auto sendAndWait = [&](ENDPOINT_ID id)
+		{
+			{
+				lock_guard<mutex> lg(g_mockLock);
+				g_udpReceives.clear();
+			}
+			udpSend(id, targetBytes, udpPayload, payloadLen, nullptr);
+			unique_lock<mutex> ul(g_mockLock);
+			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), [id]() {
+				return any_of(g_udpReceives.begin(), g_udpReceives.end(), [id](const auto& rec) { return rec.id == id; });
+			}));
+		};
+		sendAndWait(950);
+		const auto peerId = ExtractFirstConnId(QueryConnectionsJson());
+		CHECK(peerId > 0);
+		// A UDP socket shares one relay across all its peers.
+		ConnectionTracker::ConnectionOpenInfo secondPeer{};
+		secondPeer.protocol = ConnectionTracker::Protocol::Udp;
+		secondPeer.endpointId = 950;
+		secondPeer.pid = udpConnInfo.processId;
+		secondPeer.localPort = 50123;
+		secondPeer.remoteIp = "127.0.0.1";
+		secondPeer.remotePort = echoUdpPort == 65535 ? 65534 : echoUdpPort + 1;
+		CHECK(ConnectionTracker::TouchOrOpenUdpFlow(secondPeer, 1) != peerId);
+		CHECK(aio_closeConnection(peerId) == TRUE);
+		CHECK(QueryConnectionsJson().find("\"active\":[]") != string::npos);
+		CHECK(QueryConnectionsJson().find("UDP relay closed by user") != string::npos);
+		CHECK(!eh_closeUdpFlow(950, 0));
+		sendAndWait(950);
 		udpClosed(950, &udpConnInfo);
 		const string udpClosedJson = QueryConnectionsJson();
 		CHECK(udpClosedJson.find("\"active\":[]") != string::npos);
 		CHECK(udpClosedJson.find("\"closeReason\":\"Socket closed\"") != string::npos);
 
+		// A remote SOCKS5 control connection closing must close the tracked UDP flow promptly.
+		udpCreated(951, &udpConnInfo);
+		sendAndWait(951);
+		socks.Stop();
+		const auto deadline = chrono::steady_clock::now() + chrono::seconds(5);
+		while (QueryConnectionsJson().find("UDP relay disconnected") == string::npos && chrono::steady_clock::now() < deadline)
+			this_thread::sleep_for(chrono::milliseconds(10));
+		CHECK(QueryConnectionsJson().find("UDP relay disconnected") != string::npos);
+		CHECK(QueryConnectionsJson().find("\"active\":[]") != string::npos);
+		udpClosed(951, &udpConnInfo);
 		stopEchoUdp = true;
 		closesocket(echoUdp);
 		echoUdpThread.join();

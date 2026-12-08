@@ -57,8 +57,8 @@ public sealed class ConnectionTrackerService
     private readonly object _stateLock = new();
     private readonly object _pollExecLock = new();
     private readonly Dictionary<ulong, (ulong Up, ulong Down)> _prevBytesByConnId = new();
-    private readonly Dictionary<(uint Pid, string Protocol, string RemoteIp, ushort RemotePort), DateTimeOffset> _recentNativeClosed = new();
-    private readonly Dictionary<(uint Pid, string Protocol, string RemoteIp, ushort RemotePort), DateTimeOffset> _recentNativeEvents = new();
+    private readonly Dictionary<(uint Pid, string Protocol, string RemoteIp, ushort RemotePort, ushort LocalPort), DateTimeOffset> _recentNativeClosed = new();
+    private readonly Dictionary<(uint Pid, string Protocol, string RemoteIp, ushort RemotePort, ushort LocalPort), DateTimeOffset> _recentNativeEvents = new();
     private readonly List<ProcessConnectionEvent> _events = new();
     private ProcessConnectionSnapshot[] _nativeActiveConnections = Array.Empty<ProcessConnectionSnapshot>();
     private ProcessConnectionSnapshot[] _nativeClosedConnections = Array.Empty<ProcessConnectionSnapshot>();
@@ -523,7 +523,7 @@ public sealed class ConnectionTrackerService
                 else
                     _lastAssignedSeq = ev.Seq;
 
-                _recentNativeEvents[NormalizeFlowTuple(ev.Pid, ev.Protocol, ev.RemoteIp, ev.RemotePort)] = nowUtc;
+                _recentNativeEvents[NormalizeFlowTuple(ev.Pid, ev.Protocol, ev.RemoteIp, ev.RemotePort, ev.LocalPort)] = nowUtc;
             }
 
             _events.AddRange(batch.Events);
@@ -553,7 +553,7 @@ public sealed class ConnectionTrackerService
 
             foreach (var ev in directEvents)
             {
-                var key = NormalizeFlowTuple(ev.Pid, ev.Protocol, ev.RemoteIp, ev.RemotePort);
+                var key = NormalizeFlowTuple(ev.Pid, ev.Protocol, ev.RemoteIp, ev.RemotePort, ev.LocalPort);
                 if (activeNativeKeys.Contains(key))
                     continue;
 
@@ -909,13 +909,18 @@ public sealed class ConnectionTrackerService
     private void MergeAndComputeSpeedsLocked(double elapsedSeconds, DateTimeOffset nowUtc)
     {
         PruneRecentNativeClosedLocked(nowUtc);
-        foreach (var closed in _nativeClosedConnections)
+        // Native closed rows arrive newest first; apply recent transitions in chronological order.
+        for (var i = _nativeClosedConnections.Length - 1; i >= 0; i--)
         {
-            if (closed.EndUnixMs != 0 &&
-                (nowUtc - DateTimeOffset.FromUnixTimeMilliseconds((long)closed.EndUnixMs)).TotalSeconds <= 3)
-            {
-                _recentNativeClosed[NormalizeFlowTuple(closed.Pid, closed.Protocol, closed.RemoteIp, closed.RemotePort)] = nowUtc;
-            }
+            var closed = _nativeClosedConnections[i];
+            if (closed.EndUnixMs == 0 ||
+                (nowUtc - DateTimeOffset.FromUnixTimeMilliseconds((long)closed.EndUnixMs)).TotalSeconds > 3)
+                continue;
+            var key = NormalizeFlowTuple(closed.Pid, closed.Protocol, closed.RemoteIp, closed.RemotePort, closed.LocalPort);
+            if (closed.CloseReason is "UDP IP rule changed" or "Process rules updated")
+                _recentNativeClosed.Remove(key);
+            else
+                _recentNativeClosed[key] = nowUtc;
         }
 
         var suppressedKeys = BuildNativeActiveTupleSetLocked();
@@ -925,7 +930,7 @@ public sealed class ConnectionTrackerService
         var filteredEtwActive = new List<ProcessConnectionSnapshot>(_etwActiveConnections.Length);
         foreach (var conn in _etwActiveConnections)
         {
-            if (!suppressedKeys.Contains(NormalizeFlowTuple(conn.Pid, conn.Protocol, conn.RemoteIp, conn.RemotePort)))
+            if (!suppressedKeys.Contains(NormalizeFlowTuple(conn.Pid, conn.Protocol, conn.RemoteIp, conn.RemotePort, conn.LocalPort)))
                 filteredEtwActive.Add(conn);
         }
 
@@ -978,11 +983,11 @@ public sealed class ConnectionTrackerService
         _closedConnections = mergedClosed.ToArray();
     }
 
-    private HashSet<(uint Pid, string Protocol, string RemoteIp, ushort RemotePort)> BuildNativeActiveTupleSetLocked()
+    private HashSet<(uint Pid, string Protocol, string RemoteIp, ushort RemotePort, ushort LocalPort)> BuildNativeActiveTupleSetLocked()
     {
-        var keys = new HashSet<(uint, string, string, ushort)>(_nativeActiveConnections.Length);
+        var keys = new HashSet<(uint, string, string, ushort, ushort)>(_nativeActiveConnections.Length);
         foreach (var conn in _nativeActiveConnections)
-            keys.Add(NormalizeFlowTuple(conn.Pid, conn.Protocol, conn.RemoteIp, conn.RemotePort));
+            keys.Add(NormalizeFlowTuple(conn.Pid, conn.Protocol, conn.RemoteIp, conn.RemotePort, conn.LocalPort));
         return keys;
     }
 
@@ -1031,12 +1036,14 @@ public sealed class ConnectionTrackerService
         }
     }
 
-    private static (uint Pid, string Protocol, string RemoteIp, ushort RemotePort) NormalizeFlowTuple(
+    private static (uint Pid, string Protocol, string RemoteIp, ushort RemotePort, ushort LocalPort) NormalizeFlowTuple(
         uint pid,
         string protocol,
         string remoteIp,
-        ushort remotePort) =>
-        (pid, protocol.ToUpperInvariant(), remoteIp.ToLowerInvariant(), remotePort);
+        ushort remotePort,
+        ushort localPort) =>
+        (pid, protocol.ToUpperInvariant(), remoteIp.ToLowerInvariant(), remotePort,
+            string.Equals(protocol, "UDP", StringComparison.OrdinalIgnoreCase) ? localPort : (ushort)0);
 
     private void EnsureLogWriterState(bool enabled)
     {

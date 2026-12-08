@@ -207,7 +207,7 @@ public class ProcessConnectionAndIpFilterTests
             localSet);
 
         // Outbound TCP send: local -> remote
-        var (ep1, port1) = EtwNetworkMonitor.ResolveRemoteEndpoint(
+        var (ep1, port1, _) = EtwNetworkMonitor.ResolveRemoteEndpoint(
             IPAddress.Parse("192.168.1.50"), 52000,
             IPAddress.Parse("1.1.1.1"), 443,
             isTcp: true, isSend: true, localSet);
@@ -215,7 +215,7 @@ public class ProcessConnectionAndIpFilterTests
         Assert.AreEqual(443, port1);
 
         // Inbound TCP recv with inverted addresses (PerfView #859 shape): daddr is local, saddr is remote
-        var (ep2, port2) = EtwNetworkMonitor.ResolveRemoteEndpoint(
+        var (ep2, port2, _) = EtwNetworkMonitor.ResolveRemoteEndpoint(
             IPAddress.Parse("::ffff:1.1.1.1"), 443,
             IPAddress.Parse("::ffff:192.168.1.50"), 52000,
             isTcp: true, isSend: false, localSet);
@@ -417,6 +417,48 @@ public class ProcessConnectionAndIpFilterTests
         Assert.IsFalse(tracker.TryApplyHotRule(HotRuleKind.HandleProcess, @"lsass\.exe$", "lsass.exe", out var lsassErr));
         Assert.IsFalse(string.IsNullOrWhiteSpace(lsassErr));
         Assert.IsFalse(tracker.HasUnsavedHotRules);
+    }
+
+    [TestMethod]
+    public void UdpSocketsToSamePeerStaySeparateAndOnlyMatchingProxyIsSuppressed()
+    {
+        var local = IPAddress.Parse("192.168.1.10");
+        var remote = IPAddress.Parse("203.0.113.10");
+        var monitor = new EtwNetworkMonitor(pid => ("game.exe", @"C:\Games\game.exe", false),
+            new HashSet<IPAddress> { local });
+        var now = DateTimeOffset.UtcNow;
+        monitor.RecordTrafficSample(4242, 0, false, true, local, 50101, remote, 443, 100, now, 1000);
+        monitor.RecordTrafficSample(4242, 0, false, true, local, 50102, remote, 443, 200, now, 1000);
+        monitor.RecordTrafficSample(4242, 0, false, false, remote, 443, local, 50102, 300, now, 1000);
+        var snapshot = monitor.TakeSnapshot(now, 1000);
+        Assert.HasCount(2, snapshot.Active);
+        Assert.HasCount(2, snapshot.NewEvents);
+        var second = snapshot.Active.Single(c => c.LocalPort == 50102);
+        Assert.AreEqual(200UL, second.UpBytes);
+        Assert.AreEqual(300UL, second.DownBytes);
+
+        var tracker = new ConnectionTrackerService();
+        var native = new ProcessConnectionSnapshot
+        {
+            Id = 10, Protocol = "UDP", State = "Active", Action = "PROXY", Pid = 4242,
+            RemoteIp = remote.ToString(), RemotePort = 443, LocalPort = 50101
+        };
+        tracker.ApplyConnectionSnapshot(new ProcessConnectionsDump { Active = [native] }, 1.0);
+        tracker.ApplyEtwSnapshot(snapshot.Active, [], 1.0, now);
+        Assert.HasCount(2, tracker.ActiveConnections);
+        Assert.AreEqual((ushort)50102, tracker.ActiveConnections.Single(c => c.IsDirect).LocalPort);
+        var events = tracker.IngestDirectEvents(snapshot.NewEvents, false, now);
+        Assert.HasCount(1, events);
+        Assert.AreEqual((ushort)50102, events[0].LocalPort);
+
+        // A hot IP bypass must not keep suppressing direct traffic with the closed proxy row.
+        native.State = "Closed";
+        native.CloseReason = "UDP IP rule changed";
+        native.EndUnixMs = (ulong)now.ToUnixTimeMilliseconds();
+        tracker.ApplyConnectionSnapshot(new ProcessConnectionsDump { Closed = [native] }, 1.0);
+        tracker.ApplyEtwSnapshot(snapshot.Active, [], 1.0, now);
+        Assert.HasCount(2, tracker.ActiveConnections);
+        Assert.IsTrue(tracker.ActiveConnections.All(c => c.IsDirect));
     }
 
     [TestMethod]

@@ -37,6 +37,7 @@ namespace ConnectionTracker
 			std::string parentName;
 			std::string remoteIp;
 			uint16_t remotePort = 0;
+			uint16_t localPort = 0;
 			uint64_t upBytes = 0;
 			uint64_t downBytes = 0;
 			uint64_t startUnixMs = 0;
@@ -61,6 +62,7 @@ namespace ConnectionTracker
 			std::string parentName;
 			std::string remoteIp;
 			uint16_t remotePort = 0;
+			uint16_t localPort = 0;
 			std::string matchedRule;
 			std::string ruleSource;
 			uint64_t upBytes = 0;
@@ -98,12 +100,13 @@ namespace ConnectionTracker
 			uint8_t protocol = 0;
 			uint8_t action = 0;
 			uint16_t remotePort = 0;
+			uint16_t localPort = 0;
 			std::string remoteIp;
 
 			bool operator==(const DedupKey& other) const noexcept
 			{
 				return pid == other.pid && protocol == other.protocol && action == other.action &&
-					remotePort == other.remotePort && remoteIp == other.remoteIp;
+					remotePort == other.remotePort && localPort == other.localPort && remoteIp == other.remoteIp;
 			}
 		};
 
@@ -112,7 +115,7 @@ namespace ConnectionTracker
 			size_t operator()(const DedupKey& k) const noexcept
 			{
 				size_t h = std::hash<uint32_t>{}(k.pid);
-				h ^= (static_cast<size_t>(k.protocol) << 16) ^ (static_cast<size_t>(k.action) << 8) ^ k.remotePort;
+				h ^= (static_cast<size_t>(k.protocol) << 16) ^ (static_cast<size_t>(k.action) << 8) ^ k.remotePort ^ (static_cast<size_t>(k.localPort) << 24);
 				h ^= std::hash<std::string>{}(k.remoteIp) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
 				return h;
 			}
@@ -267,6 +270,7 @@ namespace ConnectionTracker
 			ev.parentName = rec.parentName;
 			ev.remoteIp = rec.remoteIp;
 			ev.remotePort = rec.remotePort;
+			ev.localPort = rec.localPort;
 			ev.matchedRule = rec.matchedRule;
 			ev.ruleSource = rec.ruleSource;
 			ev.upBytes = rec.upBytes;
@@ -360,6 +364,8 @@ namespace ConnectionTracker
 			AppendJsonString(out, rec.remoteIp);
 			out.append(",\"remotePort\":");
 			out.append(std::to_string(rec.remotePort));
+			out.append(",\"localPort\":");
+			out.append(std::to_string(rec.localPort));
 			out.append(",\"upBytes\":");
 			out.append(std::to_string(rec.upBytes));
 			out.append(",\"downBytes\":");
@@ -401,6 +407,8 @@ namespace ConnectionTracker
 			AppendJsonString(out, ev.remoteIp);
 			out.append(",\"remotePort\":");
 			out.append(std::to_string(ev.remotePort));
+			out.append(",\"localPort\":");
+			out.append(std::to_string(ev.localPort));
 			out.append(",\"matchedRule\":");
 			AppendJsonString(out, ev.matchedRule);
 			out.append(",\"ruleSource\":");
@@ -502,6 +510,7 @@ namespace ConnectionTracker
 		rec.parentName = info.parentName;
 		rec.remoteIp = info.remoteIp;
 		rec.remotePort = info.remotePort;
+		rec.localPort = info.localPort;
 		rec.startUnixMs = nowUnix;
 		rec.startSteadyMs = nowSteady;
 		rec.lastActivitySteadyMs = nowSteady;
@@ -519,6 +528,7 @@ namespace ConnectionTracker
 		ev.parentName = rec.parentName;
 		ev.remoteIp = rec.remoteIp;
 		ev.remotePort = rec.remotePort;
+		ev.localPort = rec.localPort;
 		ev.matchedRule = rec.matchedRule;
 		ev.ruleSource = rec.ruleSource;
 
@@ -543,6 +553,9 @@ namespace ConnectionTracker
 			if (actIt != g_active.end())
 			{
 				actIt->second.upBytes += upDeltaBytes;
+				actIt->second.localPort = info.localPort;
+				actIt->second.matchedRule = info.matchedRule;
+				actIt->second.ruleSource = info.ruleSource;
 				actIt->second.lastActivitySteadyMs = nowSteady;
 				return actIt->second.id;
 			}
@@ -562,6 +575,7 @@ namespace ConnectionTracker
 		rec.parentName = info.parentName;
 		rec.remoteIp = info.remoteIp;
 		rec.remotePort = info.remotePort;
+		rec.localPort = info.localPort;
 		rec.upBytes = upDeltaBytes;
 		rec.startUnixMs = nowUnix;
 		rec.startSteadyMs = nowSteady;
@@ -580,6 +594,7 @@ namespace ConnectionTracker
 		ev.parentName = rec.parentName;
 		ev.remoteIp = rec.remoteIp;
 		ev.remotePort = rec.remotePort;
+		ev.localPort = rec.localPort;
 		ev.matchedRule = rec.matchedRule;
 		ev.ruleSource = rec.ruleSource;
 		ev.upBytes = upDeltaBytes;
@@ -643,6 +658,42 @@ namespace ConnectionTracker
 		MoveActiveToClosedLocked(it, nowUnix, nowSteady, reason, isError, detail);
 	}
 
+	void CloseUdpFlow(uint64_t endpointId, const std::string& remoteIp, uint16_t remotePort, std::string_view reason)
+	{
+		std::lock_guard<std::mutex> lg(g_mutex);
+		const auto idx = g_udpFlowIndex.find(UdpFlowKey{ endpointId, remoteIp, remotePort });
+		if (idx == g_udpFlowIndex.end())
+			return;
+		const auto it = g_active.find(idx->second);
+		if (it != g_active.end())
+			MoveActiveToClosedLocked(it, NowUnixMs(), NowSteadyMs(), reason, false, {});
+	}
+
+	void ReconcileUdpIpRules()
+	{
+		std::shared_lock<std::shared_mutex> rules(ruleLock);
+		std::lock_guard<std::mutex> lg(g_mutex);
+		const auto nowUnix = NowUnixMs();
+		const auto nowSteady = NowSteadyMs();
+		for (auto it = g_active.begin(); it != g_active.end();)
+		{
+			const auto current = it++;
+			const auto& rec = current->second;
+			if (rec.protocol != Protocol::Udp)
+				continue;
+			SOCKADDR_IN6 target{};
+			auto* v4 = reinterpret_cast<SOCKADDR_IN*>(&target);
+			if (inet_pton(AF_INET, rec.remoteIp.c_str(), &v4->sin_addr) == 1)
+				v4->sin_family = AF_INET;
+			else if (inet_pton(AF_INET6, rec.remoteIp.c_str(), &target.sin6_addr) == 1)
+				target.sin6_family = AF_INET6;
+			else
+				continue;
+			if (EvaluateIpFilter(reinterpret_cast<const sockaddr*>(&target), bypassIpList, handleIpList).action != IpFilterAction::Proxy)
+				MoveActiveToClosedLocked(current, nowUnix, nowSteady, "UDP IP rule changed", false, {});
+		}
+	}
+
 	void CloseUdpEndpoint(uint64_t endpointId, std::string_view reason)
 	{
 		const uint64_t nowUnix = NowUnixMs();
@@ -677,6 +728,7 @@ namespace ConnectionTracker
 				static_cast<uint8_t>(input.protocol),
 				static_cast<uint8_t>(input.action),
 				input.remotePort,
+				input.localPort,
 				input.remoteIp
 			};
 
@@ -710,6 +762,7 @@ namespace ConnectionTracker
 		ev.parentName = input.parentName;
 		ev.remoteIp = input.remoteIp;
 		ev.remotePort = input.remotePort;
+		ev.localPort = input.localPort;
 		ev.matchedRule = input.matchedRule;
 		ev.ruleSource = input.ruleSource;
 		ev.upBytes = input.upBytes;
@@ -820,7 +873,7 @@ namespace ConnectionTracker
 		else
 		{
 			eh_closeUdpFlow(static_cast<ENDPOINT_ID>(endpointId), connId);
-			MarkClosed(connId, "Closed by user");
+			CloseUdpEndpoint(endpointId, "UDP relay closed by user");
 		}
 
 		return true;
