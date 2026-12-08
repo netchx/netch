@@ -32,11 +32,13 @@ namespace
 
 	NF_STATUS g_mockNfInitStatus = NF_STATUS_SUCCESS;
 	int g_mockRulesAdded = 0;
+	int g_mockFailedUdpFamily = 0;
 	int g_mockRulesDeleted = 0;
 	bool g_mockNfInitialized = false;
 	vector<ENDPOINT_ID> g_disabledTcpEndpoints;
 	vector<ENDPOINT_ID> g_disabledUdpEndpoints;
 	int g_directUdpSends = 0;
+	unordered_map<ENDPOINT_ID, NF_UDP_CONN_INFO> g_mockUdpInfo;
 
 	struct CapturedUdpReceive
 	{
@@ -62,11 +64,13 @@ namespace
 		lock_guard<mutex> lg(g_mockLock);
 		g_mockNfInitStatus = NF_STATUS_SUCCESS;
 		g_mockRulesAdded = 0;
+		g_mockFailedUdpFamily = 0;
 		g_mockRulesDeleted = 0;
 		g_mockNfInitialized = false;
 		g_disabledTcpEndpoints.clear();
 		g_disabledUdpEndpoints.clear();
 		g_directUdpSends = 0;
+		g_mockUdpInfo.clear();
 		g_udpReceives.clear();
 		g_ipReceives.clear();
 		g_mockProcessName = L"C:\\Games\\game.exe";
@@ -161,6 +165,16 @@ extern "C" {
 		return NF_STATUS_SUCCESS;
 	}
 
+	NF_STATUS __cdecl nf_getUDPConnInfo(ENDPOINT_ID id, PNF_UDP_CONN_INFO info)
+	{
+		lock_guard<mutex> lg(g_mockLock);
+		auto it = g_mockUdpInfo.find(id);
+		if (it == g_mockUdpInfo.end())
+			return NF_STATUS_FAIL;
+		*info = it->second;
+		return NF_STATUS_SUCCESS;
+	}
+
 	NF_STATUS __cdecl nf_udpDisableFiltering(ENDPOINT_ID id)
 	{
 		{
@@ -197,10 +211,11 @@ extern "C" {
 
 	NF_STATUS __cdecl nf_addRule(PNF_RULE pRule, int toHead)
 	{
-		UNREFERENCED_PARAMETER(pRule);
 		UNREFERENCED_PARAMETER(toHead);
 		lock_guard<mutex> lg(g_mockLock);
 		++g_mockRulesAdded;
+		if (pRule->protocol == IPPROTO_UDP && pRule->ip_family == g_mockFailedUdpFamily)
+			return NF_STATUS_FAIL;
 		return NF_STATUS_SUCCESS;
 	}
 
@@ -620,6 +635,15 @@ namespace
 		CHECK(!g_mockNfInitialized);
 
 		g_mockNfInitStatus = NF_STATUS_SUCCESS;
+		CHECK(aio_dial(AIO_FILTERUDP, const_cast<LPWSTR>(L"true")) == TRUE);
+		for (const int family : { AF_INET, AF_INET6 })
+		{
+			g_mockFailedUdpFamily = family;
+			CHECK(aio_init() == FALSE);
+			CHECK(!g_mockNfInitialized);
+		}
+		CHECK(g_mockRulesDeleted == 2);
+		g_mockFailedUdpFamily = 0;
 		CHECK(aio_init() == TRUE);
 		CHECK(g_mockNfInitialized);
 		CHECK(g_mockRulesAdded > 0);
@@ -627,7 +651,7 @@ namespace
 
 		aio_free();
 		CHECK(!g_mockNfInitialized);
-		CHECK(g_mockRulesDeleted == 1);
+		CHECK(g_mockRulesDeleted == 3);
 		CHECK(aio_getUP() == 0);
 		CHECK(aio_getDL() == 0);
 
@@ -792,6 +816,114 @@ namespace
 		t4->sin_port = htons(echoPort);
 
 		const char msg[] = "hello-udp-iocp";
+		const auto* targetBytes = reinterpret_cast<const unsigned char*>(&target);
+		const int msgLen = static_cast<int>(sizeof(msg) - 1);
+
+		// Direct inbound datagrams follow the same process, IP and DNS rules as sends.
+		CHECK(!eh_closeUdpFlow(101, 0));
+		udpReceive(101, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_udpReceives.empty());
+		}
+		CHECK(aio_dial(AIO_BYPIP, const_cast<LPWSTR>(L"127.0.0.1/32")) == TRUE);
+		udpReceive(101, targetBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_CLRIP, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_FILTERUDP, const_cast<LPWSTR>(L"false")) == TRUE);
+		udpReceive(101, targetBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_FILTERUDP, const_cast<LPWSTR>(L"true")) == TRUE);
+		SOCKADDR_IN6 dnsTarget = target;
+		reinterpret_cast<SOCKADDR_IN*>(&dnsTarget)->sin_port = htons(53);
+		const auto* dnsBytes = reinterpret_cast<const unsigned char*>(&dnsTarget);
+		udpReceive(101, dnsBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_FILTERDNS, const_cast<LPWSTR>(L"true")) == TRUE);
+		udpReceive(101, dnsBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_FILTERDNS, const_cast<LPWSTR>(L"false")) == TRUE);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_udpReceives.size() == 3);
+			g_udpReceives.clear();
+		}
+		// If both NetFilter lookups fail, a real process image is resolved through Windows.
+		wchar_t imagePath[1024]{};
+		CHECK(GetModuleFileNameW(nullptr, imagePath, static_cast<DWORD>(std::size(imagePath))) != 0);
+		STARTUPINFOW startup{};
+		startup.cb = sizeof(startup);
+		PROCESS_INFORMATION child{};
+		CHECK(CreateProcessW(imagePath, nullptr, nullptr, nullptr, FALSE, CREATE_SUSPENDED | CREATE_NO_WINDOW,
+			nullptr, nullptr, &startup, &child));
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockProcessName.clear();
+		}
+		CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L".+")) == TRUE);
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"true")) == TRUE);
+		NF_TCP_CONN_INFO fallbackTcp{};
+		fallbackTcp.processId = child.dwProcessId;
+		fallbackTcp.ip_family = AF_INET;
+		fallbackTcp.filteringFlag = NF_INDICATE_CONNECT_REQUESTS;
+		memcpy(fallbackTcp.remoteAddress, &target, sizeof(SOCKADDR_IN));
+		tcpConnectRequest(106, &fallbackTcp);
+		const bool redirected = fallbackTcp.filteringFlag != NF_BLOCK &&
+			reinterpret_cast<sockaddr_in*>(fallbackTcp.remoteAddress)->sin_port == tcpListen.load();
+		tcpClosed(106, &fallbackTcp);
+		TerminateProcess(child.hProcess, 0);
+		CloseHandle(child.hThread);
+		CloseHandle(child.hProcess);
+		CHECK(redirected);
+		CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L"game\\.exe$")) == TRUE);
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"false")) == TRUE);
+
+		// A temporarily unknown process must not be treated as an unmatched direct route.
+		NF_UDP_CONN_INFO unknownInfo = info;
+		unknownInfo.processId = 0xFFFFFFF0;
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockProcessName = L"Unknown";
+		}
+		udpCreated(104, &unknownInfo);
+		udpSend(104, targetBytes, msg, msgLen, opts);
+		udpReceive(104, targetBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"true")) == TRUE);
+		NF_TCP_CONN_INFO unknownTcp{};
+		unknownTcp.processId = unknownInfo.processId;
+		unknownTcp.ip_family = AF_INET;
+		unknownTcp.filteringFlag = NF_INDICATE_CONNECT_REQUESTS;
+		memcpy(unknownTcp.remoteAddress, &target, sizeof(SOCKADDR_IN));
+		tcpConnectRequest(105, &unknownTcp);
+		CHECK(unknownTcp.filteringFlag == NF_BLOCK);
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"false")) == TRUE);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_directUdpSends == 0);
+			CHECK(g_udpReceives.empty());
+			CHECK(find(g_disabledTcpEndpoints.begin(), g_disabledTcpEndpoints.end(), 105) == g_disabledTcpEndpoints.end());
+		}
+		// Explicit IP bypass remains valid even if the process image is unavailable.
+		CHECK(aio_dial(AIO_BYPIP, const_cast<LPWSTR>(L"127.0.0.1/32")) == TRUE);
+		udpSend(104, targetBytes, msg, msgLen, opts);
+		udpReceive(104, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_directUdpSends == 1 && g_udpReceives.size() == 1);
+			g_directUdpSends = 0;
+			g_udpReceives.clear();
+			g_mockProcessName = L"C:\\Games\\game.exe";
+		}
+		CHECK(aio_dial(AIO_CLRIP, const_cast<LPWSTR>(L"")) == TRUE);
+		// The original UDP endpoint recovers without a rules reload or socket recreation.
+		this_thread::sleep_for(chrono::milliseconds(260));
+		udpSend(104, targetBytes, msg, msgLen, opts);
+		{
+			unique_lock<mutex> ul(g_mockLock);
+			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
+			CHECK(g_udpReceives[0].id == 104);
+			CHECK(g_directUdpSends == 0);
+			g_udpReceives.clear();
+		}
+		udpClosed(104, &unknownInfo);
+		CHECK(!eh_closeUdpFlow(101, 0));
 		const auto t0 = chrono::steady_clock::now();
 		udpSend(101, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
 		const auto elapsedMs = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - t0).count();
@@ -806,14 +938,109 @@ namespace
 			CHECK(g_udpReceives[0].options == optBuf);
 		}
 
-		// Exceed MaxUdpContexts (1024) and confirm nf_udpDisableFiltering fires.
-		for (ENDPOINT_ID eid = 1000; eid < 1000 + 1030; ++eid)
-			udpCreated(eid, &info);
+		// Missing creation metadata is recovered from the driver; unknown endpoints stay filtered.
+		udpCreated(103, nullptr);
+		udpReceive(103, targetBytes, msg, msgLen, opts);
+		udpSend(103, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
 		{
 			lock_guard<mutex> lg(g_mockLock);
-			CHECK(!g_disabledUdpEndpoints.empty());
+			CHECK(g_disabledUdpEndpoints.empty());
+			CHECK(g_directUdpSends == 0);
+			CHECK(g_udpReceives.size() == 1);
+			g_udpReceives.clear();
+			g_mockUdpInfo.emplace(103, info);
+		}
+		udpReceive(103, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_udpReceives.empty());
+		}
+		udpSend(103, targetBytes, msg, msgLen, opts);
+		{
+			unique_lock<mutex> ul(g_mockLock);
+			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
+			CHECK(g_udpReceives[0].id == 103);
+			CHECK(g_directUdpSends == 0);
+		}
+		udpClosed(103, &info);
+
+		// A live endpoint must follow hot process rule changes in both directions.
+		CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_BYPNAME, const_cast<LPWSTR>(L"game\\.exe$")) == TRUE);
+		CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")) == TRUE);
+		udpSend(101, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
+		udpCreated(102, &info);
+		udpSend(102, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
+		udpReceive(101, targetBytes, msg, msgLen, opts);
+		udpReceive(102, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_directUdpSends == 2);
+			CHECK(g_udpReceives.size() == 3);
+			g_directUdpSends = 0;
+			g_udpReceives.clear();
+		}
+		CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L"game\\.exe$")) == TRUE);
+		CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")) == TRUE);
+		udpReceive(102, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_udpReceives.empty());
+		}
+		udpSend(102, targetBytes, msg, msgLen, opts);
+		{
+			unique_lock<mutex> ul(g_mockLock);
+			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
+			CHECK(g_udpReceives[0].id == 102);
+			CHECK(g_directUdpSends == 0);
 		}
 
+		// Idle sockets must not consume any of the 1024 relay contexts.
+		for (ENDPOINT_ID eid = 1000; eid < 1000 + 1030; ++eid)
+		{
+			udpCreated(eid, &info);
+			CHECK(!eh_closeUdpFlow(eid, 0));
+		}
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_udpReceives.clear();
+		}
+		udpSend(2029, targetBytes, msg, msgLen, opts);
+		{
+			unique_lock<mutex> ul(g_mockLock);
+			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
+			CHECK(g_udpReceives[0].id == 2029);
+		}
+		udpClosed(2029, &info);
+		udpCreated(2029, &info);
+
+		// Only sockets with actual proxy sends consume slots; overflow stays filtered.
+		for (ENDPOINT_ID eid = 1000; eid < 2023; ++eid)
+			udpSend(eid, targetBytes, msg, msgLen, opts);
+		udpSend(2029, targetBytes, msg, msgLen, opts);
+		CHECK(!eh_closeUdpFlow(2029, 0));
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_disabledUdpEndpoints.empty());
+			CHECK(g_directUdpSends == 0);
+			g_udpReceives.clear();
+		}
+		vector<char> events(65536);
+		CHECK(aio_drainConnectionEventsJson(0, events.data(), static_cast<int>(events.size())) > 0);
+		CHECK(strstr(events.data(), "UDP relay context limit reached") != nullptr);
+
+		// A previously capacity-limited endpoint can resume proxying when a slot is freed.
+		udpClosed(102, &info);
+		udpSend(2029, targetBytes, msg, msgLen, opts);
+		CHECK(eh_closeUdpFlow(2029, 0));
+		// Closing all relays releases slots even while the application's sockets remain open.
+		aio_closeAllConnections();
+		CHECK(!eh_closeUdpFlow(1000, 0));
+		udpSend(2029, targetBytes, msg, msgLen, opts);
+		CHECK(eh_closeUdpFlow(2029, 0));
+		udpClosed(2029, &info);
 		udpClosed(101, &info);
 		aio_free();
 		CHECK(aio_getUP() == 0);
@@ -1102,7 +1329,7 @@ namespace
 		tcpEchoThread.join();
 		socks.Stop();
 
-		// 3. Bypassed process (e.g. mihomo.exe) must disable UDP filtering even when !dnsOnly or (!filterUDP && filterDNS)
+		// 3. Bypassed process remains filtered for rule updates, but its datagrams stay direct.
 		ResetMocks();
 		{
 			lock_guard<mutex> lg(g_mockLock);
@@ -1122,18 +1349,28 @@ namespace
 		udpInfo.processId = GetCurrentProcessId() + 88888;
 		udpInfo.ip_family = AF_INET;
 		udpCreated(501, &udpInfo);
+		SOCKADDR_IN6 bypassTarget{};
+		auto* bypass4 = reinterpret_cast<SOCKADDR_IN*>(&bypassTarget);
+		bypass4->sin_family = AF_INET;
+		bypass4->sin_port = htons(443);
+		bypass4->sin_addr.S_un.S_addr = htonl(INADDR_LOOPBACK);
+		const char bypassPayload[] = "bypass";
+		udpSend(501, reinterpret_cast<const unsigned char*>(&bypassTarget), bypassPayload, sizeof(bypassPayload), nullptr);
 		{
 			lock_guard<mutex> lg(g_mockLock);
-			CHECK(find(g_disabledUdpEndpoints.begin(), g_disabledUdpEndpoints.end(), 501) != g_disabledUdpEndpoints.end());
+			CHECK(g_disabledUdpEndpoints.empty());
+			CHECK(g_directUdpSends == 1);
 		}
 		aio_free();
 
 		CHECK(aio_dial(AIO_FILTERUDP, const_cast<LPWSTR>(L"false")) == TRUE);
 		CHECK(aio_init() == TRUE);
 		udpCreated(502, &udpInfo);
+		udpSend(502, reinterpret_cast<const unsigned char*>(&bypassTarget), bypassPayload, sizeof(bypassPayload), nullptr);
 		{
 			lock_guard<mutex> lg(g_mockLock);
-			CHECK(find(g_disabledUdpEndpoints.begin(), g_disabledUdpEndpoints.end(), 502) != g_disabledUdpEndpoints.end());
+			CHECK(g_disabledUdpEndpoints.empty());
+			CHECK(g_directUdpSends == 2);
 		}
 		aio_free();
 		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"true")) == TRUE);
@@ -1484,6 +1721,17 @@ namespace
 			lock_guard<mutex> lg(g_mockLock);
 			CHECK(g_directUdpSends == 2);
 		}
+		CHECK(aio_dial(AIO_FILTERDNS, const_cast<LPWSTR>(L"true")) == TRUE);
+		CHECK(aio_dial(AIO_DNSPROX, const_cast<LPWSTR>(L"false")) == TRUE);
+		CHECK(aio_dial(AIO_DNSHOST, const_cast<LPWSTR>(L"127.0.0.1")) == TRUE);
+		CHECK(aio_dial(AIO_DNSPORT, const_cast<LPWSTR>(L"5353")) == TRUE);
+		dns4->sin_port = htons(53);
+		InetPtonW(AF_INET, L"127.0.0.1", &dns4->sin_addr);
+		const ULONG64 dnsSeq = ExtractNextSeq(DrainEventsJson(0));
+		udpSend(801, reinterpret_cast<const unsigned char*>(&dnsTgt), dnsPkt.data(), static_cast<int>(dnsPkt.size()), nullptr);
+		const string redirectedDnsEvents = DrainEventsJson(dnsSeq);
+		CHECK(redirectedDnsEvents.find("\"action\":\"DNS_DIRECT\"") != string::npos);
+		CHECK(redirectedDnsEvents.find("\"action\":\"DNS_PROXY\"") == string::npos);
 		udpClosed(801, &udpInfo);
 
 		const string evJson = DrainEventsJson(startSeq);
@@ -1654,6 +1902,12 @@ namespace
 		udpConnInfo.processId = GetCurrentProcessId() + 70004;
 		udpConnInfo.ip_family = AF_INET;
 		udpCreated(950, &udpConnInfo);
+		// A socket can be unbound at creation; query the assigned port on first traffic.
+		reinterpret_cast<sockaddr_in*>(udpConnInfo.localAddress)->sin_port = htons(50123);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockUdpInfo[950] = udpConnInfo;
+		}
 
 		SOCKADDR_IN6 udpTarget{};
 		auto* udpT4 = reinterpret_cast<SOCKADDR_IN*>(&udpTarget);
@@ -1672,12 +1926,61 @@ namespace
 		CHECK(udpActiveJson.find("\"protocol\":\"UDP\"") != string::npos);
 		CHECK(udpActiveJson.find("\"upBytes\":11") != string::npos);
 		CHECK(udpActiveJson.find("\"downBytes\":11") != string::npos);
+		CHECK(udpActiveJson.find("\"localPort\":50123") != string::npos);
 
+		// Apply an IP bypass while the socket is still open; close the old proxy record immediately.
+		CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_BYPIP, const_cast<LPWSTR>(L"127.0.0.1/32")) == TRUE);
+		CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(QueryConnectionsJson().find("\"active\":[]") != string::npos);
+		CHECK(QueryConnectionsJson().find("UDP IP rule changed") != string::npos);
+		CHECK(aio_dial(AIO_CLRIP, const_cast<LPWSTR>(L"")) == TRUE);
+		const auto* targetBytes = reinterpret_cast<const unsigned char*>(&udpTarget);
+		const int payloadLen = static_cast<int>(sizeof(udpPayload) - 1);
+		auto sendAndWait = [&](ENDPOINT_ID id)
+		{
+			{
+				lock_guard<mutex> lg(g_mockLock);
+				g_udpReceives.clear();
+			}
+			udpSend(id, targetBytes, udpPayload, payloadLen, nullptr);
+			unique_lock<mutex> ul(g_mockLock);
+			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), [id]() {
+				return any_of(g_udpReceives.begin(), g_udpReceives.end(), [id](const auto& rec) { return rec.id == id; });
+			}));
+		};
+		sendAndWait(950);
+		const auto peerId = ExtractFirstConnId(QueryConnectionsJson());
+		CHECK(peerId > 0);
+		// A UDP socket shares one relay across all its peers.
+		ConnectionTracker::ConnectionOpenInfo secondPeer{};
+		secondPeer.protocol = ConnectionTracker::Protocol::Udp;
+		secondPeer.endpointId = 950;
+		secondPeer.pid = udpConnInfo.processId;
+		secondPeer.localPort = 50123;
+		secondPeer.remoteIp = "127.0.0.1";
+		secondPeer.remotePort = echoUdpPort == 65535 ? 65534 : echoUdpPort + 1;
+		CHECK(ConnectionTracker::TouchOrOpenUdpFlow(secondPeer, 1) != peerId);
+		CHECK(aio_closeConnection(peerId) == TRUE);
+		CHECK(QueryConnectionsJson().find("\"active\":[]") != string::npos);
+		CHECK(QueryConnectionsJson().find("UDP relay closed by user") != string::npos);
+		CHECK(!eh_closeUdpFlow(950, 0));
+		sendAndWait(950);
 		udpClosed(950, &udpConnInfo);
 		const string udpClosedJson = QueryConnectionsJson();
 		CHECK(udpClosedJson.find("\"active\":[]") != string::npos);
 		CHECK(udpClosedJson.find("\"closeReason\":\"Socket closed\"") != string::npos);
 
+		// A remote SOCKS5 control connection closing must close the tracked UDP flow promptly.
+		udpCreated(951, &udpConnInfo);
+		sendAndWait(951);
+		socks.Stop();
+		const auto deadline = chrono::steady_clock::now() + chrono::seconds(5);
+		while (QueryConnectionsJson().find("UDP relay disconnected") == string::npos && chrono::steady_clock::now() < deadline)
+			this_thread::sleep_for(chrono::milliseconds(10));
+		CHECK(QueryConnectionsJson().find("UDP relay disconnected") != string::npos);
+		CHECK(QueryConnectionsJson().find("\"active\":[]") != string::npos);
+		udpClosed(951, &udpConnInfo);
 		stopEchoUdp = true;
 		closesocket(echoUdp);
 		echoUdpThread.join();

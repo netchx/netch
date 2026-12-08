@@ -34,6 +34,9 @@ public sealed class ProcessConnectionSnapshot
     [JsonPropertyName("remotePort")]
     public ushort RemotePort { get; set; }
 
+    [JsonPropertyName("localPort")]
+    public ushort LocalPort { get; set; }
+
     [JsonPropertyName("upBytes")]
     public ulong UpBytes { get; set; }
 
@@ -149,6 +152,9 @@ public sealed class ProcessConnectionEvent
     [JsonPropertyName("remotePort")]
     public ushort RemotePort { get; set; }
 
+    [JsonPropertyName("localPort")]
+    public ushort LocalPort { get; set; }
+
     [JsonPropertyName("matchedRule")]
     public string MatchedRule { get; set; } = string.Empty;
 
@@ -187,7 +193,8 @@ public sealed class ProcessConnectionEvent
         var proc = string.IsNullOrEmpty(ProcessName) ? $"pid:{Pid}" : $"{ProcessName}({Pid})";
         var rule = string.IsNullOrEmpty(MatchedRule) ? RuleSource : MatchedRule;
         var extra = string.IsNullOrEmpty(Detail) ? string.Empty : $" | {Detail}";
-        return $"[{time}] #{Seq} {Action} {Protocol} {proc} -> {Endpoint} [{rule}]{extra}";
+        var local = LocalPort == 0 ? string.Empty : $":{LocalPort}";
+        return $"[{time}] #{Seq} {Action} {Protocol} {proc}{local} -> {Endpoint} [{rule}]{extra}";
     }
 }
 

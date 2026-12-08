@@ -34,6 +34,7 @@ namespace ConnectionTracker
 		std::string parentName;
 		std::string remoteIp;
 		uint16_t remotePort = 0;
+		uint16_t localPort = 0;
 		std::string matchedRule;
 		std::string ruleSource;
 	};
@@ -49,6 +50,7 @@ namespace ConnectionTracker
 		std::string parentName;
 		std::string remoteIp;
 		uint16_t remotePort = 0;
+		uint16_t localPort = 0;
 		std::string matchedRule;
 		std::string ruleSource;
 		uint64_t upBytes = 0;
@@ -71,6 +73,8 @@ namespace ConnectionTracker
 
 	void MarkClosed(uint64_t connId, std::string_view reason, bool isError = false, std::string_view detail = {});
 	void CloseUdpEndpoint(uint64_t endpointId, std::string_view reason);
+	void CloseUdpFlow(uint64_t endpointId, const std::string& remoteIp, uint16_t remotePort, std::string_view reason);
+	void ReconcileUdpIpRules();
 
 	void RecordEvent(const ConnectionEventInput& input);
 

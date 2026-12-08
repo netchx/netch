@@ -178,6 +178,21 @@ public class NFController : IModeController
 
     #endregion
 
+    internal static string SelfBypassBinPrefix(string netchDir) =>
+        Path.Combine(Path.GetFullPath(netchDir), "bin") + Path.DirectorySeparatorChar;
+
+    internal static IReadOnlyList<string> BuildSelfBypassRules(string netchDir, string netchExecutable, string? coreExecutable)
+    {
+        var rules = new List<string>
+        {
+            "^" + Path.GetFullPath(netchExecutable).ToRegexString() + "$",
+            "^" + SelfBypassBinPrefix(netchDir).ToRegexString()
+        };
+        if (!string.IsNullOrWhiteSpace(coreExecutable))
+            rules.Add("^" + Path.GetFullPath(coreExecutable).ToRegexString() + "$");
+        return rules;
+    }
+
     private void DialRuleSnapshot(
         IReadOnlyList<string> handle,
         IReadOnlyList<string> bypass,
@@ -207,19 +222,12 @@ public class NFController : IModeController
                         invalidProcess.Add(s);
                 }
 
-                // Bypass Self
-                Dial(NameList.AIO_BYPNAME, "^" + Global.NetchDir.ToRegexString());
-                if (MainController.ServerController is Guard { ExecutablePath.Length: > 0 } guardController)
+                // Bypass only Netch itself, bundled helper programs and the selected external core.
+                var coreExecutable = (MainController.ServerController as Guard)?.ExecutablePath;
+                foreach (var rule in BuildSelfBypassRules(Global.NetchDir, Global.NetchExecutable, coreExecutable))
                 {
-                    var netchRoot = Path.GetFullPath(Global.NetchDir).TrimEnd(Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar);
-                    var fullExePath = Path.GetFullPath(guardController.ExecutablePath);
-                    var relative = Path.GetRelativePath(netchRoot, fullExePath);
-                    var isInsideNetchDir = !Path.IsPathRooted(relative)
-                        && relative != ".."
-                        && !relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal)
-                        && !relative.StartsWith($"..{Path.AltDirectorySeparatorChar}", StringComparison.Ordinal);
-                    if (!isInsideNetchDir)
-                        Dial(NameList.AIO_BYPNAME, "^" + fullExePath.ToRegexString() + "$");
+                    if (!Dial(NameList.AIO_BYPNAME, rule))
+                        invalidProcess.Add(rule);
                 }
 
                 foreach (var ip in bypassIps)

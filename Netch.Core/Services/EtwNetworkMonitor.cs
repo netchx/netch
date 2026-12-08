@@ -5,6 +5,7 @@ using System.Net.Sockets;
 using System.Runtime.InteropServices;
 using Microsoft.Diagnostics.Tracing.Parsers;
 using Microsoft.Diagnostics.Tracing.Session;
+using Netch.Controllers;
 using Netch.Models;
 
 namespace Netch.Services;
@@ -24,7 +25,7 @@ public sealed class EtwNetworkMonitor : IDisposable
     private const long ProcessCacheTtlMs = 60_000;
     private const uint ProcessQueryLimitedInformation = 0x1000;
 
-    internal readonly record struct FlowKey(uint Pid, bool IsTcp, string RemoteIp, ushort RemotePort);
+    internal readonly record struct FlowKey(uint Pid, bool IsTcp, string RemoteIp, ushort RemotePort, ushort LocalPort);
 
     private sealed class EtwFlowRecord
     {
@@ -51,7 +52,7 @@ public sealed class EtwNetworkMonitor : IDisposable
     private readonly List<ProcessConnectionEvent> _pendingNewEvents = new();
     private readonly Dictionary<uint, CachedProcess> _processCache = new();
     private readonly Func<uint, (string Name, string Path, bool Excluded)>? _processResolverOverride;
-    private readonly string _netchDirPrefix;
+    private readonly string _netchBinPrefix;
     private readonly uint _currentPid;
     private readonly bool _subscribedNetworkChange;
 
@@ -76,7 +77,7 @@ public sealed class EtwNetworkMonitor : IDisposable
         IReadOnlySet<IPAddress>? broadcastAddressesOverride = null)
     {
         _processResolverOverride = processResolverOverride;
-        _netchDirPrefix = BuildNetchDirPrefix();
+        _netchBinPrefix = NFController.SelfBypassBinPrefix(Global.NetchDir);
         _currentPid = (uint)Environment.ProcessId;
         if (localAddressesOverride != null)
         {
@@ -247,7 +248,7 @@ public sealed class EtwNetworkMonitor : IDisposable
         return false;
     }
 
-    internal static (IPAddress RemoteAddress, int RemotePort) ResolveRemoteEndpoint(
+    internal static (IPAddress RemoteAddress, int RemotePort, int LocalPort) ResolveRemoteEndpoint(
         IPAddress saddr,
         int sport,
         IPAddress daddr,
@@ -263,15 +264,15 @@ public sealed class EtwNetworkMonitor : IDisposable
         var dstLocal = IsLocalOrUnspecified(dst, localAddresses);
 
         if (srcLocal && !dstLocal)
-            return (dst, dport);
+            return (dst, dport, sport);
 
         if (dstLocal && !srcLocal)
-            return (src, sport);
+            return (src, sport, dport);
 
         if (isSend)
-            return (dst, dport);
+            return (dst, dport, sport);
 
-        return isTcp ? (dst, dport) : (src, sport);
+        return isTcp ? (dst, dport, sport) : (src, sport, dport);
     }
 
     internal void RecordTrafficSample(
@@ -312,13 +313,13 @@ public sealed class EtwNetworkMonitor : IDisposable
                 return;
             }
 
-            var (remoteAddr, remotePort) = ResolveRemoteEndpoint(saddr, sport, daddr, dport, isTcp, isSend, _localAddresses);
+            var (remoteAddr, remotePort, localPort) = ResolveRemoteEndpoint(saddr, sport, daddr, dport, isTcp, isSend, _localAddresses);
             if (ShouldIgnoreRemoteAddress(remoteAddr, remotePort, _broadcastAddresses))
                 return;
 
             var remoteIp = NormalizeAddress(remoteAddr).ToString();
             var port = (ushort)remotePort;
-            var flowKey = new FlowKey(pid, isTcp, remoteIp, port);
+            var flowKey = new FlowKey(pid, isTcp, remoteIp, port, isTcp ? (ushort)0 : (ushort)localPort);
 
             if (!_activeFlows.TryGetValue(flowKey, out var flow))
             {
@@ -351,6 +352,7 @@ public sealed class EtwNetworkMonitor : IDisposable
                         ProcessPath = procPath,
                         RemoteIp = remoteIp,
                         RemotePort = port,
+                        LocalPort = flowKey.LocalPort,
                         MatchedRule = "DIRECT",
                         RuleSource = "ETW.Direct"
                     });
@@ -400,10 +402,10 @@ public sealed class EtwNetworkMonitor : IDisposable
 
             if (saddr != null && daddr != null)
             {
-                var (remoteAddr, remotePort) = ResolveRemoteEndpoint(saddr, sport, daddr, dport, true, true, _localAddresses);
+                var (remoteAddr, remotePort, _) = ResolveRemoteEndpoint(saddr, sport, daddr, dport, true, true, _localAddresses);
                 if (!ShouldIgnoreRemoteAddress(remoteAddr, remotePort, _broadcastAddresses))
                 {
-                    var key = new FlowKey(pid, true, NormalizeAddress(remoteAddr).ToString(), (ushort)remotePort);
+                    var key = new FlowKey(pid, true, NormalizeAddress(remoteAddr).ToString(), (ushort)remotePort, 0);
                     if (_activeFlows.TryGetValue(key, out var flow))
                     {
                         if (connId != 0)
@@ -700,8 +702,12 @@ public sealed class EtwNetworkMonitor : IDisposable
             }
         }
 
+        var coreExecutable = (MainController.ServerController as Guard)?.ExecutablePath;
         var excluded = !string.IsNullOrEmpty(fullPath) &&
-            fullPath.StartsWith(_netchDirPrefix, StringComparison.OrdinalIgnoreCase);
+            (string.Equals(fullPath, Global.NetchExecutable, StringComparison.OrdinalIgnoreCase) ||
+             fullPath.StartsWith(_netchBinPrefix, StringComparison.OrdinalIgnoreCase) ||
+             (!string.IsNullOrWhiteSpace(coreExecutable) &&
+              string.Equals(fullPath, Path.GetFullPath(coreExecutable), StringComparison.OrdinalIgnoreCase)));
 
         if (!string.IsNullOrEmpty(procName) || excluded)
         {
@@ -794,6 +800,7 @@ public sealed class EtwNetworkMonitor : IDisposable
         ProcessPath = flow.ProcessPath,
         RemoteIp = flow.Key.RemoteIp,
         RemotePort = flow.Key.RemotePort,
+        LocalPort = flow.Key.LocalPort,
         UpBytes = flow.UpBytes,
         DownBytes = flow.DownBytes,
         StartUnixMs = flow.StartUnixMs,
@@ -840,14 +847,6 @@ public sealed class EtwNetworkMonitor : IDisposable
         }
 
         return (local, broadcast);
-    }
-
-    private static string BuildNetchDirPrefix()
-    {
-        var dir = Path.GetFullPath(Global.NetchDir);
-        return dir.EndsWith(Path.DirectorySeparatorChar)
-            ? dir
-            : dir + Path.DirectorySeparatorChar;
     }
 
     private static string QueryProcessPath(uint pid)

@@ -89,7 +89,7 @@ BOOL APIENTRY DllMain(HMODULE hModule, DWORD dwReason, LPVOID lpReserved)
 }
 
 /* IPv4-mapped form (::ffff:0:0/96 + network) of an IPv4 network, for dual-stack IPv6 sockets */
-static void AllowIPv4Mapped(const char* address, const char* mask)
+static NF_STATUS AllowIPv4Mapped(const char* address, const char* mask)
 {
 	NF_RULE rule;
 	memset(&rule, 0, sizeof(NF_RULE));
@@ -103,7 +103,7 @@ static void AllowIPv4Mapped(const char* address, const char* mask)
 	inet_pton(AF_INET, mask, &rule.remoteIpAddressMask[12]);
 
 	rule.filteringFlag = NF_ALLOW;
-	nf_addRule(&rule, FALSE);
+	return nf_addRule(&rule, FALSE);
 }
 
 extern "C" {
@@ -252,16 +252,19 @@ extern "C" {
 			}
 			break;
 		case AIO_CLRIP:
-			RuleClearIps();
+			if (RuleClearIps() == RuleOpResult::Applied)
+				ConnectionTracker::ReconcileUdpIpRules();
 			break;
 		case AIO_BYPIP:
-			if (RuleAddBypassIp(value) == RuleOpResult::Invalid)
-				return FALSE;
-			break;
 		case AIO_ADDIP:
-			if (RuleAddHandleIp(value) == RuleOpResult::Invalid)
+		{
+			const auto op = name == AIO_BYPIP ? RuleAddBypassIp(value) : RuleAddHandleIp(value);
+			if (op == RuleOpResult::Invalid)
 				return FALSE;
+			if (op == RuleOpResult::Applied)
+				ConnectionTracker::ReconcileUdpIpRules();
 			break;
+		}
 		case AIO_TRACKCONNECTIONS:
 			if (value == nullptr)
 				return FALSE;
@@ -289,6 +292,7 @@ extern "C" {
 			if (!RuleCommitTransaction())
 				return FALSE;
 			eh_clearProcessCache();
+			ConnectionTracker::ReconcileUdpIpRules();
 			break;
 		default:
 			return FALSE;
@@ -326,6 +330,15 @@ extern "C" {
 			return FALSE;
 		}
 
+		bool rulesInstalled = true;
+		const auto checkRule = [&](NF_STATUS status)
+		{
+			if (status != NF_STATUS_SUCCESS)
+			{
+				printf("[Redirector][aio_init] nf_addRule failed: %d\n", status);
+				rulesInstalled = false;
+			}
+		};
 		NF_RULE rule;
 		if (!filterLoopback.load())
 		{
@@ -334,17 +347,17 @@ extern "C" {
 			inet_pton(AF_INET, "127.0.0.0", rule.remoteIpAddress);
 			inet_pton(AF_INET, "255.0.0.0", rule.remoteIpAddressMask);
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			memset(&rule, 0, sizeof(NF_RULE));
 			rule.ip_family = AF_INET6;
 			rule.remoteIpAddress[15] = 1;
 			memset(rule.remoteIpAddressMask, 0xff, sizeof(rule.remoteIpAddressMask));
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* ::ffff:127.0.0.0/104 */
-			AllowIPv4Mapped("127.0.0.0", "255.0.0.0");
+			checkRule(AllowIPv4Mapped("127.0.0.0", "255.0.0.0"));
 		}
 
 		if (!filterIntranet.load())
@@ -355,7 +368,7 @@ extern "C" {
 			inet_pton(AF_INET, "10.0.0.0", rule.remoteIpAddress);
 			inet_pton(AF_INET, "255.0.0.0", rule.remoteIpAddressMask);
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* 100.64.0.0/10 */
 			memset(&rule, 0, sizeof(NF_RULE));
@@ -363,7 +376,7 @@ extern "C" {
 			inet_pton(AF_INET, "100.64.0.0", rule.remoteIpAddress);
 			inet_pton(AF_INET, "255.192.0.0", rule.remoteIpAddressMask);
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* 169.254.0.0/16 */
 			memset(&rule, 0, sizeof(NF_RULE));
@@ -371,7 +384,7 @@ extern "C" {
 			inet_pton(AF_INET, "169.254.0.0", rule.remoteIpAddress);
 			inet_pton(AF_INET, "255.255.0.0", rule.remoteIpAddressMask);
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* 172.16.0.0/12 */
 			memset(&rule, 0, sizeof(NF_RULE));
@@ -379,7 +392,7 @@ extern "C" {
 			inet_pton(AF_INET, "172.16.0.0", rule.remoteIpAddress);
 			inet_pton(AF_INET, "255.240.0.0", rule.remoteIpAddressMask);
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* 192.0.0.0/24 */
 			memset(&rule, 0, sizeof(NF_RULE));
@@ -387,7 +400,7 @@ extern "C" {
 			inet_pton(AF_INET, "192.0.0.0", rule.remoteIpAddress);
 			inet_pton(AF_INET, "255.255.255.0", rule.remoteIpAddressMask);
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* 192.168.0.0/16 */
 			memset(&rule, 0, sizeof(NF_RULE));
@@ -395,7 +408,7 @@ extern "C" {
 			inet_pton(AF_INET, "192.168.0.0", rule.remoteIpAddress);
 			inet_pton(AF_INET, "255.255.0.0", rule.remoteIpAddressMask);
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* 198.18.0.0/15 */
 			memset(&rule, 0, sizeof(NF_RULE));
@@ -403,16 +416,16 @@ extern "C" {
 			inet_pton(AF_INET, "198.18.0.0", rule.remoteIpAddress);
 			inet_pton(AF_INET, "255.254.0.0", rule.remoteIpAddressMask);
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* The same networks through IPv4-mapped addresses */
-			AllowIPv4Mapped("10.0.0.0", "255.0.0.0");
-			AllowIPv4Mapped("100.64.0.0", "255.192.0.0");
-			AllowIPv4Mapped("169.254.0.0", "255.255.0.0");
-			AllowIPv4Mapped("172.16.0.0", "255.240.0.0");
-			AllowIPv4Mapped("192.0.0.0", "255.255.255.0");
-			AllowIPv4Mapped("192.168.0.0", "255.255.0.0");
-			AllowIPv4Mapped("198.18.0.0", "255.254.0.0");
+			checkRule(AllowIPv4Mapped("10.0.0.0", "255.0.0.0"));
+			checkRule(AllowIPv4Mapped("100.64.0.0", "255.192.0.0"));
+			checkRule(AllowIPv4Mapped("169.254.0.0", "255.255.0.0"));
+			checkRule(AllowIPv4Mapped("172.16.0.0", "255.240.0.0"));
+			checkRule(AllowIPv4Mapped("192.0.0.0", "255.255.255.0"));
+			checkRule(AllowIPv4Mapped("192.168.0.0", "255.255.0.0"));
+			checkRule(AllowIPv4Mapped("198.18.0.0", "255.254.0.0"));
 
 			/* fe80::/10 (IPv6 link-local) */
 			memset(&rule, 0, sizeof(NF_RULE));
@@ -422,7 +435,7 @@ extern "C" {
 			rule.remoteIpAddressMask[0] = 0xff;
 			rule.remoteIpAddressMask[1] = 0xc0;
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			/* fc00::/7 (IPv6 ULA) */
 			memset(&rule, 0, sizeof(NF_RULE));
@@ -430,7 +443,7 @@ extern "C" {
 			rule.remoteIpAddress[0] = 0xfc;
 			rule.remoteIpAddressMask[0] = 0xfe;
 			rule.filteringFlag = NF_ALLOW;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 		}
 
 		if (filterICMP.load())
@@ -442,7 +455,7 @@ extern "C" {
 			rule.protocol = IPPROTO_ICMP;
 			rule.direction = NF_D_OUT;
 			rule.filteringFlag = NF_FILTER_AS_IP_PACKETS;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 		}
 
 		if (filterTCP.load())
@@ -452,14 +465,14 @@ extern "C" {
 			rule.protocol = IPPROTO_TCP;
 			rule.direction = NF_D_OUT;
 			rule.filteringFlag = NF_INDICATE_CONNECT_REQUESTS;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			memset(&rule, 0, sizeof(NF_RULE));
 			rule.ip_family = AF_INET6;
 			rule.protocol = IPPROTO_TCP;
 			rule.direction = NF_D_OUT;
 			rule.filteringFlag = NF_INDICATE_CONNECT_REQUESTS;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 		}
 
 		if (filterUDP.load() || filterDNS.load())
@@ -468,13 +481,22 @@ extern "C" {
 			rule.ip_family = AF_INET;
 			rule.protocol = IPPROTO_UDP;
 			rule.filteringFlag = NF_FILTER;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
 
 			memset(&rule, 0, sizeof(NF_RULE));
 			rule.ip_family = AF_INET6;
 			rule.protocol = IPPROTO_UDP;
 			rule.filteringFlag = NF_FILTER;
-			nf_addRule(&rule, FALSE);
+			checkRule(nf_addRule(&rule, FALSE));
+		}
+
+		if (!rulesInstalled)
+		{
+			nf_deleteRules();
+			nf_free();
+			eh_free();
+			WSACleanup();
+			return FALSE;
 		}
 
 		g_aioInitialized = true;
