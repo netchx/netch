@@ -1,6 +1,6 @@
 <Project>
   <PropertyGroup>
-    <Version>2.1.4</Version>
+    <Version>2.1.5</Version>
     <Product>Netch</Product>
     <Copyright>Copyright © 2019 - 2026</Copyright>
     <IncludeSourceRevisionInInformationalVersion>false</IncludeSourceRevisionInInformationalVersion>
