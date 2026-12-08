@@ -171,6 +171,28 @@ public static class ServerValidator
         return Convert.TryFromBase64String(trimmed, buffer, out _);
     }
 
+    public static bool SupportsStaticEch(EConfigType type) =>
+        type is EConfigType.VMess or EConfigType.VLESS or EConfigType.Trojan
+            or EConfigType.Hysteria2 or EConfigType.TUIC or EConfigType.AnyTLS;
+
+    internal static bool CanPreserveStaticEch(Server server, bool tlsEnabled)
+    {
+        var query = server.EchForceQuery?.Trim().ToLowerInvariant();
+        var hasConfig = !string.IsNullOrWhiteSpace(server.EchConfigList);
+        if (!hasConfig && query is null or "" or "none")
+            return true;
+
+        if (!SupportsStaticEch(server.ConfigType) || !tlsEnabled)
+            return false;
+
+        // Xray's legacy force-query modes affect DNS lookups, not a valid static ECH list.
+        if (query is not (null or "" or "none") &&
+            !(query is "half" or "full" && server.ConfigType is EConfigType.VMess or EConfigType.VLESS or EConfigType.Trojan))
+            return false;
+
+        return IsValidBase64(server.EchConfigList);
+    }
+
     public static bool IsValidAwgHeaderValue(string? text)
     {
         if (string.IsNullOrWhiteSpace(text))

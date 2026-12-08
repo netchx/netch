@@ -597,8 +597,7 @@ public sealed class SingboxController : Guard, IServerController
         var certs = CertPemManager.ParsePemChain(server.Cert);
         if (server.CertSha.IsNotEmpty() && certs.Count == 0)
             throw new MessageException(i18N.Translate("sing-box 1.14.4 cannot pin the full certificate SHA-256. Import the corresponding PEM certificate."));
-        if ((server is not Hysteria2Server && server.EchConfigList.IsNotEmpty()) ||
-            (server.EchForceQuery.IsNotEmpty() && server.EchForceQuery != "none"))
+        if (!ServerValidator.CanPreserveStaticEch(server, !reality && (required || security == "tls")))
             throw new MessageException(i18N.Translate("sing-box cannot preserve this custom ECH configuration."));
         if (!required && !reality && security != "tls")
         {
@@ -617,11 +616,9 @@ public sealed class SingboxController : Guard, IServerController
         if (server.ConfigType == EConfigType.Naive)
             return tls;
 
-        if (server is Hysteria2Server && !string.IsNullOrWhiteSpace(server.EchConfigList))
+        if (!string.IsNullOrWhiteSpace(server.EchConfigList))
         {
-            byte[] echConfig;
-            try { echConfig = Convert.FromBase64String(server.EchConfigList); }
-            catch (FormatException) { throw new MessageException(i18N.Translate("ECH configuration must be valid Base64.")); }
+            var echConfig = Convert.FromBase64String(server.EchConfigList);
             tls["ech"] = new { enabled = true, config = System.Security.Cryptography.PemEncoding.WriteString("ECH CONFIGS", echConfig).Split('\n') };
         }
         tls["insecure"] = !reality && certs.Count == 0 &&

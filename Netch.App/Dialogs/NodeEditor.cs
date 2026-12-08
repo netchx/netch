@@ -896,7 +896,7 @@ internal static class NodeEditor
                 echBox = Field("ECH", server.EchConfigList, s => server.EchConfigList = s);
                 echQueryBox = Options("ECH Force Query", server.EchForceQuery, s => server.EchForceQuery = s, Constants.EchForceQuerys.ToArray());
             }
-            else if (protocol is EConfigType.TrustTunnel or EConfigType.Hysteria2)
+            else if (protocol == EConfigType.TrustTunnel || ServerValidator.SupportsStaticEch(protocol))
             {
                 echBox = Field("ECH", server.EchConfigList, s => server.EchConfigList = s);
             }
@@ -921,7 +921,7 @@ internal static class NodeEditor
                 if (shortIdBox != null) Show(shortIdBox, reality);
                 if (spiderXBox != null) Show(spiderXBox, reality && (xhttp || !string.IsNullOrEmpty(server.SpiderX)));
                 if (mldsaBox != null) Show(mldsaBox, reality && (xhttp || !string.IsNullOrEmpty(server.Mldsa65Verify)));
-                if (echBox != null) Show(echBox, tlsOnly && (xhttp || protocol is EConfigType.TrustTunnel or EConfigType.Hysteria2 || !string.IsNullOrEmpty(server.EchConfigList)));
+                if (echBox != null) Show(echBox, tlsOnly);
                 if (echQueryBox != null) Show(echQueryBox, tlsOnly && (xhttp || !string.IsNullOrEmpty(server.EchForceQuery)));
                 if (vlessFlowBox != null) Show(vlessFlowBox, secure && net is "tcp" or "raw");
             }

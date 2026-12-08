@@ -579,6 +579,88 @@ public class CoreConfigAndValidation
     }
 
     [TestMethod]
+    public void StaticEchSurvivesTrojanImportAndBothTlsConfigBuilders()
+    {
+        var uri = $"trojan://pw@node.example:443?security=tls&ech={Uri.EscapeDataString(HysteriaEchConfig)}&echForceQuery=full";
+        var node = ShareLink.ParseText(uri).Single();
+        Assert.IsInstanceOfType<TrojanServer>(node);
+        Assert.AreEqual(HysteriaEchConfig, node.EchConfigList);
+        Assert.AreEqual("full", node.EchForceQuery);
+        Assert.AreEqual(HysteriaEchConfig, ShareLink.ParseText(ShareLink.GetShareLink(node)).Single().EchConfigList);
+        Assert.AreEqual("mihomo", CoreSelector.GetCoreDisplayName(node));
+
+        var yaml = $"""
+            proxies:
+              - name: ech-trojan
+                type: trojan
+                server: node.example
+                port: 443
+                password: pw
+                ech-opts:
+                  enable: true
+                  config: {HysteriaEchConfig}
+            """;
+        var clash = ShareLink.ParseText(yaml).Single();
+        Assert.AreEqual(HysteriaEchConfig, clash.EchConfigList);
+        ServerEditorHelper.PrepareForSave(clash);
+        Assert.IsNull(ServerValidator.Validate(clash));
+
+        Server[] nodes =
+        [
+            node, clash,
+            new VMessServer { Password = Uuid, MuxEnabled = false },
+            new VLESSServer { Password = Uuid, MuxEnabled = false },
+            new Hysteria2Server { Password = "pw" },
+            new TUICServer { Username = Uuid, Password = "pw" },
+            new AnyTLSServer { Password = "pw" }
+        ];
+        foreach (var server in nodes)
+        {
+            server.Address = "node.example";
+            server.Port = 443;
+            server.StreamSecurity = "tls";
+            server.EchConfigList = HysteriaEchConfig;
+            Assert.AreEqual(HysteriaEchConfig, ShareLink.ParseText(ShareLink.GetShareLink(server)).Single().EchConfigList);
+            using var mihomo = BuildMihomoJson(server);
+            var opts = mihomo.RootElement.GetProperty("proxies")[0].GetProperty("ech-opts");
+            Assert.IsTrue(opts.GetProperty("enable").GetBoolean());
+            Assert.AreEqual(HysteriaEchConfig, opts.GetProperty("config").GetString());
+            using var singbox = BuildSingboxJson(server);
+            var ech = singbox.RootElement.GetProperty("outbounds")[0].GetProperty("tls").GetProperty("ech");
+            Assert.IsTrue(ech.GetProperty("enabled").GetBoolean());
+            var pem = string.Join("\n", ech.GetProperty("config").EnumerateArray().Select(line => line.GetString()));
+            Assert.AreEqual(PemEncoding.WriteString("ECH CONFIGS", Convert.FromBase64String(HysteriaEchConfig)), pem);
+        }
+
+        node.Cert = SelfSignedPem.Value;
+        Assert.AreEqual("sing-box", CoreSelector.GetCoreDisplayName(node));
+        using var certificateConfig = BuildSingboxJson(node);
+        Assert.IsTrue(certificateConfig.RootElement.GetProperty("outbounds")[0].GetProperty("tls").TryGetProperty("ech", out _));
+    }
+
+    [TestMethod]
+    public void StaticEchDoesNotDiscardUnsupportedOrDisabledConfigurations()
+    {
+        var node = new TrojanServer { Address = "node.example", Port = 443, Password = "pw", StreamSecurity = "tls", EchForceQuery = "full" };
+        using var mihomo = BuildMihomoJson(node);
+        Assert.IsFalse(mihomo.RootElement.GetProperty("proxies")[0].TryGetProperty("ech-opts", out _));
+        using var singbox = BuildSingboxJson(node);
+        Assert.IsFalse(singbox.RootElement.GetProperty("outbounds")[0].GetProperty("tls").TryGetProperty("ech", out _));
+
+        node.EchConfigList = "https://dns.example/dns-query";
+        Assert.ThrowsExactly<MessageException>(() => InvokeMihomoBuild(node));
+        Assert.ThrowsExactly<MessageException>(() => InvokeSingboxBuild(node));
+        node.EchConfigList = HysteriaEchConfig;
+        node.EchForceQuery = "invalid";
+        Assert.ThrowsExactly<MessageException>(() => InvokeMihomoBuild(node));
+        Assert.ThrowsExactly<MessageException>(() => InvokeSingboxBuild(node));
+
+        var vless = new VLESSServer { Address = "node.example", Port = 443, Password = Uuid, StreamSecurity = "none", EchConfigList = HysteriaEchConfig, MuxEnabled = false };
+        Assert.ThrowsExactly<MessageException>(() => InvokeMihomoBuild(vless));
+        Assert.ThrowsExactly<MessageException>(() => InvokeSingboxBuild(vless));
+    }
+
+    [TestMethod]
     public void GeneratedConfigsPassCoreSchemaChecksWhenBinariesExist()
     {
         var repoRoot = FindRepoRoot();
@@ -597,8 +679,12 @@ public class CoreConfigAndValidation
             {
                 var mihomoServers = new Server[]
                 {
+                    new TrojanServer { Address = "127.0.0.1", Port = 443, Password = "pw", Network = "tcp", StreamSecurity = "tls", EchConfigList = HysteriaEchConfig, EchForceQuery = "full" },
+                    new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "tcp", StreamSecurity = "tls", EchConfigList = HysteriaEchConfig, MuxEnabled = false },
+                    new VMessServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "tcp", StreamSecurity = "tls", EchConfigList = HysteriaEchConfig, MuxEnabled = false },
                     new TUICServer { Address = "127.0.0.1", Port = 443, Username = Uuid, Password = "pw", ProtoExtra = { CongestionControl = "bbr", TuicUdpRelayMode = "quic", TuicReduceRtt = true, TuicDisableSni = true } },
-                    new AnyTLSServer { Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { AnyTlsIdleSessionCheckIntervalSeconds = 20, AnyTlsIdleSessionTimeoutSeconds = 45, AnyTlsMinIdleSession = 2 } },
+                    new TUICServer { Address = "127.0.0.1", Port = 443, Username = Uuid, Password = "pw", EchConfigList = HysteriaEchConfig },
+                    new AnyTLSServer { Address = "127.0.0.1", Port = 443, Password = "pw", EchConfigList = HysteriaEchConfig, ProtoExtra = { AnyTlsIdleSessionCheckIntervalSeconds = 20, AnyTlsIdleSessionTimeoutSeconds = 45, AnyTlsMinIdleSession = 2 } },
                     new Hysteria2Server { Address = "127.0.0.1", Port = 443, Password = "pw", CertSha = new string('a', 64), EchConfigList = HysteriaEchConfig, ProtoExtra = { Obfs = "gecko", SalamanderPass = "obfs-pw", GeckoMinPacketSize = "128", GeckoMaxPacketSize = "512", Ports = "443,5000-6000", HopInterval = "15", HopIntervalMax = "30", BbrProfile = "standard" } },
                     new ShadowsocksServer { Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { SsMethod = "aes-128-gcm", Uot = true, SsPlugin = "v2ray-plugin", SsPluginOptions = "mode=websocket;mux=1;tls" } },
                     new WireGuardServer { Address = "127.0.0.1", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32", WgReserved = "1,2,3" } },
@@ -627,8 +713,12 @@ public class CoreConfigAndValidation
             {
                 var singboxServers = new Server[]
                 {
+                    new TrojanServer { Address = "127.0.0.1", Port = 443, Password = "pw", Network = "tcp", StreamSecurity = "tls", Cert = pem, EchConfigList = HysteriaEchConfig, EchForceQuery = "full" },
+                    new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "tcp", StreamSecurity = "tls", EchConfigList = HysteriaEchConfig, MuxEnabled = false },
+                    new VMessServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "tcp", StreamSecurity = "tls", EchConfigList = HysteriaEchConfig, MuxEnabled = false },
                     new TUICServer { Address = "127.0.0.1", Port = 443, Username = Uuid, Password = "pw", Cert = pem, ProtoExtra = { CongestionControl = "bbr", TuicUdpRelayMode = "quic", TuicReduceRtt = true, TuicDisableSni = true } },
-                    new AnyTLSServer { Address = "127.0.0.1", Port = 443, Password = "pw", Fingerprint = "chrome", ProtoExtra = { AnyTlsIdleSessionCheckIntervalSeconds = 20, AnyTlsIdleSessionTimeoutSeconds = 45, AnyTlsMinIdleSession = 2 } },
+                    new TUICServer { Address = "127.0.0.1", Port = 443, Username = Uuid, Password = "pw", EchConfigList = HysteriaEchConfig },
+                    new AnyTLSServer { Address = "127.0.0.1", Port = 443, Password = "pw", Fingerprint = "chrome", EchConfigList = HysteriaEchConfig, ProtoExtra = { AnyTlsIdleSessionCheckIntervalSeconds = 20, AnyTlsIdleSessionTimeoutSeconds = 45, AnyTlsMinIdleSession = 2 } },
                     new Hysteria2Server { Address = "127.0.0.1", Port = 443, Password = "pw", Cert = pem, EchConfigList = HysteriaEchConfig, ProtoExtra = { Obfs = "gecko", SalamanderPass = "obfs-pw", GeckoMinPacketSize = "128", GeckoMaxPacketSize = "512", Ports = "443,5000-6000", HopInterval = "15", HopIntervalMax = "30", BbrProfile = "standard" } },
                     new NaiveServer { Address = "127.0.0.1", Port = 443, Username = "u", Password = "p", ProtoExtra = { NaiveQuic = true, CongestionControl = "bbr2", InsecureConcurrency = 2, Uot = true } },
                     new WireGuardServer { Address = "127.0.0.1", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32", WgReserved = "1,2,3" } },
