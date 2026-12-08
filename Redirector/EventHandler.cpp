@@ -769,6 +769,45 @@ namespace
 		}
 	}
 
+	bool TryGetUdpEndpointMeta(ENDPOINT_ID id, shared_ptr<UdpEndpointMeta>& meta)
+	{
+		lock_guard<mutex> lg(g_udpMetaLock);
+		auto it = g_udpMeta.find(id);
+		if (it == g_udpMeta.end())
+		{
+			NF_UDP_CONN_INFO info{};
+			if (nf_getUDPConnInfo(id, &info) != NF_STATUS_SUCCESS)
+				return false;
+			if (info.processId == 0 || info.processId == 4 || info.processId == CurrentID)
+			{
+				nf_udpDisableFiltering(id);
+				return true;
+			}
+			it = g_udpMeta.emplace(id, ClassifyUdpEndpoint(info.processId)).first;
+		}
+		if (it->second->generation != g_cacheGeneration.load())
+		{
+			const auto previous = it->second;
+			it->second = ClassifyUdpEndpoint(previous->pid);
+			if (previous->isHandledProcess &&
+				(!it->second->isHandledProcess || previous->matchedRule != it->second->matchedRule ||
+				 previous->ruleSource != it->second->ruleSource || previous->parentName != it->second->parentName))
+			{
+				RemoveUdpContext(id);
+				ConnectionTracker::CloseUdpEndpoint(id, "Process rules updated");
+			}
+		}
+		meta = it->second;
+		return true;
+	}
+
+
+	bool ShouldRedirectUdpDns(const UdpEndpointMeta& meta)
+	{
+		return filterDNS.load() && !meta.bypass &&
+			(meta.isHandledProcess || !dnsOnly.load());
+	}
+
 }
 
 void eh_clearProcessCache()
@@ -1182,9 +1221,7 @@ void udpCreated(ENDPOINT_ID id, PNF_UDP_CONN_INFO info)
 		lock_guard<mutex> lg(g_udpMetaLock);
 		g_udpMeta[id] = meta;
 	}
-	// Keep filtering existing sockets so hot process rules can take effect.
-	if (udpEnabled && meta->isHandledProcess)
-		GetOrCreateUdpContext(id, *meta);
+	// Keep filtering for hot rules; allocate a relay only on the first proxied send.
 }
 
 void udpConnectRequest(ENDPOINT_ID id, PNF_UDP_CONN_REQUEST info)
@@ -1208,41 +1245,17 @@ void udpSend(ENDPOINT_ID id, const unsigned char* target, const char* buffer, in
 		return;
 
 	shared_ptr<UdpEndpointMeta> meta;
+	if (!TryGetUdpEndpointMeta(id, meta))
+		return;
+	if (!meta)
 	{
-		lock_guard<mutex> lg(g_udpMetaLock);
-		auto it = g_udpMeta.find(id);
-		if (it == g_udpMeta.end())
-		{
-			NF_UDP_CONN_INFO info{};
-			if (nf_getUDPConnInfo(id, &info) != NF_STATUS_SUCCESS)
-				return;
-			if (info.processId == 0 || info.processId == 4 || info.processId == CurrentID)
-			{
-				nf_udpDisableFiltering(id);
-				nf_udpPostSend(id, target, buffer, length, options);
-				return;
-			}
-			it = g_udpMeta.emplace(id, ClassifyUdpEndpoint(info.processId)).first;
-		}
-		if (it->second->generation != g_cacheGeneration.load())
-		{
-			const auto previous = it->second;
-			it->second = ClassifyUdpEndpoint(previous->pid);
-			if (previous->isHandledProcess &&
-				(!it->second->isHandledProcess || previous->matchedRule != it->second->matchedRule ||
-				 previous->ruleSource != it->second->ruleSource || previous->parentName != it->second->parentName))
-			{
-				RemoveUdpContext(id);
-				ConnectionTracker::CloseUdpEndpoint(id, "Process rules updated");
-			}
-		}
-		meta = it->second;
+		nf_udpPostSend(id, target, buffer, length, options);
+		return;
 	}
 
 	if (DNSHandler::IsDNS((PSOCKADDR_IN6)target))
 	{
-		const bool redirectDns = filterDNS.load() && !meta->bypass &&
-			(meta->isHandledProcess || !dnsOnly.load());
+		const bool redirectDns = ShouldRedirectUdpDns(*meta);
 		const bool proxiedDns = redirectDns && dnsProx.load();
 		if (redirectDns)
 		{
@@ -1449,6 +1462,30 @@ void udpCanReceive(ENDPOINT_ID id)
 
 void udpReceive(ENDPOINT_ID id, const unsigned char* target, const char* buffer, int length, PNF_UDP_OPTIONS options)
 {
+	if (target == nullptr || length < 0)
+		return;
+	const auto* address = reinterpret_cast<const sockaddr*>(target);
+	if (address->sa_family != AF_INET && address->sa_family != AF_INET6)
+		return;
+
+	shared_ptr<UdpEndpointMeta> meta;
+	if (!TryGetUdpEndpointMeta(id, meta))
+		return;
+	if (meta)
+	{
+		if (DNSHandler::IsDNS((PSOCKADDR_IN6)target))
+		{
+			if (ShouldRedirectUdpDns(*meta))
+				return;
+		}
+		else if (filterUDP.load() && meta->isHandledProcess)
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			if (EvaluateIpFilter(address, bypassIpList, handleIpList).action == IpFilterAction::Proxy)
+				return;
+		}
+	}
+	// SOCKS and intercepted DNS replies are injected directly by their handlers.
 	nf_udpPostReceive(id, target, buffer, length, options);
 }
 

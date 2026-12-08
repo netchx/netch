@@ -816,6 +816,35 @@ namespace
 		t4->sin_port = htons(echoPort);
 
 		const char msg[] = "hello-udp-iocp";
+		const auto* targetBytes = reinterpret_cast<const unsigned char*>(&target);
+		const int msgLen = static_cast<int>(sizeof(msg) - 1);
+
+		// Direct inbound datagrams follow the same process, IP and DNS rules as sends.
+		CHECK(!eh_closeUdpFlow(101, 0));
+		udpReceive(101, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_udpReceives.empty());
+		}
+		CHECK(aio_dial(AIO_BYPIP, const_cast<LPWSTR>(L"127.0.0.1/32")) == TRUE);
+		udpReceive(101, targetBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_CLRIP, const_cast<LPWSTR>(L"")) == TRUE);
+		CHECK(aio_dial(AIO_FILTERUDP, const_cast<LPWSTR>(L"false")) == TRUE);
+		udpReceive(101, targetBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_FILTERUDP, const_cast<LPWSTR>(L"true")) == TRUE);
+		SOCKADDR_IN6 dnsTarget = target;
+		reinterpret_cast<SOCKADDR_IN*>(&dnsTarget)->sin_port = htons(53);
+		const auto* dnsBytes = reinterpret_cast<const unsigned char*>(&dnsTarget);
+		udpReceive(101, dnsBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_FILTERDNS, const_cast<LPWSTR>(L"true")) == TRUE);
+		udpReceive(101, dnsBytes, msg, msgLen, opts);
+		CHECK(aio_dial(AIO_FILTERDNS, const_cast<LPWSTR>(L"false")) == TRUE);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_udpReceives.size() == 3);
+			g_udpReceives.clear();
+		}
+		CHECK(!eh_closeUdpFlow(101, 0));
 		const auto t0 = chrono::steady_clock::now();
 		udpSend(101, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
 		const auto elapsedMs = chrono::duration_cast<chrono::milliseconds>(chrono::steady_clock::now() - t0).count();
@@ -832,15 +861,22 @@ namespace
 
 		// Missing creation metadata is recovered from the driver; unknown endpoints stay filtered.
 		udpCreated(103, nullptr);
+		udpReceive(103, targetBytes, msg, msgLen, opts);
 		udpSend(103, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
 		{
 			lock_guard<mutex> lg(g_mockLock);
 			CHECK(g_disabledUdpEndpoints.empty());
 			CHECK(g_directUdpSends == 0);
+			CHECK(g_udpReceives.size() == 1);
 			g_udpReceives.clear();
 			g_mockUdpInfo.emplace(103, info);
 		}
-		udpSend(103, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
+		udpReceive(103, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_udpReceives.empty());
+		}
+		udpSend(103, targetBytes, msg, msgLen, opts);
 		{
 			unique_lock<mutex> ul(g_mockLock);
 			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
@@ -856,9 +892,12 @@ namespace
 		udpSend(101, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
 		udpCreated(102, &info);
 		udpSend(102, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
+		udpReceive(101, targetBytes, msg, msgLen, opts);
+		udpReceive(102, targetBytes, msg, msgLen, opts);
 		{
 			lock_guard<mutex> lg(g_mockLock);
 			CHECK(g_directUdpSends == 2);
+			CHECK(g_udpReceives.size() == 3);
 			g_directUdpSends = 0;
 			g_udpReceives.clear();
 		}
@@ -866,7 +905,12 @@ namespace
 		CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")) == TRUE);
 		CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L"game\\.exe$")) == TRUE);
 		CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")) == TRUE);
-		udpSend(102, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
+		udpReceive(102, targetBytes, msg, msgLen, opts);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(g_udpReceives.empty());
+		}
+		udpSend(102, targetBytes, msg, msgLen, opts);
 		{
 			unique_lock<mutex> ul(g_mockLock);
 			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
@@ -874,10 +918,30 @@ namespace
 			CHECK(g_directUdpSends == 0);
 		}
 
-		// Relay capacity exhaustion must never disable filtering or post a direct send.
+		// Idle sockets must not consume any of the 1024 relay contexts.
 		for (ENDPOINT_ID eid = 1000; eid < 1000 + 1030; ++eid)
+		{
 			udpCreated(eid, &info);
-		udpSend(2029, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
+			CHECK(!eh_closeUdpFlow(eid, 0));
+		}
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_udpReceives.clear();
+		}
+		udpSend(2029, targetBytes, msg, msgLen, opts);
+		{
+			unique_lock<mutex> ul(g_mockLock);
+			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
+			CHECK(g_udpReceives[0].id == 2029);
+		}
+		udpClosed(2029, &info);
+		udpCreated(2029, &info);
+
+		// Only sockets with actual proxy sends consume slots; overflow stays filtered.
+		for (ENDPOINT_ID eid = 1000; eid < 2023; ++eid)
+			udpSend(eid, targetBytes, msg, msgLen, opts);
+		udpSend(2029, targetBytes, msg, msgLen, opts);
+		CHECK(!eh_closeUdpFlow(2029, 0));
 		{
 			lock_guard<mutex> lg(g_mockLock);
 			CHECK(g_disabledUdpEndpoints.empty());
@@ -890,13 +954,8 @@ namespace
 
 		// A previously capacity-limited endpoint can resume proxying when a slot is freed.
 		udpClosed(102, &info);
-		udpSend(2029, reinterpret_cast<const unsigned char*>(&target), msg, static_cast<int>(sizeof(msg) - 1), opts);
-		{
-			unique_lock<mutex> ul(g_mockLock);
-			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
-			CHECK(g_udpReceives[0].id == 2029);
-			CHECK(g_directUdpSends == 0);
-		}
+		udpSend(2029, targetBytes, msg, msgLen, opts);
+		CHECK(eh_closeUdpFlow(2029, 0));
 		udpClosed(2029, &info);
 		udpClosed(101, &info);
 		aio_free();
