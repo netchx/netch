@@ -1,8 +1,12 @@
 blank_issues_enabled: false
 contact_links:
-  - name: 安装与依赖 / Setup & requirements
-    url: https://github.com/netchx/netch/blob/v2/README.md#%E5%AE%89%E8%A3%85%E4%B8%8E%E7%8E%AF%E5%A2%83%E4%BE%9D%E8%B5%96
-    about: 查看 Windows 要求、发行包和运行依赖。 / Check Windows requirements, release packages, and dependencies.
+  - name: 安装与使用文档 / Setup & usage docs
+    url: https://netchx.github.io/guide/
+    about: 查看安装步骤、工作模式、支持协议与运行依赖。 / Setup, modes, supported protocols, and requirements.
+
+  - name: 常见问题 / FAQ
+    url: https://netchx.github.io/guide/faq.html
+    about: 查看权限、启动失败与反作弊兼容性说明。 / Permissions, startup failures, and anti-cheat compatibility.
 
   - name: 使用问答 / Telegram group
     url: https://t.me/netch_group

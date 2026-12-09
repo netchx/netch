@@ -20,6 +20,13 @@
 </p>
 
 <p align="center">
+  <a href="https://netchx.github.io/">官网</a> ·
+  <a href="https://netchx.github.io/guide/">文档</a> ·
+  <a href="https://netchx.github.io/download.html">下载</a> ·
+  <a href="https://netchx.github.io/changelog.html">更新日志</a>
+</p>
+
+<p align="center">
   <a href="#快速开始">快速开始</a> ·
   <a href="#核心特性">核心特性</a> ·
   <a href="#工作模式">工作模式</a> ·
@@ -110,7 +117,7 @@
 
 ## 快速开始
 
-1. 从 [Releases](https://github.com/NetchX/Netch/releases) 下载对应发行包，解压后运行 `Netch.App.exe`。
+1. 从 [官网下载页](https://netchx.github.io/download.html) 选择发行包（或在 [Releases](https://github.com/NetchX/Netch/releases) 查看所有版本），解压后运行 `Netch.App.exe`。
 2. 通过首次向导或在「节点」页导入订阅、Clash YAML 或剪贴板 URI 并测速。
 3. 在「场景」页选择模式与节点，点击卡片即可开始加速。
 

@@ -75,8 +75,10 @@ public sealed partial class AboutPage : Page
             VerticalAlignment = VerticalAlignment.Center };
         var check = new HyperlinkButton { Content = T("Check for updates", "检查更新"), Padding = new Thickness(2, 0, 2, 0), Height = 30, MinHeight = 0 };
         check.Click += (_, _) => App.MainWindow?.Navigate("Downloads", "check");
-        var links = Center(Row(Link("GitHub", UpdateChecker.ProjectUrl), Link(T("Telegram group", "Telegram 群组"), "https://t.me/netch_group"),
-            Link(T("Report an issue", "问题反馈"), UpdateChecker.ProjectUrl + "/issues"), Link(T("FAQ", "常见问题"), UpdateChecker.ProjectUrl + "/wiki")));
+        var links = Center(Row(Link("GitHub", UpdateChecker.ProjectUrl), Link(T("Website", "官网"), "https://netchx.github.io/"),
+            Link(T("Telegram group", "Telegram 群组"), "https://t.me/netch_group"),
+            Link(T("Report an issue", "问题反馈"), UpdateChecker.ProjectUrl + "/issues"),
+            Link(T("FAQ", "常见问题"), "https://netchx.github.io/guide/faq.html")));
         links.Margin = new Thickness(0, 7, 0, 0);
         var heading = Stack(logo, Center(Text("Netch", 26, true)),
             Center(Row(version, Caption(RuntimeInformation.ProcessArchitecture.ToString().ToLowerInvariant() + " · " +

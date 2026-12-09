@@ -20,6 +20,13 @@
 </p>
 
 <p align="center">
+  <a href="https://netchx.github.io/en/">Website</a> ·
+  <a href="https://netchx.github.io/en/guide/">Docs</a> ·
+  <a href="https://netchx.github.io/en/download.html">Download</a> ·
+  <a href="https://netchx.github.io/en/changelog.html">Changelog</a>
+</p>
+
+<p align="center">
   <a href="#quick-start">Quick Start</a> ·
   <a href="#features">Features</a> ·
   <a href="#modes">Modes</a> ·
@@ -110,7 +117,7 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 
 ## Quick Start
 
-1. Download the release package from [Releases](https://github.com/NetchX/Netch/releases), extract the full archive, and run `Netch.App.exe`.
+1. Choose a package on the [website download page](https://netchx.github.io/en/download.html) (or browse all versions under [Releases](https://github.com/NetchX/Netch/releases)), extract the full archive, and run `Netch.App.exe`.
 2. Use the first-run wizard or open the **Nodes** page to import a subscription, Clash YAML, or clipboard URI, then run a latency test.
 3. Open the **Scenes** page, select a mode and node, and click the Scene card to start accelerating.
 

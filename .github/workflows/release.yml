@@ -205,6 +205,8 @@ jobs:
             "| ``$scPkg.7z`` | ``$sc7zHash`` |"
             "| ``$fddPkg.7z`` | ``$fdd7zHash`` |"
             ''
+            '[官网 / Website](https://netchx.github.io/) · [文档 / Docs](https://netchx.github.io/guide/) · [常见问题 / FAQ](https://netchx.github.io/guide/faq.html)'
+            ''
             '[![](https://img.shields.io/badge/Telegram-Channel-blue)](https://t.me/netch_channel) [![](https://img.shields.io/badge/Telegram-Group-green)](https://t.me/netch_group)'
           )
 
