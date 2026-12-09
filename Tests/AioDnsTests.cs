@@ -133,12 +133,24 @@ public class AioDnsTests
             await File.WriteAllTextAsync(rulesPath, "cn-test.example.\n");
 
             // Mock China upstream listening on same loopback port for both UDP (returns TC=1) and TCP (returns full answer).
+            using var chinaTcp = new TcpListener(IPAddress.Loopback, 0);
             using var chinaUdp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            chinaUdp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-            var chinaPort = (ushort)((IPEndPoint)chinaUdp.LocalEndPoint!).Port;
-
-            using var chinaTcp = new TcpListener(IPAddress.Loopback, chinaPort);
-            chinaTcp.Start();
+            // A port assigned by one protocol may be reserved or already in use by the other.
+            for (var attempt = 1; ; attempt++)
+            {
+                chinaTcp.Start();
+                try
+                {
+                    chinaUdp.Bind(chinaTcp.LocalEndpoint);
+                    break;
+                }
+                catch (SocketException e) when (attempt < 10 &&
+                    e.SocketErrorCode is SocketError.AccessDenied or SocketError.AddressAlreadyInUse)
+                {
+                    chinaTcp.Stop();
+                }
+            }
+            var chinaPort = (ushort)((IPEndPoint)chinaTcp.LocalEndpoint).Port;
 
             using var serverCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
             var udpCalls = 0;
