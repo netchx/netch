@@ -39,7 +39,9 @@ public sealed class SingboxController : Guard, IServerController
         if (CoreSelector.UsesXhttp(server))
             throw new MessageException(i18N.Translate("XHTTP nodes require Xray."));
 
-        var config = BuildConfig(server);
+        var address = await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS)
+            ?? throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
+        var config = BuildConfig(server, address.ToString());
         var configPath = Path.Combine(Global.NetchDir, Constants.TempConfig);
         Directory.CreateDirectory(Path.Combine(Global.NetchDir, "data"));
         await using (var fileStream = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read))
@@ -68,17 +70,14 @@ public sealed class SingboxController : Guard, IServerController
 
     protected override void OnStartFailed() { }
 
-    private Dictionary<string, object?> BuildConfig(Server server)
+    private static object BuildLocalDnsConfig() =>
+        new { servers = new[] { new { type = "local", tag = "bootstrap" } } };
+
+    private Dictionary<string, object?> BuildConfig(Server server, string? serverAddress)
     {
-        var builtOutbounds = BuildOutbounds(server);
+        var builtOutbounds = BuildOutbounds(server, serverAddress: serverAddress);
         var direct = new Dictionary<string, object?> { ["type"] = "direct", ["tag"] = "direct" };
         var endpoint = server.ConfigType is EConfigType.MASQUE or EConfigType.WireGuard;
-        var resolver = new Dictionary<string, object?> { ["type"] = "local", ["tag"] = "bootstrap" };
-        if (IPAddress.TryParse(Global.Settings.OutboundDNS, out var dnsAddress))
-        {
-            resolver["type"] = "udp";
-            resolver["server"] = dnsAddress.ToString();
-        }
         var config = new Dictionary<string, object?>
         {
             ["log"] = new Dictionary<string, object?>
@@ -96,7 +95,7 @@ public sealed class SingboxController : Guard, IServerController
                     ["listen_port"] = this.Socks5LocalPort ?? Global.Settings.Socks5LocalPort
                 }
             },
-            ["dns"] = new { servers = new[] { resolver } },
+            ["dns"] = BuildLocalDnsConfig(),
             ["outbounds"] = endpoint ? new[] { direct } : builtOutbounds.Append(direct).ToArray(),
             ["route"] = new Dictionary<string, object?>
             {
@@ -139,12 +138,6 @@ public sealed class SingboxController : Guard, IServerController
         ushort listenPort,
         string secret)
     {
-        var resolver = new Dictionary<string, object?> { ["type"] = "local", ["tag"] = "bootstrap" };
-        if (IPAddress.TryParse(Global.Settings.OutboundDNS, out var dnsAddress))
-        {
-            resolver["type"] = "udp";
-            resolver["server"] = dnsAddress.ToString();
-        }
 
         var endpoints = new List<Dictionary<string, object?>>();
         var outbounds = new List<Dictionary<string, object?>>();
@@ -179,7 +172,7 @@ public sealed class SingboxController : Guard, IServerController
                     }).ToArray()
                 }
             },
-            ["dns"] = new { servers = new[] { resolver } },
+            ["dns"] = BuildLocalDnsConfig(),
             ["outbounds"] = outbounds,
             ["route"] = new Dictionary<string, object?>
             {

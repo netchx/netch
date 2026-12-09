@@ -96,9 +96,7 @@ public sealed class ExternalCliController : Guard, IServerController
             if (CustomCoreHelper.Validate(_customCore) is { } validationError)
                 throw new MessageException(i18N.Translate(validationError));
 
-            var upstream = (IPAddress.TryParse(Global.Settings.OutboundDNS, out var dns)
-                    ? await DnsUtils.LookupAsync(server.Address, dns: dns.ToString(), useCache: false)
-                    : null)
+            var upstream = await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS)
                 ?? await DnsUtils.LookupAsync(server.Address)
                 ?? throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
 

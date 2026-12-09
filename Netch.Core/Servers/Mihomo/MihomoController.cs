@@ -36,10 +36,7 @@ public sealed class MihomoController : Guard, IServerController
     {
         var address = this.LocalAddress();
         var port = this.Socks5LocalPort();
-        // MainController primes the system DNS cache before starting the proxy.
-        var upstream = (IPAddress.TryParse(Global.Settings.OutboundDNS, out var dns)
-                ? await DnsUtils.LookupAsync(server.Address, dns: dns.ToString(), useCache: false)
-                : null)
+        var upstream = await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS)
             ?? await DnsUtils.LookupAsync(server.Address)
             ?? throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
         var config = MihomoConfig.Build(server, upstream.ToString(), address, port);

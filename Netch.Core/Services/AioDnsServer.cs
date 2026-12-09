@@ -649,7 +649,7 @@ public sealed class AioDnsServer : IAsyncDisposable
         }
     }
 
-    private sealed class AioDnsUpstreamClient : IDisposable
+    internal sealed class AioDnsUpstreamClient : IDisposable
     {
         private readonly IReadOnlyList<IPAddress>? _bootstrapIps;
         private readonly SocksServer? _socks5Proxy;
@@ -844,7 +844,7 @@ public sealed class AioDnsServer : IAsyncDisposable
             if (IPAddress.TryParse(normalizedHost, out var literal))
                 return [literal];
 
-            var ips = await DnsUtils.LookupAllAsync(normalizedHost, dns: Global.Settings.OutboundDNS, timeout: 3000, ct: ct);
+            var ips = await DnsUtils.LookupAllAsync(normalizedHost, timeout: 3000, ct: ct);
             if (ips.Length == 0)
                 throw new SocketException((int)SocketError.HostNotFound);
 
@@ -880,7 +880,7 @@ public sealed class AioDnsServer : IAsyncDisposable
         };
         var proxyIp = IPAddress.TryParse(proxyHost, out var parsedIp)
             ? parsedIp
-            : (await DnsUtils.LookupAllAsync(proxyHost, timeout: 3000, dns: Global.Settings.OutboundDNS, ct: ct)).FirstOrDefault()
+            : (await DnsUtils.LookupAllAsync(proxyHost, timeout: 3000, ct: ct)).FirstOrDefault()
               ?? throw new SocketException((int)SocketError.HostNotFound);
 
         var socket = new Socket(proxyIp.AddressFamily, SocketType.Stream, ProtocolType.Tcp) { NoDelay = true };

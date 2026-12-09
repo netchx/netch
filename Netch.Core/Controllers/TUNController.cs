@@ -259,8 +259,7 @@ public class TUNController : IModeController
                 ? parsedOther
                 : throw new MessageException($"Invalid AioDNS international upstream: {Global.Settings.AioDNS.OtherDNS}");
 
-            // Resolve DNS upstream hostnames before mutating the system route table
-            // so OutboundDNS queries are not caught by 0.0.0.0/0 handle rules.
+            // Resolve AioDNS upstream hostnames before mutating the system route table.
             chinaBootstrapIps = await ResolveEndpointIpsAsync(chinaEndpoint, _outbound6.HasValue, "AioDNS domestic");
 
             if (otherEndpoint.Transport is DnsTransport.Https or DnsTransport.Tls or DnsTransport.Tcp && _socksServer != null)
@@ -370,7 +369,7 @@ public class TUNController : IModeController
             return [literalIp];
         }
 
-        var resolved = await DnsUtils.LookupAllAsync(endpoint.Host, dns: Global.Settings.OutboundDNS, timeout: 3000, useCache: false);
+        var resolved = await DnsUtils.LookupAllAsync(endpoint.Host, timeout: 3000, useCache: false);
         var routable = resolved
             .Where(ip => ip.AddressFamily == AddressFamily.InterNetwork ||
                          (ip.AddressFamily == AddressFamily.InterNetworkV6 && allowIPv6))

@@ -1,4 +1,4 @@
-﻿using System.Net;
+using System.Net;
 using Netch.Enums;
 using Netch.Manager;
 using Netch.Models;
@@ -10,28 +10,17 @@ namespace Netch.Servers;
 
 public static class V2rayConfigUtils
 {
-    public static V2rayConfig GenerateClientConfig(Server server, string listen, ushort port)
+    public static V2rayConfig GenerateClientConfig(Server server, string listen, ushort port, string? serverAddress = null)
     {
         var v2rayConfig = new V2rayConfig();
         v2rayConfig.log = new Log4Ray
         {
             loglevel = Constants.LogLevels[2]
         };
-        v2rayConfig.dns = new Dns4Ray()
-        {
-            servers = [
-                new DnsServer4Ray
-                {
-                    address = Global.Settings.OutboundDNS,
-                    domains = [$"domain:{server.Address}"],
-                    skipFallback = true
-                }
-            ]
-
-        };
+        v2rayConfig.dns = new Dns4Ray { servers = ["localhost"] };
         v2rayConfig.inbounds = [GenerateInbound(listen, port)];
 
-        v2rayConfig.outbounds = [GenerateOutbound(server)];
+        v2rayConfig.outbounds = [GenerateOutbound(server, serverAddress: serverAddress)];
 
 
         return v2rayConfig;
@@ -51,26 +40,6 @@ public static class V2rayConfigUtils
         ushort listenPort,
         string secret)
     {
-        var domains = entries
-            .Select(e => e.Server.Address)
-            .Where(address => !string.IsNullOrWhiteSpace(address))
-            .Select(address => $"domain:{address}")
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .ToList();
-
-        var hasOutboundDns = !string.IsNullOrWhiteSpace(Global.Settings.OutboundDNS);
-        var dnsServers = new List<object>();
-        if (hasOutboundDns)
-        {
-            dnsServers.Add(new DnsServer4Ray
-            {
-                address = Global.Settings.OutboundDNS,
-                domains = domains.Count > 0 ? domains : null,
-                skipFallback = false
-            });
-        }
-        dnsServers.Add("localhost");
-
         var v2rayConfig = new V2rayConfig
         {
             log = new Log4Ray
@@ -79,7 +48,7 @@ public static class V2rayConfigUtils
             },
             dns = new Dns4Ray
             {
-                servers = dnsServers
+                servers = ["localhost"]
             },
             inbounds =
             [

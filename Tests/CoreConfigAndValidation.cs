@@ -796,7 +796,7 @@ public class CoreConfigAndValidation
             controller.LocalAddress = "127.0.0.1";
             controller.Socks5LocalPort = 19081;
             return typeof(SingboxController).GetMethod("BuildConfig", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(controller, [server])!;
+                .Invoke(controller, [server, null])!;
         }
         catch (TargetInvocationException ex) when (ex.InnerException != null)
         {

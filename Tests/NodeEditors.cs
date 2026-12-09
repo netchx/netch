@@ -757,7 +757,7 @@ public class NodeEditors
             var controller = (SingboxController)RuntimeHelpers.GetUninitializedObject(typeof(SingboxController));
             controller.LocalAddress = "127.0.0.1";
             controller.Socks5LocalPort = 19081;
-            config = typeof(SingboxController).GetMethod("BuildConfig", PrivateInstance).Invoke(controller, [profile]);
+            config = typeof(SingboxController).GetMethod("BuildConfig", PrivateInstance).Invoke(controller, [profile, null]);
         }
         return JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions());
     }

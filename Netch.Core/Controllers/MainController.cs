@@ -97,7 +97,7 @@ public static class MainController
         EnsureUdpCompatibility(server, effectiveModes);
         EnvironmentChecker.EnsureReady(server, effectiveModes);
 
-        if (await DnsUtils.LookupAsync(server.Address) == null)
+        if (await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS) == null)
             throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
 
         // TODO Disable NAT Type Test setting
