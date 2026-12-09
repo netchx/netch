@@ -1891,11 +1891,14 @@ public sealed partial class SettingsPage : Page
                 "请输入有效的上游 DNS 地址（支持 udp://、tcp://、tls://、https://）。"));
         }
 
-        static (bool Valid, string Normalized, string? Error) ValidateOutboundIp(string raw)
+        static (bool Valid, string Normalized, string? Error) ValidateOutboundEndpoint(string raw)
         {
-            if (DnsEndpoint.TryParseStrictIpAddress(raw, out var ip))
-                return (true, ip.ToString(), null);
-            return (false, string.Empty, T("Enter a valid IPv4 or IPv6 address.", "请输入有效的 IPv4 或 IPv6 地址。"));
+            if (DnsEndpoint.NormalizeOutbound(raw) is { } endpoint)
+                return (true, endpoint, null);
+
+            return (false, string.Empty, T(
+                "Enter a valid DNS IP or endpoint. The port is optional.",
+                "请输入有效的 DNS IP 或地址，端口可省略。"));
         }
 
         var chinaChoice = CustomizableChoice(
@@ -1918,7 +1921,7 @@ public sealed partial class SettingsPage : Page
             settings.CustomOutboundDns,
             settings.OutboundDNS,
             "223.5.5.5",
-            ValidateOutboundIp);
+            ValidateOutboundEndpoint);
 
         var editor = Stack(chinaChoice.Control, otherChoice.Control, outboundChoice.Control);
         editor.Width = XamlRoot?.Size.Width > 0 ? Math.Min(440, Math.Max(320, XamlRoot.Size.Width - 110)) : 440;
@@ -1933,22 +1936,21 @@ public sealed partial class SettingsPage : Page
                 return outboundErr;
             if (!DnsEndpoint.TryParse(chinaChoice.GetValue(), out _) ||
                 !DnsEndpoint.TryParse(otherChoice.GetValue(), out _) ||
-                !DnsEndpoint.TryParseStrictIpAddress(outboundChoice.GetValue(), out _))
+                DnsEndpoint.NormalizeOutbound(outboundChoice.GetValue()) is null)
             {
-                return T("Enter valid upstream DNS endpoints (udp://, tcp://, tls://, or https://) and an outbound DNS IP.",
-                    "请输入有效的上游 DNS 地址（支持 udp://、tcp://、tls://、https://）和出站 DNS IP。");
+                return T("Enter valid upstream DNS endpoints (udp://, tcp://, tls://, or https://) and an outbound DNS endpoint.",
+                    "请输入有效的上游 DNS 地址（支持 udp://、tcp://、tls://、https://）和出站 DNS 地址。");
             }
             return null;
         }, contentMaxWidth: 520))
         {
             if (!DnsEndpoint.TryParse(chinaChoice.GetValue(), out var chinaEndpoint) ||
                 !DnsEndpoint.TryParse(otherChoice.GetValue(), out var otherEndpoint) ||
-                !DnsEndpoint.TryParseStrictIpAddress(outboundChoice.GetValue(), out var outboundIp))
+                DnsEndpoint.NormalizeOutbound(outboundChoice.GetValue()) is not { } nextOutbound)
                 return;
 
             var nextChina = chinaEndpoint.Normalized;
             var nextOther = otherEndpoint.Normalized;
-            var nextOutbound = outboundIp.ToString();
 
             var nextCustomChina = chinaChoice.GetCustomItems();
             var nextCustomOther = otherChoice.GetCustomItems();

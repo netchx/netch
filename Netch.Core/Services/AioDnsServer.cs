@@ -649,19 +649,22 @@ public sealed class AioDnsServer : IAsyncDisposable
         }
     }
 
-    private sealed class AioDnsUpstreamClient : IDisposable
+    internal sealed class AioDnsUpstreamClient : IDisposable
     {
         private readonly IReadOnlyList<IPAddress>? _bootstrapIps;
         private readonly SocksServer? _socks5Proxy;
         private readonly HttpClient? _httpClient;
+        private readonly bool _useOutboundDns;
 
         public AioDnsUpstreamClient(
             string name,
             DnsEndpoint endpoint,
             IReadOnlyList<IPAddress>? bootstrapIps,
             SocksServer? socks5Proxy,
-            Func<DnsEndpoint, IReadOnlyList<IPAddress>?, SocksServer?, HttpMessageHandler>? dohHandlerFactory)
+            Func<DnsEndpoint, IReadOnlyList<IPAddress>?, SocksServer?, HttpMessageHandler>? dohHandlerFactory,
+            bool useOutboundDns = true)
         {
+            _useOutboundDns = useOutboundDns;
             Name = name;
             Endpoint = endpoint;
             _bootstrapIps = bootstrapIps is { Count: > 0 } ? bootstrapIps : null;
@@ -844,7 +847,7 @@ public sealed class AioDnsServer : IAsyncDisposable
             if (IPAddress.TryParse(normalizedHost, out var literal))
                 return [literal];
 
-            var ips = await DnsUtils.LookupAllAsync(normalizedHost, dns: Global.Settings.OutboundDNS, timeout: 3000, ct: ct);
+            var ips = await DnsUtils.LookupAllAsync(normalizedHost, dns: _useOutboundDns ? Global.Settings.OutboundDNS : null, timeout: 3000, ct: ct);
             if (ips.Length == 0)
                 throw new SocketException((int)SocketError.HostNotFound);
 

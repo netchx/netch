@@ -68,17 +68,30 @@ public sealed class SingboxController : Guard, IServerController
 
     protected override void OnStartFailed() { }
 
+    private static Dictionary<string, object?>[] BuildDnsResolvers()
+    {
+        var resolver = new Dictionary<string, object?> { ["type"] = "local", ["tag"] = "bootstrap" };
+        if (!DnsEndpoint.TryParse(Global.Settings.OutboundDNS, out var endpoint))
+            return [resolver];
+
+        resolver["type"] = endpoint.Transport.ToString().ToLowerInvariant();
+        resolver["server"] = endpoint.Host;
+        resolver["server_port"] = endpoint.Port;
+        if (endpoint.PathAndQuery is { } path)
+            resolver["path"] = path;
+
+        if (endpoint.IsIpAddress)
+            return [resolver];
+
+        resolver["domain_resolver"] = "system-bootstrap";
+        return [resolver, new() { ["type"] = "local", ["tag"] = "system-bootstrap" }];
+    }
+
     private Dictionary<string, object?> BuildConfig(Server server)
     {
         var builtOutbounds = BuildOutbounds(server);
         var direct = new Dictionary<string, object?> { ["type"] = "direct", ["tag"] = "direct" };
         var endpoint = server.ConfigType is EConfigType.MASQUE or EConfigType.WireGuard;
-        var resolver = new Dictionary<string, object?> { ["type"] = "local", ["tag"] = "bootstrap" };
-        if (IPAddress.TryParse(Global.Settings.OutboundDNS, out var dnsAddress))
-        {
-            resolver["type"] = "udp";
-            resolver["server"] = dnsAddress.ToString();
-        }
         var config = new Dictionary<string, object?>
         {
             ["log"] = new Dictionary<string, object?>
@@ -96,7 +109,7 @@ public sealed class SingboxController : Guard, IServerController
                     ["listen_port"] = this.Socks5LocalPort ?? Global.Settings.Socks5LocalPort
                 }
             },
-            ["dns"] = new { servers = new[] { resolver } },
+            ["dns"] = new { servers = BuildDnsResolvers() },
             ["outbounds"] = endpoint ? new[] { direct } : builtOutbounds.Append(direct).ToArray(),
             ["route"] = new Dictionary<string, object?>
             {
@@ -139,12 +152,6 @@ public sealed class SingboxController : Guard, IServerController
         ushort listenPort,
         string secret)
     {
-        var resolver = new Dictionary<string, object?> { ["type"] = "local", ["tag"] = "bootstrap" };
-        if (IPAddress.TryParse(Global.Settings.OutboundDNS, out var dnsAddress))
-        {
-            resolver["type"] = "udp";
-            resolver["server"] = dnsAddress.ToString();
-        }
 
         var endpoints = new List<Dictionary<string, object?>>();
         var outbounds = new List<Dictionary<string, object?>>();
@@ -179,7 +186,7 @@ public sealed class SingboxController : Guard, IServerController
                     }).ToArray()
                 }
             },
-            ["dns"] = new { servers = new[] { resolver } },
+            ["dns"] = new { servers = BuildDnsResolvers() },
             ["outbounds"] = outbounds,
             ["route"] = new Dictionary<string, object?>
             {

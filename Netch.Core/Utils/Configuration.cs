@@ -178,7 +178,7 @@ public static class Configuration
         settings.CustomOutboundDns = EndpointPresetHelper.NormalizeCustomList(
             settings.CustomOutboundDns,
             Constants.OutboundDnsPresets,
-            raw => DnsEndpoint.TryParseStrictIpAddress(raw, out var ip) ? ip.ToString() : null);
+            DnsEndpoint.NormalizeOutbound);
 
         settings.CustomDelayTestUrls = EndpointPresetHelper.NormalizeCustomList(
             settings.CustomDelayTestUrls,

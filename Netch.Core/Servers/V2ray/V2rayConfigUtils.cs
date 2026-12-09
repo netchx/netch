@@ -10,7 +10,7 @@ namespace Netch.Servers;
 
 public static class V2rayConfigUtils
 {
-    public static V2rayConfig GenerateClientConfig(Server server, string listen, ushort port)
+    public static V2rayConfig GenerateClientConfig(Server server, string listen, ushort port, string? serverAddress = null)
     {
         var v2rayConfig = new V2rayConfig();
         v2rayConfig.log = new Log4Ray
@@ -19,19 +19,12 @@ public static class V2rayConfigUtils
         };
         v2rayConfig.dns = new Dns4Ray()
         {
-            servers = [
-                new DnsServer4Ray
-                {
-                    address = Global.Settings.OutboundDNS,
-                    domains = [$"domain:{server.Address}"],
-                    skipFallback = true
-                }
-            ]
+            servers = [BuildOutboundDnsServer([$"domain:{server.Address}"], skipFallback: true)]
 
         };
         v2rayConfig.inbounds = [GenerateInbound(listen, port)];
 
-        v2rayConfig.outbounds = [GenerateOutbound(server)];
+        v2rayConfig.outbounds = [GenerateOutbound(server, serverAddress: serverAddress)];
 
 
         return v2rayConfig;
@@ -58,17 +51,9 @@ public static class V2rayConfigUtils
             .Distinct(StringComparer.OrdinalIgnoreCase)
             .ToList();
 
-        var hasOutboundDns = !string.IsNullOrWhiteSpace(Global.Settings.OutboundDNS);
         var dnsServers = new List<object>();
-        if (hasOutboundDns)
-        {
-            dnsServers.Add(new DnsServer4Ray
-            {
-                address = Global.Settings.OutboundDNS,
-                domains = domains.Count > 0 ? domains : null,
-                skipFallback = false
-            });
-        }
+        if (DnsEndpoint.TryParse(Global.Settings.OutboundDNS, out var endpoint) && endpoint.Transport != DnsTransport.Tls)
+            dnsServers.Add(BuildOutboundDnsServer(domains.Count > 0 ? domains : null, skipFallback: false));
         dnsServers.Add("localhost");
 
         var v2rayConfig = new V2rayConfig
@@ -115,6 +100,26 @@ public static class V2rayConfigUtils
         };
 
         return v2rayConfig;
+    }
+
+    private static DnsServer4Ray BuildOutboundDnsServer(List<string>? domains, bool skipFallback)
+    {
+        var server = new DnsServer4Ray { address = "localhost", domains = domains, skipFallback = skipFallback };
+        if (!DnsEndpoint.TryParse(Global.Settings.OutboundDNS, out var endpoint))
+            return server;
+
+        switch (endpoint.Transport)
+        {
+            case DnsTransport.Udp when endpoint.IsIpAddress:
+                server.address = endpoint.Host;
+                server.port = endpoint.Port;
+                break;
+            case DnsTransport.Tcp:
+            case DnsTransport.Https:
+                server.address = endpoint.Normalized.Insert(endpoint.Normalized.IndexOf(':'), "+local");
+                break;
+        }
+        return server;
     }
 
     internal static Outbounds4Ray GenerateOutbound(Server server, string tag = "proxy", string? serverAddress = null)
