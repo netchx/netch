@@ -1,53 +1,61 @@
-Push-Location (Split-Path $MyInvocation.MyCommand.Path -Parent)
+param (
+    [string] $Core
+)
+
+$ErrorActionPreference = 'Stop'
+$cores = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'cores.psd1')
+
 try {
-    .\clean.ps1
+    if ($Core) {
+        if (-not $cores.ContainsKey($Core)) {
+            throw "Unknown core '$Core'. Available cores: $($cores.Keys -join ', ')"
+        }
+        $names = @($Core)
+    }
+    else {
+        & (Join-Path $PSScriptRoot 'clean.ps1')
+        $names = $cores.Keys | Sort-Object
+    }
 
-    $root = Split-Path $MyInvocation.MyCommand.Path -Parent
-    Set-Location $root
-    Get-ChildItem -Path '.' -Directory | ForEach-Object {
-        $name = $_.Name
+    $destination = Join-Path $PSScriptRoot 'release'
+    New-Item -ItemType Directory -Force -Path $destination | Out-Null
+    Add-Type -AssemblyName System.IO.Compression.FileSystem
+    foreach ($name in $names) {
+        $spec = $cores[$name]
+        Write-Host "Downloading $name"
+        $archive = New-TemporaryFile
+        try {
+            Invoke-WebRequest -Uri $spec.Url -OutFile $archive.FullName
+            if ($spec.ArchiveSha256 -and (Get-FileHash $archive.FullName -Algorithm SHA256).Hash -ne $spec.ArchiveSha256) {
+                throw "$name archive SHA-256 mismatch"
+            }
 
-        if ( Test-Path ".\$name\build.ps1" ) {
-            Write-Host "Building $name"
-
-            $global:LASTEXITCODE = 0
+            $zip = [System.IO.Compression.ZipFile]::OpenRead($archive.FullName)
             try {
-                & ".\$name\build.ps1"
-                if ( -Not $? -or ($null -ne $LASTEXITCODE -and $LASTEXITCODE -ne 0) ) {
-                    throw "Script exited with code $LASTEXITCODE"
+                $entry = $zip.GetEntry($spec.Entry)
+                if ($null -eq $entry) {
+                    throw "$($spec.Entry) is missing from the official archive"
                 }
+                $binary = Join-Path $destination $spec.File
+                [System.IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $binary, $true)
+                $hash = (Get-FileHash $binary -Algorithm SHA256).Hash.ToLowerInvariant()
+                if ($spec.BinarySha256 -and $hash -ne $spec.BinarySha256) {
+                    Remove-Item -LiteralPath $binary -Force
+                    throw "$name binary SHA-256 mismatch"
+                }
+                Write-Host "$hash $($spec.File)"
             }
-            catch {
-                Write-Host "Build $name failed: $_"
-                exit 1
+            finally {
+                $zip.Dispose()
             }
         }
-
-        Set-Location $root
-    }
-
-    Set-Location $root
-    Get-ChildItem -Path '.' -Directory | ForEach-Object {
-        $name = $_.Name
-
-        if ( Test-Path ".\$name\src" ) {
-            Remove-Item -Recurse -Force ".\$name\src"
+        finally {
+            Remove-Item -LiteralPath $archive.FullName -ErrorAction SilentlyContinue
         }
-
-        Set-Location $root
-    }
-
-    Write-Host
-
-    Set-Location $root
-    Get-ChildItem -Path '.\release' -File | ForEach-Object {
-        $name = $_.Name
-        $hash = (Get-FileHash ".\release\$name" -Algorithm SHA256).Hash.ToLowerInvariant()
-
-        Write-Host "$hash $name"
     }
 }
-finally {
-    Pop-Location
+catch {
+    Write-Host "Core download failed: $_" -ForegroundColor Red
+    exit 1
 }
 exit 0

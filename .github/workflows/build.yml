@@ -24,40 +24,26 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
-      - name: Checksum
-        shell: pwsh
-        run: |
-          echo "SOURCE_OTHER_SHA256=$(.\sha256.ps1 .\Other)" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
-          echo "SOURCE_REDIRECTOR_SHA256=$(.\sha256.ps1 .\Redirector)" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
-          echo "SOURCE_ROUTEHELPER_SHA256=$(.\sha256.ps1 .\RouteHelper)" | Out-File -Append -Encoding UTF8 -FilePath $Env:GITHUB_ENV
-
       - name: Cache Other
         uses: actions/cache@v6.1.0
         with:
-          key: Netch-windows-2025-Other-${{ env.SOURCE_OTHER_SHA256 }}
+          key: Netch-windows-2025-Other-${{ hashFiles('Other/cores.psd1', 'Other/build.ps1', 'Other/clean.ps1') }}
           path: |
             .\Other\release
 
       - name: Cache Redirector
         uses: actions/cache@v6.1.0
         with:
-          key: Netch-windows-2025-Redirector-${{ env.SOURCE_REDIRECTOR_SHA256 }}
+          key: Netch-windows-2025-Redirector-${{ hashFiles('Redirector/*.cpp', 'Redirector/*.h', 'Redirector/Redirector.vcxproj', 'Redirector/include/**', 'Redirector/lib/**', 'Redirector/static/**') }}
           path: |
             .\Redirector\bin
 
       - name: Cache RouteHelper
         uses: actions/cache@v6.1.0
         with:
-          key: Netch-windows-2025-RouteHelper-${{ env.SOURCE_ROUTEHELPER_SHA256 }}
+          key: Netch-windows-2025-RouteHelper-${{ hashFiles('RouteHelper/*.cpp', 'RouteHelper/*.h', 'RouteHelper/RouteHelper.vcxproj') }}
           path: |
             .\RouteHelper\bin
-
-      - name: Check Other
-        id: check_other
-        uses: andstor/file-existence-action@v3.1.0
-        with:
-          files: Other/release/pcap2socks.exe, Other/release/tun2socks-windows-amd64.exe, Other/release/wintun.dll, Other/release/xray.exe, Other/release/mihomo.exe
-          ignore_case: true
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v3
@@ -73,6 +59,14 @@ jobs:
       - name: Build RedirectorTester
         shell: pwsh
         run: dotnet build .\RedirectorTester\RedirectorTester.csproj -c Release -p:Platform=x64
+
+      - name: Test Redirector
+        shell: pwsh
+        run: |
+          msbuild .\Redirector\Tests\RedirectorTests.vcxproj -nologo -property:Configuration=Release -property:Platform=x64
+          if ($LASTEXITCODE -ne 0) { throw 'Redirector test build failed.' }
+          & .\Redirector\Tests\bin\Release\RedirectorTests.exe
+          if ($LASTEXITCODE -ne 0) { throw 'Redirector tests failed.' }
 
       - name: Test
         shell: pwsh

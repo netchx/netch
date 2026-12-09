@@ -1,5 +1,5 @@
 # IDE
-/.vs
+.vs/
 /.idea
 *.user
 
@@ -11,8 +11,21 @@ obj/
 /artifacts
 /dev
 /packages
-/TestResults
+TestResults/
 /Other/release
+
+# Project-generated files
+/Netch.Core/FodyWeavers.xsd
+/Redirector/**/*.exe
+/Redirector/**/*.pdb
+/Redirector/**/*.ilk
+/Redirector/**/*.obj
+
+# Bundled binaries kept in source control
+!/Redirector/lib/nfapi.lib
+!/Redirector/static/nfapi.dll
+!/Storage/sing_box/sing-box.exe
+!/Storage/sing_box/libcronet.dll
 
 # Local tool caches
 /.dotnet

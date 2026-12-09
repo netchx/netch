@@ -76,7 +76,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <EmbeddedResource Include="Sample\SampleHttpRequest" />
+    <EmbeddedResource Include="Resources\Samples\SampleHttpRequest" LogicalName="Netch.Sample.SampleHttpRequest" />
     <EmbeddedResource Include="Resources\i18n\*" LogicalName="Netch.Resources.%(Filename)" />
     <None Remove="NativeMethods.txt" />
   </ItemGroup>

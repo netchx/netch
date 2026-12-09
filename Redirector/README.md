@@ -1,4 +1,15 @@
 # Redirector
+
+## Native tests
+
+The test project uses mock NetFilter APIs and does not need the driver installed.
+Run from the repository root in Developer PowerShell for Visual Studio:
+
+```powershell
+msbuild .\Redirector\Tests\RedirectorTests.vcxproj -property:Configuration=Release -property:Platform=x64
+& .\Redirector\Tests\bin\Release\RedirectorTests.exe
+```
+
 ```c++
 typedef enum _AIO_TYPE {
 	AIO_FILTERLOOPBACK,

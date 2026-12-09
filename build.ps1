@@ -79,26 +79,16 @@ function Resolve-MSBuild {
 }
 
 function Test-OtherCoresCurrent {
-	$expectedHashes = @{
-		'.\Other\release\pcap2socks.exe'                  = 'de84f4a32c8c9d4888197345d52ba793e4bdf510614852e76f336f627e43def3'
-		'.\Other\release\tun2socks-windows-amd64.exe'     = '076b3c3d6a372bae3f49f2b415a4105f70c30a3ed3caaed7979390e649892559'
-		'.\Other\release\wintun.dll'                      = 'e5da8447dc2c320edc0fc52fa01885c103de8c118481f683643cacc3220dafce'
-		'.\Other\release\xray.exe'                        = '1ca7a2cf61ba2c5d20b21a80d405b57933939751081cb289f07bd8ddf7cc3185'
-		'.\Other\release\mihomo.exe'                      = $null
-	}
-
-	foreach ($entry in $expectedHashes.GetEnumerator()) {
-		if (-Not (Test-Path $entry.Key)) {
+	param ([hashtable] $Cores)
+	foreach ($core in $cores.Values) {
+		$path = Join-Path $PSScriptRoot "Other\release\$($core.File)"
+		if (-not (Test-Path -LiteralPath $path -PathType Leaf)) {
 			return $false
 		}
-		if ($entry.Value) {
-			$actual = (Get-FileHash $entry.Key -Algorithm SHA256).Hash.ToLowerInvariant()
-			if ($actual -ne $entry.Value) {
-				return $false
-			}
+		if ($core.BinarySha256 -and (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash -ne $core.BinarySha256) {
+			return $false
 		}
 	}
-
 	return $true
 }
 
@@ -229,31 +219,17 @@ try {
 		Pop-Location
 	}
 
-	if (-Not (Test-OtherCoresCurrent)) {
-		# Scripts extracted from a downloaded archive carry the "downloaded from
-		# the internet" mark, which a RemoteSigned execution policy refuses to
-		# run. They are part of this source tree, so clear the mark first.
-		Get-ChildItem -Path '.\Other' -Filter '*.ps1' -Recurse | Unblock-File
-
-		# The core build scripts handle their own errors; do not let the strict
-		# preference of this script turn their non-fatal messages into failures.
-		$previousPreference = $ErrorActionPreference
-		$ErrorActionPreference = 'Continue'
-		try {
-			& .\Other\build.ps1
-		}
-		finally {
-			$ErrorActionPreference = $previousPreference
-		}
+	$otherCores = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'Other\cores.psd1')
+	if (-Not (Test-OtherCoresCurrent $otherCores)) {
+		Unblock-File -LiteralPath '.\Other\build.ps1', '.\Other\clean.ps1'
+		& .\Other\build.ps1
 		if ($LASTEXITCODE -ne 0) {
 			throw "Building proxy cores failed with exit code $LASTEXITCODE"
 		}
 	}
-	if (Test-Path '.\Other\release\*.bin') {
-		Copy-Item -Force '.\Other\release\*.bin' "$OutputPath\bin"
+	foreach ($core in $otherCores.Values) {
+		Copy-Item -LiteralPath (Join-Path $PSScriptRoot "Other\release\$($core.File)") -Destination "$OutputPath\bin" -Force
 	}
-	Copy-Item -Force '.\Other\release\*.dll' "$OutputPath\bin"
-	Copy-Item -Force '.\Other\release\*.exe' "$OutputPath\bin" -Exclude 'v2ray-sn.exe', 'tun2socks-windows-amd64-v3.exe'
 
 	$executable = 'Netch.App.exe'
 	$project = '.\Netch.App\Netch.App.csproj'
