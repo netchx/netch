@@ -1,8 +1,9 @@
+using System.Collections.ObjectModel;
 using System.Net;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
-using Microsoft.UI.Xaml.Media;
+using Microsoft.UI.Xaml.Markup;
 using Microsoft.Windows.Storage.Pickers;
 using Netch.App.Helpers;
 using Netch.App.Services;
@@ -523,65 +524,89 @@ internal sealed class ModeEditor : UserControl
             ItemContainerStyle = Resource<Style>("NetchCompactRow"),
             Padding = new Thickness(0, 0, Ui.ScrollBarGutter, 0)
         };
-        var console = new FontFamily("Consolas");
-        void Add(string rule)
-        {
-            if (list.Items.OfType<ListViewItem>().Any(i => Equals(i.Tag, rule)))
-                return;
-            var label = Caption(rule);
-            label.FontFamily = console;
-            var item = new ListViewItem
-            {
-                Tag = rule, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                Content = Split(label, Caption(ruleBadge ?? (executables ? T("Regex", "正则") : "CIDR")))
-            };
-            async Task EditSingleAsync()
-            {
-                var current = (string)item.Tag;
-                var box = Input(T("Edit rule", "编辑规则"), current);
-                if (!await ShowAsync(list.XamlRoot, T("Edit rule", "编辑规则"), box, T("Apply", "应用"), () =>
-                    {
-                        var updated = box.Text.Trim();
-                        return updated.Length == 0 ? T("Enter a rule.", "请输入规则。") : null;
-                    }))
-                    return;
+        var badge = System.Security.SecurityElement.Escape(ruleBadge ?? (executables ? T("Regex", "正则") : "CIDR"));
+        list.ItemTemplate = (DataTemplate)XamlReader.Load($$"""
+            <DataTemplate xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation">
+                <Grid ColumnSpacing="10">
+                    <Grid.ColumnDefinitions>
+                        <ColumnDefinition Width="*" />
+                        <ColumnDefinition Width="Auto" />
+                    </Grid.ColumnDefinitions>
+                    <TextBlock FontFamily="Consolas" FontSize="13" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"
+                               Text="{Binding}" />
+                    <TextBlock Grid.Column="1" FontSize="13" VerticalAlignment="Center"
+                               Foreground="{ThemeResource TextFillColorSecondaryBrush}" TextTrimming="CharacterEllipsis"
+                               Text="{{badge}}" />
+                </Grid>
+            </DataTemplate>
+            """);
+        var rules = new ObservableCollection<string>(initial.Distinct(StringComparer.Ordinal));
 
-                var value = box.Text.Trim();
-                if (value == current)
-                    return;
-                if (list.Items.OfType<ListViewItem>().Any(i => i != item && Equals(i.Tag, value)))
-                {
-                    list.Items.Remove(item);
-                    return;
-                }
-                item.Tag = value;
-                label.Text = value;
-            }
-            item.ContextFlyout = IconMenu(
-                MenuItem(T("Edit rule", "编辑规则"), "\uE70F", () => EditSingleAsync().Forget()),
-                MenuItem(T("Copy", "复制"), "\uE8C8", () => Copy((string)item.Tag)),
-                new MenuFlyoutSeparator(),
-                MenuItem(T("Delete", "删除"), "\uE74D", () => list.Items.Remove(item), destructive: true));
-            list.Items.Add(item);
+        void AddRules(IEnumerable<string> values)
+        {
+            var seen = rules.ToHashSet(StringComparer.Ordinal);
+            foreach (var value in values)
+                if (seen.Add(value))
+                    rules.Add(value);
         }
+
+        async Task EditSingleAsync(string current)
+        {
+            var box = Input(T("Edit rule", "编辑规则"), current);
+            if (!await ShowAsync(list.XamlRoot, T("Edit rule", "编辑规则"), box, T("Apply", "应用"), () =>
+                {
+                    var updated = box.Text.Trim();
+                    return updated.Length == 0 ? T("Enter a rule.", "请输入规则。") : null;
+                }))
+                return;
+
+            var value = box.Text.Trim();
+            if (value == current)
+                return;
+            var index = rules.IndexOf(current);
+            if (index < 0)
+                return;
+            if (rules.Contains(value))
+                rules.RemoveAt(index);
+            else
+                rules[index] = value;
+        }
+
+        list.ContainerContentChanging += (_, e) =>
+        {
+            if (e.InRecycleQueue || e.ItemContainer is not ListViewItem item || item.ContextFlyout != null)
+                return;
+            var menu = new MenuFlyout();
+            menu.Opening += (_, _) =>
+            {
+                menu.Items.Clear();
+                if (list.ItemFromContainer(item) is not string current)
+                    return;
+                menu.Items.Add(MenuItem(T("Edit rule", "编辑规则"), "\uE70F", () => EditSingleAsync(current).Forget()));
+                menu.Items.Add(MenuItem(T("Copy", "复制"), "\uE8C8", () => Copy(current)));
+                menu.Items.Add(new MenuFlyoutSeparator());
+                menu.Items.Add(MenuItem(T("Delete", "删除"), "\uE74D", () => rules.Remove(current), destructive: true));
+            };
+            item.ContextFlyout = menu;
+        };
+        list.ItemsSource = rules;
 
         var header = Text(title, 14, true);
 
         async Task EditAsync()
         {
-            var box = Input(header.Text, string.Join(Environment.NewLine, list.Items.OfType<ListViewItem>().Select(i => (string)i.Tag)),
+            var box = Input(header.Text, string.Join(Environment.NewLine, rules),
                 multiline: true);
             box.MinHeight = 105;
             if (!await ShowAsync(list.XamlRoot, header.Text, box, T("Apply", "应用")))
                 return;
-            list.Items.Clear();
-            foreach (var rule in box.Text.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                Add(rule);
+            rules = new ObservableCollection<string>(box.Text.Split(['\r', '\n'],
+                StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Distinct(StringComparer.Ordinal));
+            list.ItemsSource = rules;
         }
 
         list.DoubleTapped += (_, _) => EditAsync().Forget();
-        foreach (var rule in initial)
-            Add(rule);
 
         var editLabel = T("Edit rules", "编辑规则");
         var editButton = AsyncButton(editLabel, EditAsync);
@@ -595,8 +620,7 @@ internal sealed class ModeEditor : UserControl
             {
                 var picker = new FileOpenPicker(App.MainWindow!.AppWindow.Id);
                 picker.FileTypeFilter.Add(".exe");
-                foreach (var file in await picker.PickMultipleFilesAsync())
-                    Add(Path.GetFileName(file.Path).ToRegexString());
+                AddRules((await picker.PickMultipleFilesAsync()).Select(file => Path.GetFileName(file.Path).ToRegexString()));
             }));
         }
 
@@ -608,8 +632,7 @@ internal sealed class ModeEditor : UserControl
                 if (await picker.PickSingleFolderAsync() is not { } folder)
                     return;
                 var apps = await Task.Run(() => ModeHelper.ScanExecutables(folder.Path, 30).ToArray());
-                foreach (var app in apps)
-                    Add(Path.GetFileName(app).ToRegexString());
+                AddRules(apps.Select(app => Path.GetFileName(app).ToRegexString()));
             }));
         }
 
@@ -617,7 +640,7 @@ internal sealed class ModeEditor : UserControl
     }
 
     private static List<string> ReadRules(StackPanel control) =>
-        ((ListView)((Border)control.Children[1]).Child).Items.OfType<ListViewItem>().Select(i => (string)i.Tag).ToList();
+        ((IEnumerable<string>)((ListView)((Border)control.Children[1]).Child).ItemsSource).ToList();
 
     private void Report(string message, InfoBarSeverity severity)
     {
