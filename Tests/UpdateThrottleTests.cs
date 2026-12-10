@@ -110,6 +110,8 @@ public class UpdateThrottleTests
             var zipPath = Path.Combine(tempDir.FullName, "update.zip");
             using (var zip = ZipFile.Open(zipPath, ZipArchiveMode.Create))
             {
+                zip.CreateEntry("./");
+                zip.CreateEntry("data/");
                 WriteEntry(zip, "Netch.App.exe", "zip-app-payload");
                 WriteEntry(zip, "bin/nfdriver.sys", "zip-nfdriver-payload");
                 WriteEntry(zip, "bin/sing_box/libcronet.dll", "zip-cronet-payload");
@@ -119,6 +121,7 @@ public class UpdateThrottleTests
             var zipProgress = new List<ArchiveExtractProgress>();
             UpdateArchiveExtractor.ExtractToDirectory(zipPath, zipOut, new ExtractionProgress(zipProgress.Add));
             AssertExtractionProgress(zipProgress, 3);
+            Assert.IsTrue(Directory.Exists(Path.Combine(zipOut, "data")));
             Assert.AreEqual("zip-app-payload", File.ReadAllText(Path.Combine(zipOut, "Netch.App.exe")));
             Assert.AreEqual("zip-nfdriver-payload", File.ReadAllText(Path.Combine(zipOut, "bin", "nfdriver.sys")));
             Assert.AreEqual("zip-cronet-payload", File.ReadAllText(Path.Combine(zipOut, "bin", "sing_box", "libcronet.dll")));

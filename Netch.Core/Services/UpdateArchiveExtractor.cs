@@ -105,10 +105,15 @@ public static class UpdateArchiveExtractor
 
     private static string EntryPath(string root, string name)
     {
+        if (name.Contains(':') || Path.IsPathRooted(name))
+            throw new InvalidDataException($"Archive entry is outside the update directory: {name}");
+
         var path = Path.GetFullPath(name, root);
-        var relative = Path.GetRelativePath(root, path);
-        if (name.Contains(':') || Path.IsPathRooted(name) || Path.IsPathRooted(relative) ||
-            relative == ".." || relative.StartsWith($"..{Path.DirectorySeparatorChar}", StringComparison.Ordinal))
+        if (path.Equals(root, StringComparison.OrdinalIgnoreCase))
+            return root;
+
+        var prefix = Path.EndsInDirectorySeparator(root) ? root : root + Path.DirectorySeparatorChar;
+        if (!path.StartsWith(prefix, StringComparison.OrdinalIgnoreCase))
             throw new InvalidDataException($"Archive entry is outside the update directory: {name}");
         return path;
     }
