@@ -70,7 +70,7 @@
     <PackageReference Include="System.Management" Version="11.0.1" />
     <PackageReference Include="TaskScheduler" Version="2.12.2" />
     <PackageReference Include="WindowsFirewallHelper" Version="2.2.0.86" />
-    <PackageReference Include="System.ServiceProcess.ServiceController" Version="11.0.0" />
+    <PackageReference Include="System.ServiceProcess.ServiceController" Version="11.0.1" />
     <PackageReference Include="WindowsJobAPI" Version="7.1.0" />
     <PackageReference Include="YamlDotNet" Version="18.1.1" />
   </ItemGroup>
