@@ -12,52 +12,63 @@ public static class SubscriptionUtil
         return Task.WhenAll(Global.Settings.Subscription.Select(item => UpdateServerAsync(item, proxyServer)));
     }
 
-    public static async Task<int> UpdateServerAsync(Subscription item, string? proxyServer = null)
+    public static async Task<int> UpdateServerAsync(Subscription item, string? proxyServer = null,
+        string? proposedUserAgent = null, bool addOnSuccess = false)
     {
+        var link = item.Link;
+        var originalAgent = item.UserAgent;
         using var update = await UpdateLock.EnterAsync();
+        var requestedAgent = proposedUserAgent ?? originalAgent;
+        var userAgent = SubscriptionUserAgents.Resolve(requestedAgent, Global.Settings.SubscriptionUserAgent);
+        var checkedAt = DateTimeOffset.UtcNow;
+        bool IsCurrent() => item.Enable && item.Link == link && item.UserAgent == originalAgent &&
+            userAgent == SubscriptionUserAgents.Resolve(requestedAgent, Global.Settings.SubscriptionUserAgent) &&
+            (addOnSuccess ? !Global.Settings.Subscription.Any(s => s.Link == link) : Global.Settings.Subscription.Contains(item));
         try
         {
-            if (!item.Enable)
+            if (!IsCurrent())
                 return 0;
 
-            item.LastChecked = DateTimeOffset.UtcNow;
-            var link = item.Link;
-            using var client = WebUtil.CreateHttpClient(userAgent: item.UserAgent, proxyServer: proxyServer);
+            using var client = WebUtil.CreateHttpClient(userAgent: userAgent, proxyServer: proxyServer);
             using var response = await client.GetAsync(link);
             response.EnsureSuccessStatusCode();
             var servers = ShareLink.ParseText(await response.Content.ReadAsStringAsync(), out var skipped);
             if (servers.Count == 0)
-                throw new InvalidDataException(i18N.Translate("The subscription contains no supported nodes."));
-            if (!item.Enable || !Global.Settings.Subscription.Contains(item) || item.Link != link)
-                return 0;
+                throw new InvalidDataException(i18N.Translate("The subscription contains no supported nodes. Try a different User-Agent."));
 
-            var groupName = NodeGroupHelper.NormalizeGroup(item.Remark);
-            foreach (var server in servers)
+            var group = item.Remark;
+            var groupName = NodeGroupHelper.NormalizeGroup(group);
+            if (!addOnSuccess)
             {
-                server.Group = groupName;
-                server.IsSub = true;
+                var previous = Global.Settings.Server.Where(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName)).ToList();
+                InheritIds(previous, servers);
             }
 
-            InheritIds(Global.Settings.Server.Where(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName)).ToList(), servers);
-            Global.Settings.Server.RemoveAll(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName));
-            Global.Settings.Server.AddRange(servers);
-            item.LastUpdated = DateTimeOffset.UtcNow;
-            item.UpdateFailed = false;
-            item.TrafficRemaining = null;
-            item.Expiration = null;
-            if (response.Headers.TryGetValues("subscription-userinfo", out var values))
+            var (remaining, expiration) = ReadSubscriptionInfo(response);
+            // Recheck after matching node IDs. Serialize the commit with subscription and default UA edits.
+            await using (await Configuration.BeginChangeAsync())
             {
-                var info = values.SelectMany(value => value.Split(';'))
-                    .Select(part => part.Split('=', 2, StringSplitOptions.TrimEntries))
-                    .Where(part => part.Length == 2).ToLookup(part => part[0], part => part[1], StringComparer.OrdinalIgnoreCase);
-                if (ulong.TryParse(info["total"].FirstOrDefault(), out var total) && total > 0)
+                if (!IsCurrent() || item.Remark != group)
+                    return 0;
+                if (addOnSuccess)
                 {
-                    ulong.TryParse(info["upload"].FirstOrDefault(), out var upload);
-                    ulong.TryParse(info["download"].FirstOrDefault(), out var download);
-                    item.TrafficRemaining = upload <= total && download <= total - upload ? total - upload - download : 0;
+                    groupName = item.Remark = NodeGroupHelper.MakeUniqueGroupName(group);
+                    Global.Settings.Subscription.Add(item);
                 }
-                if (long.TryParse(info["expire"].FirstOrDefault(), out var expires) && expires is > 0 and <= 253402300799)
-                    item.Expiration = DateTimeOffset.FromUnixTimeSeconds(expires);
+                else
+                    Global.Settings.Server.RemoveAll(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName));
+                foreach (var server in servers)
+                {
+                    server.Group = groupName;
+                    server.IsSub = true;
+                }
+                Global.Settings.Server.AddRange(servers);
+                item.UserAgent = requestedAgent;
+                item.LastChecked = checkedAt;
+                item.LastUpdated = DateTimeOffset.UtcNow;
+                item.UpdateFailed = false;
+                item.TrafficRemaining = remaining;
+                item.Expiration = expiration;
             }
 
             var message = i18N.TranslateFormat("Update {1} server(s) from {0}", item.Remark, servers.Count);
@@ -68,7 +79,16 @@ public static class SubscriptionUtil
         }
         catch (Exception e)
         {
-            item.UpdateFailed = true;
+            await using (await Configuration.BeginChangeAsync())
+            {
+                if (!IsCurrent())
+                    return 0;
+                if (requestedAgent == originalAgent)
+                {
+                    item.LastChecked = checkedAt;
+                    item.UpdateFailed = true;
+                }
+            }
             AppEvents.Notify($"{i18N.TranslateFormat("Update servers failed from {0}", item.Remark)}\n{e.Message}", false);
             Log.Warning(e, "Update servers failed");
             return 0;
@@ -77,6 +97,27 @@ public static class SubscriptionUtil
         {
             AppEvents.RaiseSubscriptionChanged();
         }
+    }
+
+    private static (ulong? Remaining, DateTimeOffset? Expiration) ReadSubscriptionInfo(HttpResponseMessage response)
+    {
+        if (!response.Headers.TryGetValues("subscription-userinfo", out var values))
+            return default;
+
+        var info = values.SelectMany(value => value.Split(';'))
+            .Select(part => part.Split('=', 2, StringSplitOptions.TrimEntries))
+            .Where(part => part.Length == 2).ToLookup(part => part[0], part => part[1], StringComparer.OrdinalIgnoreCase);
+        ulong? remaining = null;
+        if (ulong.TryParse(info["total"].FirstOrDefault(), out var total) && total > 0)
+        {
+            ulong.TryParse(info["upload"].FirstOrDefault(), out var upload);
+            ulong.TryParse(info["download"].FirstOrDefault(), out var download);
+            remaining = upload <= total && download <= total - upload ? total - upload - download : 0;
+        }
+        DateTimeOffset? expiration = null;
+        if (long.TryParse(info["expire"].FirstOrDefault(), out var expires) && expires is > 0 and <= 253402300799)
+            expiration = DateTimeOffset.FromUnixTimeSeconds(expires);
+        return (remaining, expiration);
     }
 
     /// <summary>

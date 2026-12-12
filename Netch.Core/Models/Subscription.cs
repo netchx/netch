@@ -17,9 +17,6 @@ public class Subscription
     /// </summary>
     public string Remark { get; set; } = string.Empty;
 
-    /// <summary>
-    ///     User Agent
-    /// </summary>
     public int UpdateIntervalHours { get; set; }
 
     public DateTimeOffset? LastChecked { get; set; }
@@ -32,7 +29,10 @@ public class Subscription
 
     public DateTimeOffset? Expiration { get; set; }
 
+    /// <summary>留空跟随全局，非空保存实际请求值，不引用常用项。</summary>
     public string UserAgent { get; set; } = string.Empty;
 
     public string? CustomCoreId { get; set; }
 }
+
+public sealed record NamedUserAgent(string Name, string Value);

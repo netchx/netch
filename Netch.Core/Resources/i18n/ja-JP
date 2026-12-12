@@ -906,5 +906,15 @@
     "VMess and VLESS on Xray, excluding XHTTP": "Xray の VMess と VLESS に適用（XHTTP を除く）",
     "Connect the last used scene": "最後に使用したシーンに自動接続",
     "The node changed. Reopen the editor and try again.": "ノードが変更されました。エディターを開き直してください。",
-    "Disable legacy V2Ray Mux for XHTTP.": "XHTTP では旧式の V2Ray Mux を無効にしてください。"
+    "Disable legacy V2Ray Mux for XHTTP.": "XHTTP では旧式の V2Ray Mux を無効にしてください。",
+    "Subscription User-Agent": "サブスクリプションの User-Agent",
+    "Default User-Agent": "既定の User-Agent",
+    "Custom User-Agent": "カスタム User-Agent",
+    "Favorite User-Agents": "お気に入りの User-Agent",
+    "Favorite name (leave blank for this subscription only)": "お気に入り名（空欄ならこのサブスクリプションのみ）",
+    "Enter a valid single-line User-Agent, such as MyClient/1.0.": "有効な User-Agent を 1 行で入力してください（例：MyClient/1.0）。",
+    "Enter a unique name.": "重複しない名前を入力してください。",
+    "This User-Agent is already in the list.": "この User-Agent はすでにリストにあります。",
+    "The subscription contains no supported nodes. Try a different User-Agent.": "サブスクリプションに対応するノードがありません。別の User-Agent をお試しください。",
+    "Check the subscription URL or try a different User-Agent.": "サブスクリプション URL を確認するか、別の User-Agent をお試しください。"
 }

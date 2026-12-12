@@ -1151,5 +1151,15 @@
   "VMess and VLESS on Xray, excluding XHTTP": "ينطبق على عقد VMess وVLESS في Xray، باستثناء XHTTP",
   "Connect the last used scene": "الاتصال بآخر مشهد مستخدم",
   "The node changed. Reopen the editor and try again.": "تغيّرت العقدة. أعد فتح المحرر وحاول مجددًا.",
-  "Disable legacy V2Ray Mux for XHTTP.": "عطّل V2Ray Mux القديم مع XHTTP."
+  "Disable legacy V2Ray Mux for XHTTP.": "عطّل V2Ray Mux القديم مع XHTTP.",
+  "Subscription User-Agent": "User-Agent للاشتراكات",
+  "Default User-Agent": "User-Agent الافتراضي",
+  "Custom User-Agent": "User-Agent مخصص",
+  "Favorite User-Agents": "قيم User-Agent المفضلة",
+  "Favorite name (leave blank for this subscription only)": "اسم المفضلة (اتركه فارغًا للاستخدام في هذا الاشتراك فقط)",
+  "Enter a valid single-line User-Agent, such as MyClient/1.0.": "أدخل قيمة User-Agent صالحة في سطر واحد، مثل MyClient/1.0.",
+  "Enter a unique name.": "أدخل اسمًا فريدًا.",
+  "This User-Agent is already in the list.": "قيمة User-Agent هذه موجودة في القائمة بالفعل.",
+  "The subscription contains no supported nodes. Try a different User-Agent.": "لا يحتوي الاشتراك على أي عقد مدعومة. جرّب قيمة أخرى لـ User-Agent.",
+  "Check the subscription URL or try a different User-Agent.": "تحقق من رابط الاشتراك أو جرّب قيمة أخرى لـ User-Agent."
 }

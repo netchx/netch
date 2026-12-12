@@ -182,6 +182,11 @@ public class Setting
     /// </summary>
     public List<Subscription> Subscription { get; set; } = new();
 
+    /// <summary>订阅默认 User-Agent。留空使用内置 Chrome。</summary>
+    public string SubscriptionUserAgent { get; set; } = string.Empty;
+
+    public List<NamedUserAgent> CustomSubscriptionUserAgents { get; set; } = new();
+
     /// <summary>
     ///     TUNTAP 适配器配置
     /// </summary>

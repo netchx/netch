@@ -5,6 +5,7 @@ using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
 using Microsoft.Windows.Storage.Pickers;
+using Netch.App.Dialogs;
 using Netch.App.Helpers;
 using Netch.App.Services;
 using Netch.Controllers;
@@ -157,6 +158,7 @@ public sealed partial class SettingsPage : Page
         var probeSummary = SummaryText(ProbeSummary(settings));
         var webProxySummary = SummaryText(TF("Port {0}", "端口 {0}", settings.WebProxy.PacPort));
         var dnsSummary = SummaryText(settings.OutboundDNS, mono: true);
+        var agentSummary = SummaryText(SubscriptionUserAgentPicker.DefaultName());
 
         return Stack(
             Group(T("Local proxy", "本地代理"),
@@ -177,7 +179,108 @@ public sealed partial class SettingsPage : Page
                 {
                     await EditDnsAsync();
                     dnsSummary.Text = settings.OutboundDNS;
-                }, T("AioDNS · Outbound DNS", "AioDNS · 出站 DNS"))));
+                }, T("AioDNS · Outbound DNS", "AioDNS · 出站 DNS"))),
+            Group(T("Subscriptions", "订阅"),
+                ActionSettingRow(Icons.Link, T("Subscription User-Agent", "订阅 User-Agent"), agentSummary, async () =>
+                {
+                    await EditSubscriptionUserAgentsAsync();
+                    agentSummary.Text = SubscriptionUserAgentPicker.DefaultName();
+                })));
+    }
+
+    private async Task EditSubscriptionUserAgentsAsync()
+    {
+        var settings = Global.Settings;
+        var previous = settings.SubscriptionUserAgent;
+        var original = settings.CustomSubscriptionUserAgents;
+        var favorites = original.ToList();
+        var picker = new SubscriptionUserAgentPicker(previous, global: true);
+        var rows = Stack();
+        var name = Input(T("Name", "名称"));
+        var value = Input("User-Agent");
+        value.PlaceholderText = "MyClient/1.0";
+        var edit = Stack(name, value);
+        var list = Stack();
+        var error = Caption("");
+        error.Style = Resource<Style>("NetchErrorText");
+        error.TextWrapping = TextWrapping.Wrap;
+        int? editing = null;
+
+        void ShowList()
+        {
+            editing = null;
+            edit.Visibility = Visibility.Collapsed;
+            list.Visibility = Visibility.Visible;
+            rows.Children.Clear();
+            foreach (var (index, item) in favorites.Index())
+            {
+                var change = IconButton(Icons.Edit, T("Edit", "编辑") + " " + item.Name, () => BeginEdit(index));
+                var remove = IconButton(Icons.Delete, T("Delete", "删除") + " " + item.Name, () =>
+                {
+                    favorites.RemoveAt(index);
+                    picker.RefreshFavorites(favorites);
+                    ShowList();
+                });
+                var detail = Stack(Text(item.Name), Caption(item.Value));
+                detail.Spacing = 1;
+                ToolTipService.SetToolTip(detail, item.Value);
+                rows.Children.Add(Split(detail, Row(change, remove)));
+            }
+        }
+
+        void BeginEdit(int index)
+        {
+            editing = index;
+            var item = favorites.ElementAtOrDefault(index);
+            name.Text = item?.Name ?? "";
+            value.Text = item?.Value ?? "";
+            error.Visibility = Visibility.Collapsed;
+            list.Visibility = Visibility.Collapsed;
+            edit.Visibility = Visibility.Visible;
+            name.Focus(FocusState.Programmatic);
+        }
+
+        string? ApplyFavorite()
+        {
+            if (editing is not int index)
+                return null;
+            var entry = new NamedUserAgent(name.Text.Trim(), value.Text.Trim());
+            if (SubscriptionUserAgentPicker.ValidateFavorite(entry, favorites.Where((_, i) => i != index)) is { } message)
+                return message;
+            if (index == favorites.Count)
+                favorites.Add(entry);
+            else
+                favorites[index] = entry;
+            // Keep the selected value even when its former shortcut was changed or removed.
+            picker.RefreshFavorites(favorites);
+            ShowList();
+            return null;
+        }
+
+        var add = Button(T("Add", "添加"), () => BeginEdit(favorites.Count), glyph: Icons.Add);
+        list.Children.Add(Split(Text(T("Favorite User-Agents", "常用 User-Agent"), strong: true), add));
+        list.Children.Add(rows);
+        edit.Children.Add(error);
+        edit.Children.Add(Row(Button(T("Apply", "应用"), () =>
+        {
+            if (ApplyFavorite() is { } message)
+            {
+                error.Text = message;
+                error.Visibility = Visibility.Visible;
+            }
+        }), Button(T("Cancel", "取消"), ShowList)));
+        ShowList();
+
+        var editor = Stack(picker.View, list, edit);
+        editor.Width = XamlRoot?.Size.Width > 0 ? Math.Min(440, Math.Max(280, XamlRoot.Size.Width - 110)) : 440;
+        if (!await ShowAsync(XamlRoot, T("Subscription User-Agent", "订阅 User-Agent"), editor, T("Save", "保存"),
+                () => ApplyFavorite() ?? picker.Validate(), contentMaxWidth: 520))
+            return;
+
+        var next = picker.Value == SubscriptionUserAgents.Chrome ? "" : picker.Value;
+        await SaveSettingAsync(
+            () => (settings.SubscriptionUserAgent, settings.CustomSubscriptionUserAgents) = (next, favorites),
+            () => (settings.SubscriptionUserAgent, settings.CustomSubscriptionUserAgents) = (previous, original));
     }
 
     private StackPanel CoresPane()

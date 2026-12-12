@@ -121,6 +121,8 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 2. Use the first-run wizard or open the **Nodes** page to import a subscription, Clash YAML, or clipboard URI, then run a latency test.
 3. Open the **Scenes** page, select a mode and node, and click the Scene card to start accelerating.
 
+Development builds use Chrome’s User-Agent by default for subscriptions. Manage the default and favorites under **Settings → Network → Subscription User-Agent**, or choose a preset or custom value per subscription. In 2.1.5, edit the subscription on the **Nodes** page and enter the User-Agent manually.
+
 ## Build from Source
 
 Requires Visual Studio 2026 ("Desktop development with C++" workload) and the .NET 10 SDK:

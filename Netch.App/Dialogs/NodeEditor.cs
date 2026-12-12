@@ -179,11 +179,12 @@ internal static class NodeEditor
     {
         var link = Input(T("Subscription URL", "订阅链接"), existing?.Link);
         var name = Input(T("Name", "名称"), existing?.Remark);
-        var agent = Input("User-Agent", existing?.UserAgent);
+        var initialAgent = existing?.UserAgent;
+        var agent = new SubscriptionUserAgentPicker(initialAgent);
         var hours = Input(T("Auto-update interval (hours, 0 = manual)", "自动更新间隔（小时，0 为手动）"),
             (existing?.UpdateIntervalHours ?? 6).ToString());
         var enabled = new CheckBox { Content = T("Enabled", "启用"), IsChecked = existing?.Enable ?? true };
-        var subscription = existing ?? new Subscription();
+        var draft = new Subscription();
 
         var customCores = CustomCoreHelper.GetAll();
         ComboBox? subCoreBox = null;
@@ -205,7 +206,8 @@ internal static class NodeEditor
             subCoreBox.HorizontalAlignment = HorizontalAlignment.Stretch;
         }
 
-        var subFields = Stack(name, link, hours, agent);
+        var subFields = Stack(name, link, hours, agent.View);
+        subFields.Width = root?.Size.Width > 0 ? Math.Min(440, Math.Max(280, root.Size.Width - 110)) : 440;
         if (subCoreBox != null)
             subFields.Children.Add(subCoreBox);
         subFields.Children.Add(enabled);
@@ -219,29 +221,72 @@ internal static class NodeEditor
                 return T("Enter an HTTP or HTTPS subscription URL.", "请输入 HTTP 或 HTTPS 订阅链接。");
             if (!int.TryParse(hours.Text, out var interval) || interval is < 0 or > 8760)
                 return T("Enter an interval between 0 and 8760 hours.", "请输入 0 至 8760 小时。");
-            if (existing != null)
-                NodeGroupHelper.RenameGroup(existing.Remark, remark, isSubscription: true, out _);
-            else
-                subscription.Remark = remark;
-            subscription.Link = url.AbsoluteUri;
-            subscription.UserAgent = agent.Text.Trim();
-            subscription.UpdateIntervalHours = interval;
-            subscription.Enable = enabled.IsChecked == true;
+            if (agent.Validate() is { } error)
+                return error;
+            draft.Remark = remark;
+            draft.Link = url.AbsoluteUri;
+            draft.UserAgent = agent.Value;
+            draft.UpdateIntervalHours = interval;
+            draft.Enable = enabled.IsChecked == true;
             if (subCoreBox != null)
             {
                 var idx = subCoreBox.SelectedIndex;
-                subscription.CustomCoreId = idx > 0 && idx < subCoreOptions.Count ? subCoreOptions[idx].Id : null;
+                draft.CustomCoreId = idx > 0 && idx < subCoreOptions.Count ? subCoreOptions[idx].Id : null;
             }
             return null;
-        }))
+        }, contentMaxWidth: 520))
             return null;
 
-        if (existing == null)
+        var favorite = agent.NewFavorite;
+        var settings = Global.Settings;
+        var subscription = existing ?? draft;
+        var before = (subscription.Remark, subscription.Link, subscription.UserAgent,
+            subscription.UpdateIntervalHours, subscription.Enable, subscription.CustomCoreId);
+        try
         {
-            Global.Settings.Subscription.Add(subscription);
-            await SubscriptionUtil.UpdateServerAsync(subscription);
+            await Configuration.ApplyChangeAsync(() =>
+            {
+                if (existing == null)
+                    settings.Subscription.Add(draft);
+                else
+                {
+                    // A wizard import can finish while this editor is open.
+                    before.UserAgent = existing.UserAgent;
+                    NodeGroupHelper.RenameGroup(existing.Remark, draft.Remark, isSubscription: true, out _);
+                    existing.Link = draft.Link;
+                    if (draft.UserAgent != initialAgent)
+                        existing.UserAgent = draft.UserAgent;
+                    existing.UpdateIntervalHours = draft.UpdateIntervalHours;
+                    existing.Enable = draft.Enable;
+                    existing.CustomCoreId = draft.CustomCoreId;
+                }
+                if (favorite != null)
+                    settings.CustomSubscriptionUserAgents.Add(favorite);
+            }, () =>
+            {
+                if (existing == null)
+                    settings.Subscription.Remove(draft);
+                else
+                {
+                    NodeGroupHelper.RenameGroup(existing.Remark, before.Remark, isSubscription: true, out _);
+                    (existing.Remark, existing.Link, existing.UserAgent, existing.UpdateIntervalHours,
+                        existing.Enable, existing.CustomCoreId) = before;
+                }
+                if (favorite != null)
+                    settings.CustomSubscriptionUserAgents.Remove(favorite);
+            });
         }
-        await Configuration.SaveAsync();
+        catch (Exception e)
+        {
+            await ShowAsync(root, T("Operation failed", "操作失败"), Text(e.Message));
+            return null;
+        }
+
+        if (existing == null && subscription.Enable)
+        {
+            await SubscriptionUtil.UpdateServerAsync(subscription);
+            await Configuration.SaveAsync();
+        }
         return subscription;
     }
 

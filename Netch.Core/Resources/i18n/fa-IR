@@ -906,5 +906,15 @@
     "VMess and VLESS on Xray, excluding XHTTP": "برای گره‌های VMess و VLESS در Xray، به‌جز XHTTP",
     "Connect the last used scene": "اتصال به آخرین سناریوی استفاده‌شده",
     "The node changed. Reopen the editor and try again.": "گره تغییر کرده است. ویرایشگر را دوباره باز کنید.",
-    "Disable legacy V2Ray Mux for XHTTP.": "Mux قدیمی V2Ray را برای XHTTP غیرفعال کنید."
+    "Disable legacy V2Ray Mux for XHTTP.": "Mux قدیمی V2Ray را برای XHTTP غیرفعال کنید.",
+    "Subscription User-Agent": "User-Agent اشتراک‌ها",
+    "Default User-Agent": "User-Agent پیش‌فرض",
+    "Custom User-Agent": "User-Agent سفارشی",
+    "Favorite User-Agents": "User-Agent‌های برگزیده",
+    "Favorite name (leave blank for this subscription only)": "نام برگزیده (برای استفاده فقط در این اشتراک خالی بگذارید)",
+    "Enter a valid single-line User-Agent, such as MyClient/1.0.": "یک User-Agent معتبر در یک خط وارد کنید، مانند MyClient/1.0.",
+    "Enter a unique name.": "نامی غیرتکراری وارد کنید.",
+    "This User-Agent is already in the list.": "این User-Agent از قبل در فهرست است.",
+    "The subscription contains no supported nodes. Try a different User-Agent.": "اشتراک هیچ گره پشتیبانی‌شده‌ای ندارد. User-Agent دیگری را امتحان کنید.",
+    "Check the subscription URL or try a different User-Agent.": "نشانی اشتراک را بررسی کنید یا User-Agent دیگری را امتحان کنید."
 }

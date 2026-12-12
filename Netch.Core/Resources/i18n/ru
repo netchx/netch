@@ -1151,5 +1151,15 @@
   "VMess and VLESS on Xray, excluding XHTTP": "Для узлов VMess и VLESS в Xray, кроме XHTTP",
   "Connect the last used scene": "Подключать последний использованный сценарий",
   "The node changed. Reopen the editor and try again.": "Узел изменился. Откройте редактор снова.",
-  "Disable legacy V2Ray Mux for XHTTP.": "Отключите устаревший V2Ray Mux для XHTTP."
+  "Disable legacy V2Ray Mux for XHTTP.": "Отключите устаревший V2Ray Mux для XHTTP.",
+  "Subscription User-Agent": "User-Agent для подписок",
+  "Default User-Agent": "User-Agent по умолчанию",
+  "Custom User-Agent": "Свой User-Agent",
+  "Favorite User-Agents": "Избранные User-Agent",
+  "Favorite name (leave blank for this subscription only)": "Имя в избранном (оставьте пустым для этой подписки)",
+  "Enter a valid single-line User-Agent, such as MyClient/1.0.": "Введите корректный User-Agent в одну строку, например MyClient/1.0.",
+  "Enter a unique name.": "Введите уникальное название.",
+  "This User-Agent is already in the list.": "Этот User-Agent уже есть в списке.",
+  "The subscription contains no supported nodes. Try a different User-Agent.": "В подписке нет поддерживаемых узлов. Попробуйте другой User-Agent.",
+  "Check the subscription URL or try a different User-Agent.": "Проверьте URL подписки или попробуйте другой User-Agent."
 }

@@ -2,6 +2,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Text.Json;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch;
 using Netch.Enums;
@@ -14,6 +15,59 @@ namespace Tests;
 [TestClass]
 public class SettingsAndPresetsTests
 {
+    [TestMethod]
+    public void SubscriptionPresetsProduceValidUserAgentHeaders()
+    {
+        var presets = SubscriptionUserAgents.Presets;
+        Assert.IsTrue(presets.Any(p => p.Value == SubscriptionUserAgents.Chrome));
+        StringAssert.Contains(SubscriptionUserAgents.Chrome, "Chrome/");
+        Assert.IsFalse(SubscriptionUserAgents.Chrome.Contains("Edg/", StringComparison.Ordinal));
+        Assert.AreEqual(presets.Count, presets.Select(p => p.Name).Distinct(StringComparer.OrdinalIgnoreCase).Count());
+        foreach (var preset in presets)
+        {
+            Assert.IsTrue(SubscriptionUserAgents.IsValid(preset.Value), preset.Name);
+            using var client = WebUtil.CreateHttpClient(userAgent: preset.Value);
+            Assert.AreEqual(preset.Value, client.DefaultRequestHeaders.UserAgent.ToString(), preset.Name);
+        }
+    }
+
+    [TestMethod]
+    [DataRow("")]
+    [DataRow(" ")]
+    [DataRow("Client/")]
+    [DataRow("Client/1.0\r\nX-Test: header")]
+    [DataRow("Client/1.0 (中文)")]
+    public void InvalidCustomSubscriptionUserAgentsAreRejected(string value)
+    {
+        Assert.IsFalse(SubscriptionUserAgents.IsValid(value));
+    }
+
+    [TestMethod]
+    public void SubscriptionSettingsPreserveLegacyOverridesAndNamedValues()
+    {
+        const string legacy = """
+            {"Subscription":[{"Remark":"A","UserAgent":"Legacy/1.0"},{"Remark":"B"}]}
+            """;
+        var options = Global.NewCustomJsonSerializerOptions();
+        var settings = JsonSerializer.Deserialize<Setting>(legacy, options)!;
+        Configuration.CheckSetting(settings);
+        Assert.AreEqual(SubscriptionUserAgents.Chrome,
+            SubscriptionUserAgents.Resolve(settings.Subscription[1].UserAgent, settings.SubscriptionUserAgent));
+
+        var favorite = new NamedUserAgent("常用", "Reader/2.0");
+        settings.CustomSubscriptionUserAgents.Add(favorite);
+        settings.SubscriptionUserAgent = favorite.Value;
+        var restored = JsonSerializer.Deserialize<Setting>(JsonSerializer.Serialize(settings, options), options)!;
+        Configuration.CheckSetting(restored);
+        Assert.AreEqual(favorite, restored.CustomSubscriptionUserAgents.Single());
+        restored.CustomSubscriptionUserAgents.Clear();
+        Assert.AreEqual("Legacy/1.0", restored.Subscription[0].UserAgent);
+        Assert.AreEqual(favorite.Value, restored.SubscriptionUserAgent);
+        Assert.AreEqual(favorite.Value,
+            SubscriptionUserAgents.Resolve(restored.Subscription[1].UserAgent, restored.SubscriptionUserAgent));
+        Assert.AreEqual(favorite.Value, SubscriptionUserAgents.Resolve("  ", restored.SubscriptionUserAgent));
+    }
+
     [TestMethod]
     public void StunEndpointFormatsAndParsesCleanly()
     {

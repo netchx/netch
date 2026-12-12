@@ -80,6 +80,8 @@ internal sealed class WelcomeWindow : Window
     private IReadOnlyList<(string Name, string Rule)>? _installed;
     private ImportSourceTab _sourceTab = ImportSourceTab.Subscription;
     private string _subscriptionUrl = "";
+    private SubscriptionUserAgentPicker? _subscriptionAgent;
+    private (Subscription? Source, string? UserAgent) _loadedSubscription;
     private string _statusMessage = "";
     private StatusSeverity _statusSeverity = StatusSeverity.None;
     private Task<bool>? _subscriptionImport;
@@ -179,6 +181,14 @@ internal sealed class WelcomeWindow : Window
 
         AppEvents.NodeDelaysChanged += OnNodeDelaysChanged;
         AppEvents.DelayTestProgressChanged += OnDelayTestProgressChanged;
+        Activated += (_, e) =>
+        {
+            if (e.WindowActivationState != WindowActivationState.Deactivated)
+            {
+                _subscriptionAgent?.RefreshFavorites(Global.Settings.CustomSubscriptionUserAgents);
+                SyncSubscriptionAgent();
+            }
+        };
         Closed += (_, _) =>
         {
             _closed = true;
@@ -407,7 +417,7 @@ internal sealed class WelcomeWindow : Window
             _sourceContent,
             _statusStrip);
         step.Spacing = 12;
-        return step;
+        return Scroll(step, 0);
     }
 
     private Button SourceTabButton(ImportSourceTab tab, string glyph, string label)
@@ -460,11 +470,21 @@ internal sealed class WelcomeWindow : Window
             VerticalContentAlignment = VerticalAlignment.Center
         };
         AutomationProperties.SetName(_linkBox, label);
-        _linkBox.TextChanged += (_, _) => _subscriptionUrl = _linkBox.Text;
+        var agent = SubscriptionUserAgentPicker.ForWizard(_subscriptionAgent);
+        _subscriptionAgent = agent;
+        _linkBox.TextChanging += (sender, _) =>
+        {
+            var text = sender.Text;
+            if (text == _subscriptionUrl)
+                return;
+            _subscriptionUrl = text;
+            SyncSubscriptionAgent();
+        };
         _linkBox.KeyDown += LinkKeyDown;
 
         var importBusy = _subscriptionImport is { IsCompleted: false };
         _linkBox.IsEnabled = !importBusy;
+        agent.SetEnabled(!importBusy);
         _importSubButton = new Button
         {
             Content = IconContent(Icons.Download, T("Import", "导入")),
@@ -479,7 +499,7 @@ internal sealed class WelcomeWindow : Window
         var hint = Caption(T("Creates a subscription group updated every 6 hours.", "自动创建订阅分组，默认每 6 小时更新。"));
         hint.TextWrapping = TextWrapping.Wrap;
 
-        var panel = Stack(WizardField(label, inputRow), hint);
+        var panel = Stack(WizardField(label, inputRow), agent.View, hint);
         panel.Spacing = 8;
         return panel;
     }
@@ -741,44 +761,39 @@ internal sealed class WelcomeWindow : Window
             return false;
         }
 
+        var existing = SyncSubscriptionAgent();
+        if (_subscriptionAgent?.Validate() is { } error)
+        {
+            SetStatus(StatusSeverity.Error, error);
+            return false;
+        }
+        _subscriptionAgent?.SetEnabled(false);
         if (_linkBox != null)
             _linkBox.IsEnabled = false;
         if (_importSubButton != null)
             _importSubButton.IsEnabled = false;
         SetStatus(StatusSeverity.Info, T("Importing subscription…", "正在导入订阅…"));
-        Subscription? subscription = null;
-        var isNew = false;
         try
         {
-            subscription = Global.Settings.Subscription.FirstOrDefault(s => s.Link == uri.AbsoluteUri);
-            if (subscription == null)
-            {
-                var name = NodeGroupHelper.MakeUniqueGroupName(uri.Host);
-                subscription = new Subscription { Link = uri.AbsoluteUri, Remark = name, UpdateIntervalHours = 6 };
-                Global.Settings.Subscription.Add(subscription);
-                isNew = true;
-            }
-            var imported = await SubscriptionUtil.UpdateServerAsync(subscription);
-            if (isNew && imported == 0)
-            {
-                Global.Settings.Subscription.Remove(subscription);
-                if (!_closed)
-                    SetStatus(StatusSeverity.Error, T("No supported nodes were found.", "未找到可用节点。"));
-                return false;
-            }
+            var subscription = existing ?? new Subscription { Link = uri.AbsoluteUri, Remark = uri.Host, UpdateIntervalHours = 6 };
+            var imported = await SubscriptionUtil.UpdateServerAsync(subscription,
+                proposedUserAgent: _subscriptionAgent?.Value, addOnSuccess: existing == null);
             if (imported == 0)
             {
                 if (!_closed)
-                    SetStatus(StatusSeverity.Error, T("No supported nodes were found.", "未找到可用节点。"));
+                    SetStatus(StatusSeverity.Error, T("Check the subscription URL or try a different User-Agent.",
+                        "请检查订阅链接，或尝试其他 User-Agent。"));
                 return false;
             }
 
+            _loadedSubscription = (subscription, subscription.UserAgent);
             _nodesDirtyForDelayTest = true;
             var subServers = Global.Settings.Server
                 .Where(s => s.IsSub && NodeGroupHelper.GroupEquals(s.Group, subscription.Remark))
                 .ToArray();
-            if (isNew && !_closed)
+            if (existing == null && !_closed)
                 await NodeEditor.PromptImportCustomCoresAsync(_root.XamlRoot, subServers, subscription);
+            await Configuration.SaveAsync(throwOnError: true);
             var summary = FormatProtocolSummary(subServers);
             AppEvents.RaiseSubscriptionChanged();
             if (!_closed)
@@ -787,13 +802,10 @@ internal sealed class WelcomeWindow : Window
                     ? TF("Imported {0} nodes ({1}: {2}).", "已导入 {0} 个节点（{1}：{2}）。", imported, subscription.Remark, summary)
                     : TF("Imported {0} nodes ({1})", "已识别 {0} 个节点（{1}）", imported, subscription.Remark));
             }
-            await Configuration.SaveAsync();
             return true;
         }
         catch (Exception e)
         {
-            if (isNew && subscription != null)
-                Global.Settings.Subscription.Remove(subscription);
             Log.Warning(e, "Import subscription failed");
             if (!_closed)
                 SetStatus(StatusSeverity.Error, e.Message);
@@ -801,6 +813,7 @@ internal sealed class WelcomeWindow : Window
         }
         finally
         {
+            _subscriptionAgent?.SetEnabled(true);
             if (_linkBox != null)
                 _linkBox.IsEnabled = true;
             if (_importSubButton != null)
@@ -808,12 +821,27 @@ internal sealed class WelcomeWindow : Window
         }
     }
 
-    private static bool HasImportedSubscription(string link)
+    private Subscription? SyncSubscriptionAgent()
     {
-        if (!Uri.TryCreate(link, UriKind.Absolute, out var uri))
-            return false;
-        var subscription = Global.Settings.Subscription.FirstOrDefault(s => s.Link == uri.AbsoluteUri);
-        return subscription != null && Global.Settings.Server.Any(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, subscription.Remark));
+        var current = Uri.TryCreate(_subscriptionUrl.Trim(), UriKind.Absolute, out var uri)
+            ? Global.Settings.Subscription.FirstOrDefault(s => s.Link == uri.AbsoluteUri)
+            : null;
+        // A different window may have edited this subscription while the wizard was open.
+        if (_loadedSubscription != (current, current?.UserAgent))
+        {
+            if (current != _loadedSubscription.Source || _subscriptionAgent?.Value == _loadedSubscription.UserAgent)
+                _subscriptionAgent?.Select(current?.UserAgent);
+            _loadedSubscription = (current, current?.UserAgent);
+        }
+        return current;
+    }
+
+    private bool HasImportedSubscription()
+    {
+        var subscription = SyncSubscriptionAgent();
+        return subscription != null && _subscriptionAgent?.Validate() == null &&
+            subscription.UserAgent == _subscriptionAgent?.Value &&
+            Global.Settings.Server.Any(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, subscription.Remark));
     }
 
     private UIElement ProgramsStep()
@@ -1466,7 +1494,7 @@ internal sealed class WelcomeWindow : Window
             }
             var link = _subscriptionUrl.Trim();
             if (link.Length > 0 && (_sourceTab == ImportSourceTab.Subscription || Global.Settings.Server.Count == 0) &&
-                !HasImportedSubscription(link) && !await ImportSubscriptionAsync())
+                !HasImportedSubscription() && !await ImportSubscriptionAsync())
                 return;
             if (_closed)
                 return;

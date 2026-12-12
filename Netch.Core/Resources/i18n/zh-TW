@@ -917,5 +917,15 @@
     "VMess and VLESS on Xray, excluding XHTTP": "適用於 Xray 的 VMess 與 VLESS 節點，XHTTP 除外",
     "Connect the last used scene": "自動連線最近使用的場景",
     "The node changed. Reopen the editor and try again.": "節點已變更，請重新開啟編輯器。",
-    "Disable legacy V2Ray Mux for XHTTP.": "請為 XHTTP 關閉舊 V2Ray Mux。"
+    "Disable legacy V2Ray Mux for XHTTP.": "請為 XHTTP 關閉舊 V2Ray Mux。",
+    "Subscription User-Agent": "訂閱 User-Agent",
+    "Default User-Agent": "預設 User-Agent",
+    "Custom User-Agent": "自訂 User-Agent",
+    "Favorite User-Agents": "常用 User-Agent",
+    "Favorite name (leave blank for this subscription only)": "常用名稱（留空僅用於此訂閱）",
+    "Enter a valid single-line User-Agent, such as MyClient/1.0.": "請輸入有效的單行 User-Agent，例如 MyClient/1.0。",
+    "Enter a unique name.": "請輸入不重複的名稱。",
+    "This User-Agent is already in the list.": "這個 User-Agent 已在清單中。",
+    "The subscription contains no supported nodes. Try a different User-Agent.": "訂閱中沒有可用的節點，請嘗試其他 User-Agent。",
+    "Check the subscription URL or try a different User-Agent.": "請檢查訂閱連結，或嘗試其他 User-Agent。"
 }

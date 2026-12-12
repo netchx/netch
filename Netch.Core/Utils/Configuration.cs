@@ -117,10 +117,18 @@ public static class Configuration
     {
         settings.Profiles.RemoveAll(p => p.ServerRemark == string.Empty || p.ModeRemark == string.Empty);
 
+        settings.CustomSubscriptionUserAgents ??= [];
+        settings.CustomSubscriptionUserAgents.RemoveAll(entry =>
+            string.IsNullOrWhiteSpace(entry?.Name) || string.IsNullOrWhiteSpace(entry.Value));
+
         if (settings.Subscription != null)
         {
             foreach (var sub in settings.Subscription)
+            {
                 sub.Remark = (sub.Remark ?? string.Empty).Trim();
+                if (string.IsNullOrWhiteSpace(sub.UserAgent))
+                    sub.UserAgent = "";
+            }
         }
 
         var subscriptionRemarks = (settings.Subscription ?? [])
@@ -296,9 +304,11 @@ public static class Configuration
         }
     }
 
+    internal static ValueTask<AsyncLock.Releaser> BeginChangeAsync() => _lock.EnterAsync();
+
     public static async Task ApplyChangeAsync(Action apply, Action restore)
     {
-        await using var _ = await _lock.EnterAsync();
+        await using var _ = await BeginChangeAsync();
         try
         {
             apply();
