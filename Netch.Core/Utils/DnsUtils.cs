@@ -1,3 +1,7 @@
+using System.Buffers.Binary;
+using System.Globalization;
+using System.Text;
+using Netch.Services;
 ﻿using System.Collections.Concurrent;
 using System.Net;
 using System.Net.Sockets;
@@ -22,9 +26,9 @@ public static class DnsUtils
     ///     TTL-bounded DNS caches split by address family.
     ///     Keep Unspecified in its own bucket so single-family lookups never poison it.
     /// </summary>
-    private static readonly ConcurrentDictionary<string, CacheEntry> CacheAny = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, CacheEntry> Cache = new(StringComparer.OrdinalIgnoreCase);
-    private static readonly ConcurrentDictionary<string, CacheEntry> Cache6 = new(StringComparer.OrdinalIgnoreCase);
+    private static readonly ConcurrentDictionary<(string Hostname, string? Dns), CacheEntry> CacheAny = new();
+    private static readonly ConcurrentDictionary<(string Hostname, string? Dns), CacheEntry> Cache = new();
+    private static readonly ConcurrentDictionary<(string Hostname, string? Dns), CacheEntry> Cache6 = new();
 
     /// <summary>
     ///     Lookups run concurrently and identical requests share one query.
@@ -64,12 +68,13 @@ public static class DnsUtils
 
         ct.ThrowIfCancellationRequested();
 
-        if (useCache && GetCached(hostname, inet) is { Length: > 0 } cached)
+        var normalizedDns = DnsEndpoint.NormalizeOutbound(dns);
+        var normalizedHostname = hostname.ToLowerInvariant();
+        if (useCache && GetCached((normalizedHostname, normalizedDns), inet) is { Length: > 0 } cached)
             return cached;
 
-        var normalizedDns = string.IsNullOrWhiteSpace(dns) ? null : dns.Trim();
         var generation = Interlocked.Read(ref _cacheGeneration);
-        var key = (hostname.ToLowerInvariant(), inet, normalizedDns, generation);
+        var key = (normalizedHostname, inet, normalizedDns, generation);
         var lookup = InFlight.GetOrAdd(key,
             k => new AsyncLazy<IPAddress[]>(async () =>
             {
@@ -98,26 +103,26 @@ public static class DnsUtils
         }
     }
 
-    private static IPAddress[]? GetCached(string hostname, AddressFamily inet)
+    private static IPAddress[]? GetCached((string Hostname, string? Dns) key, AddressFamily inet)
     {
         return inet switch
         {
-            AddressFamily.Unspecified => TryGetValid(CacheAny, hostname),
-            AddressFamily.InterNetwork => TryGetValid(Cache, hostname),
-            AddressFamily.InterNetworkV6 => TryGetValid(Cache6, hostname),
+            AddressFamily.Unspecified => TryGetValid(CacheAny, key),
+            AddressFamily.InterNetwork => TryGetValid(Cache, key),
+            AddressFamily.InterNetworkV6 => TryGetValid(Cache6, key),
             _ => throw new ArgumentOutOfRangeException(nameof(inet))
         };
     }
 
-    private static IPAddress[]? TryGetValid(ConcurrentDictionary<string, CacheEntry> cache, string hostname)
+    private static IPAddress[]? TryGetValid(ConcurrentDictionary<(string Hostname, string? Dns), CacheEntry> cache, (string Hostname, string? Dns) key)
     {
-        if (!cache.TryGetValue(hostname, out var entry))
+        if (!cache.TryGetValue(key, out var entry))
             return null;
 
         if (Environment.TickCount64 < entry.ExpiresAtTicks)
             return entry.Addresses;
 
-        cache.TryRemove(new KeyValuePair<string, CacheEntry>(hostname, entry));
+        cache.TryRemove(new KeyValuePair<(string Hostname, string? Dns), CacheEntry>(key, entry));
         return null;
     }
 
@@ -126,9 +131,8 @@ public static class DnsUtils
         var generation = Interlocked.Read(ref _cacheGeneration);
         IPAddress[] addresses = [];
 
-        IPEndPoint? endpoint = null;
-        var hasCustomDns = dns != null && TryParseDnsEndPoint(dns, out endpoint) && endpoint != null;
-        if (hasCustomDns && endpoint != null)
+        var hasCustomDns = DnsEndpoint.TryParse(dns, out var endpoint);
+        if (endpoint != null)
             addresses = await QueryCustomDnsAsync(hostname, inet, timeout, endpoint);
 
         if (addresses.Length == 0)
@@ -149,31 +153,111 @@ public static class DnsUtils
         var expiresAt = Environment.TickCount64 + CacheTtlMs;
         if (inet == AddressFamily.Unspecified)
         {
-            CacheAny[hostname] = new CacheEntry(filtered, expiresAt);
+            CacheAny[(hostname, dns)] = new CacheEntry(filtered, expiresAt);
             var v4 = filtered.Where(i => i.AddressFamily == AddressFamily.InterNetwork).ToArray();
             var v6 = filtered.Where(i => i.AddressFamily == AddressFamily.InterNetworkV6).ToArray();
             if (v4.Length > 0)
-                Cache[hostname] = new CacheEntry(v4, expiresAt);
+                Cache[(hostname, dns)] = new CacheEntry(v4, expiresAt);
             if (v6.Length > 0)
-                Cache6[hostname] = new CacheEntry(v6, expiresAt);
+                Cache6[(hostname, dns)] = new CacheEntry(v6, expiresAt);
         }
         else if (inet == AddressFamily.InterNetwork)
         {
-            Cache[hostname] = new CacheEntry(filtered, expiresAt);
+            Cache[(hostname, dns)] = new CacheEntry(filtered, expiresAt);
         }
         else if (inet == AddressFamily.InterNetworkV6)
         {
-            Cache6[hostname] = new CacheEntry(filtered, expiresAt);
+            Cache6[(hostname, dns)] = new CacheEntry(filtered, expiresAt);
         }
 
         return filtered;
     }
 
-    private static async Task<IPAddress[]> QueryCustomDnsAsync(string hostname, AddressFamily inet, int timeout, IPEndPoint endpoint)
+    private static async Task<IPAddress[]> QueryCustomDnsAsync(string hostname, AddressFamily inet, int timeout, DnsEndpoint endpoint)
     {
-        var client = Clients.GetOrAdd(endpoint.ToString(), _ => new LookupClient(new LookupClientOptions(endpoint)
+        if (endpoint.TryGetIpAddress() is { } ip && endpoint.Transport is DnsTransport.Udp or DnsTransport.Tcp)
+            return await QueryPlainDnsAsync(hostname, inet, timeout, new IPEndPoint(ip, endpoint.Port), endpoint.Transport);
+
+        using var cts = new CancellationTokenSource(Math.Max(500, timeout));
+        using var upstream = new AioDnsServer.AioDnsUpstreamClient("outbound", endpoint, null, null, null, useOutboundDns: false);
+        try
+        {
+            var queries = new List<Task<IPAddress[]>>();
+            if (inet is AddressFamily.Unspecified or AddressFamily.InterNetwork)
+                queries.Add(QueryWireAsync(upstream, hostname, QueryType.A, cts.Token));
+            if (inet is AddressFamily.Unspecified or AddressFamily.InterNetworkV6)
+                queries.Add(QueryWireAsync(upstream, hostname, QueryType.AAAA, cts.Token));
+
+            return (await Task.WhenAll(queries)).SelectMany(addresses => addresses).ToArray();
+        }
+        catch (Exception e)
+        {
+            Log.Verbose(e, "Custom DNS lookup for {Hostname} via {Dns} failed", hostname, endpoint.Normalized);
+            return [];
+        }
+    }
+
+    private static async Task<IPAddress[]> QueryWireAsync(AioDnsServer.AioDnsUpstreamClient upstream,
+        string hostname, QueryType type, CancellationToken ct)
+    {
+        try
+        {
+            using var stream = new MemoryStream();
+            var id = (ushort)Random.Shared.Next(ushort.MaxValue + 1);
+            var header = new byte[12];
+            BinaryPrimitives.WriteUInt16BigEndian(header, id);
+            header[2] = 1; // Recursion desired
+            header[5] = 1; // One question
+            stream.Write(header);
+            var asciiHost = new IdnMapping().GetAscii(hostname.TrimEnd('.'));
+            foreach (var label in asciiHost.Split('.'))
+            {
+                stream.WriteByte((byte)label.Length);
+                stream.Write(Encoding.ASCII.GetBytes(label));
+            }
+            stream.Write([0, 0, (byte)type, 0, 1]); // Root label, QTYPE, IN
+            var response = await upstream.ExchangeAsync(stream.ToArray(), ct);
+            if (response.Length < 12 || BinaryPrimitives.ReadUInt16BigEndian(response) != id ||
+                (response[2] & 0x82) != 0x80 || (response[3] & 0x0f) != 0 ||
+                BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(4)) != 1 ||
+                !DnsWireMessage.TryParseQuestion(response, out var question, out var questionType, out var end) ||
+                questionType != (ushort)type ||
+                !question.Equals(asciiHost, StringComparison.OrdinalIgnoreCase))
+            {
+                return [];
+            }
+
+            var reader = new DnsDatagramReader(response, end);
+            var count = BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(6));
+            var addresses = new List<IPAddress>();
+            for (var i = 0; i < count; i++)
+            {
+                reader.ReadDnsName();
+                var recordType = reader.ReadUInt16NetworkOrder();
+                var recordClass = reader.ReadUInt16NetworkOrder();
+                reader.ReadUInt32NetworkOrder();
+                var length = reader.ReadUInt16NetworkOrder();
+                if (recordType == (ushort)type && recordClass == 1 && length == (type == QueryType.A ? 4 : 16))
+                    addresses.Add(new IPAddress(reader.ReadBytes(length).AsSpan()));
+                else
+                    reader.Advance(length);
+            }
+            return addresses.ToArray();
+        }
+        catch (Exception e)
+        {
+            Log.Verbose(e, "DNS {Type} query for {Hostname} via {Dns} failed", type, hostname, upstream.Endpoint.Normalized);
+            return [];
+        }
+    }
+
+    private static async Task<IPAddress[]> QueryPlainDnsAsync(string hostname, AddressFamily inet, int timeout, IPEndPoint endpoint,
+        DnsTransport transport)
+    {
+        var client = Clients.GetOrAdd($"{transport}:{endpoint}", _ => new LookupClient(new LookupClientOptions(endpoint)
         {
             UseCache = false,
+            UseTcpOnly = transport == DnsTransport.Tcp,
             Retries = 1,
             Timeout = TimeSpan.FromMilliseconds(3000)
         }));
@@ -233,25 +317,6 @@ public static class DnsUtils
             Log.Verbose(e, "System DNS lookup for {Hostname} failed", hostname);
             return [];
         }
-    }
-
-    private static bool TryParseDnsEndPoint(string dns, out IPEndPoint? endPoint)
-    {
-        if (IPEndPoint.TryParse(dns, out endPoint))
-        {
-            if (endPoint.Port == 0)
-                endPoint = new IPEndPoint(endPoint.Address, 53);
-            return true;
-        }
-
-        if (IPAddress.TryParse(dns, out var address))
-        {
-            endPoint = new IPEndPoint(address, 53);
-            return true;
-        }
-
-        endPoint = null;
-        return false;
     }
 
     public static void ClearCache()

@@ -1,0 +1,43 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": false,
+  "filterTCP": true,
+  "filterUDP": true,
+  "filterDNS": true,
+  "filterParent": true,
+  "icmpDelay": 10,
+  "dnsProxy": true,
+  "handleOnlyDNS": true,
+  "dnsHost": "1.1.1.1:53",
+  "filterLoopback": false,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "Uninstall Unity Hub\\.exe",
+    "Unity Hub\\.exe",
+    "elevate\\.exe",
+    "unity\\.exe",
+    "createdump\\.exe",
+    "Unity\\.Licensing\\.Client\\.exe",
+    "UnityHubHelper\\.exe",
+    "rg\\.exe",
+    "Uninstall\\.exe",
+    "Unity\\.exe",
+    "UnityTroubleshooter\\.exe",
+    "UnityBugReporter\\.exe",
+    "bee_backend\\.exe",
+    "7z\\.exe",
+    "binary2text\\.exe",
+    "diff\\.exe",
+    "diff3\\.exe",
+    "etccompress\\.exe",
+    "JobProcess\\.exe",
+    "lzma\\.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "en": "Unity",
+    "zh-CN": "Unity"
+  }
+}

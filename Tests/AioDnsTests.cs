@@ -123,6 +123,39 @@ public class AioDnsTests
     }
 
     [TestMethod]
+    [DataRow("127.0.0.1")]
+    [DataRow("localhost")]
+    public async Task OutboundDnsQueriesExplicitTcpPort(string resolverHost)
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var port = ((IPEndPoint)listener.LocalEndpoint).Port;
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+        async Task ReplyAsync()
+        {
+            using var client = await listener.AcceptTcpClientAsync(timeout.Token);
+            await using var stream = client.GetStream();
+            var header = new byte[2];
+            await stream.ReadExactlyAsync(header, timeout.Token);
+            var query = new byte[BinaryPrimitives.ReadUInt16BigEndian(header)];
+            await stream.ReadExactlyAsync(query, timeout.Token);
+            Assert.IsTrue(DnsWireMessage.TryParseQuestion(query, out _, out _, out var questionEnd));
+            BinaryPrimitives.WriteUInt16BigEndian(query.AsSpan(10, 2), 0);
+            var response = BuildSimpleAResponse(query[..questionEnd], [192, 0, 2, 53]);
+            BinaryPrimitives.WriteUInt16BigEndian(header, (ushort)response.Length);
+            await stream.WriteAsync(header, timeout.Token);
+            await stream.WriteAsync(response, timeout.Token);
+        }
+
+        var reply = ReplyAsync();
+        var addresses = await DnsUtils.LookupAllAsync("custom-port.test", AddressFamily.InterNetwork,
+            dns: $"tcp://{resolverHost}:{port}", useCache: false, ct: timeout.Token);
+        await reply;
+        CollectionAssert.AreEqual(new[] { IPAddress.Parse("192.0.2.53") }, addresses);
+    }
+
+    [TestMethod]
     public async Task AioDnsServerRoutesChinaUdpWithTcpFallbackAndOtherDohEndToEnd()
     {
         var tempDir = Directory.CreateTempSubdirectory("netch-aiodns-test-");

@@ -36,6 +36,9 @@ public sealed record DnsEndpoint(
         var hasBrackets = trimmed.Length > 2 && trimmed[0] == '[' && trimmed[^1] == ']';
         var candidate = hasBrackets ? trimmed[1..^1] : trimmed;
 
+        if (candidate.Contains('[') || candidate.Contains(']'))
+            return false;
+
         if (candidate.Contains(':'))
             return IPAddress.TryParse(candidate, out address) && address.AddressFamily == AddressFamily.InterNetworkV6;
 
@@ -47,6 +50,10 @@ public sealed record DnsEndpoint(
 
     public static string Normalize(string? raw, string fallback) =>
         TryParse(raw, out var endpoint) ? endpoint.Normalized : fallback;
+
+    public static string? NormalizeOutbound(string? raw) =>
+        TryParseStrictIpAddress(raw, out var ip) ? ip.ToString() :
+        TryParse(raw, out var endpoint) ? endpoint.Normalized : null;
 
     public static bool TryParse(string? raw, [NotNullWhen(true)] out DnsEndpoint? endpoint)
     {

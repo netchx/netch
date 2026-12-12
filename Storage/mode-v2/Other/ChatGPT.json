@@ -1,0 +1,42 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": false,
+  "filterTCP": true,
+  "filterUDP": true,
+  "filterDNS": true,
+  "filterParent": true,
+  "icmpDelay": 10,
+  "dnsProxy": true,
+  "handleOnlyDNS": true,
+  "dnsHost": "1.1.1.1:53",
+  "filterLoopback": true,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "ChatGPT\\.exe",
+    "chrome_proxy\\.exe",
+    "chrome_pwa_launcher\\.exe",
+    "Codex\\.exe",
+    "elevated_tracing_service\\.exe",
+    "elevation_service\\.exe",
+    "codex-code-mode-host\\.exe",
+    "codex-command-runner\\.exe",
+    "codex-windows-sandbox-service\\.exe",
+    "codex-windows-sandbox-setup\\.exe",
+    "codex\\.exe",
+    "rg\\.exe",
+    "dictation-ducking\\.exe",
+    "node\\.exe",
+    "node_repl\\.exe",
+    "winpty-agent\\.exe",
+    "codex-computer-use\\.exe",
+    "extension-host\\.exe",
+    "codex-computer-use-swift\\.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "zh-CN": "ChatGPT",
+    "en": "ChatGPT"
+  }
+}

@@ -39,7 +39,16 @@ public sealed class XrayController : Guard, IServerController
         var dataDirectory = Path.Combine(Global.NetchDir, "data");
         Directory.CreateDirectory(dataDirectory);
         var configPath = Path.Combine(Global.NetchDir, Constants.TempConfig);
-        var config = V2rayConfigUtils.GenerateClientConfig(server, this.LocalAddress(), this.Socks5LocalPort());
+        string? serverAddress = null;
+        if (DnsEndpoint.TryParse(Global.Settings.OutboundDNS, out var dns) &&
+            (dns.Transport == DnsTransport.Tls || (dns.Transport == DnsTransport.Udp && !dns.IsIpAddress)))
+        {
+            var ip = await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS)
+                ?? throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
+            serverAddress = ip.ToString();
+        }
+
+        var config = V2rayConfigUtils.GenerateClientConfig(server, this.LocalAddress(), this.Socks5LocalPort(), serverAddress);
         await using (var fileStream = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read))
         {
             await JsonSerializer.SerializeAsync(fileStream, config, Global.NewCustomJsonSerializerOptions());
