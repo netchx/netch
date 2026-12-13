@@ -9,6 +9,10 @@ using System.Text;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
+using Netch;
+using Netch.Models;
+using Netch.Servers;
+using Netch.Services;
 using Netch.Utils;
 
 namespace Tests;
@@ -16,6 +20,131 @@ namespace Tests;
 [TestClass]
 public class NatDiscovery
 {
+    private sealed class OutboundDnsStub : IAsyncDisposable
+    {
+        private readonly UdpClient _udp;
+        private readonly string _hostname;
+        private readonly Task _task;
+        private int _queryCount;
+
+        public OutboundDnsStub(string hostname)
+        {
+            _hostname = hostname;
+            _udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+            Port = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
+            _task = ServeAsync();
+        }
+
+        public int Port { get; }
+
+        public string Endpoint => $"udp://127.0.0.1:{Port}";
+
+        public int QueryCount => _queryCount;
+
+        private async Task ServeAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                while (true)
+                {
+                    var request = await _udp.ReceiveAsync(timeout.Token);
+                    if (!DnsWireMessage.TryParseQuestion(request.Buffer, out var hostname, out var type, out var end))
+                        continue;
+                    Assert.AreEqual(_hostname, hostname);
+                    Assert.IsTrue(type is 1 or 28);
+
+                    var response = new byte[end + (type == 1 ? 16 : 0)];
+                    request.Buffer.AsSpan(0, end).CopyTo(response);
+                    response[2] = 0x81;
+                    response[3] = 0x80;
+                    BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(6, 2), (ushort)(type == 1 ? 1 : 0));
+                    BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(8, 2), 0);
+                    BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(10, 2), 0);
+                    if (type == 1)
+                    {
+                        response[end] = 0xC0;
+                        response[end + 1] = 0x0C;
+                        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(end + 2, 2), 1);
+                        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(end + 4, 2), 1);
+                        BinaryPrimitives.WriteUInt32BigEndian(response.AsSpan(end + 6, 4), 60);
+                        BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(end + 10, 2), 4);
+                        IPAddress.Loopback.GetAddressBytes().CopyTo(response, end + 12);
+                    }
+                    await _udp.SendAsync(response, request.RemoteEndPoint, timeout.Token);
+                    Interlocked.Increment(ref _queryCount);
+                }
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+            }
+            catch (SocketException e) when (timeout.IsCancellationRequested || e.SocketErrorCode == SocketError.OperationAborted)
+            {
+                // Windows aborts a pending ReceiveAsync when Dispose closes the UDP socket.
+            }
+            catch (ObjectDisposedException)
+            {
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _udp.Dispose();
+            await _task;
+        }
+    }
+
+    private sealed class OutboundSocksHttpStub : IAsyncDisposable
+    {
+        private readonly TcpListener _listener;
+        private readonly Task _task;
+
+        public OutboundSocksHttpStub()
+        {
+            _listener = new TcpListener(IPAddress.Loopback, 0);
+            _listener.Start();
+            Port = (ushort)((IPEndPoint)_listener.LocalEndpoint).Port;
+            _task = ServeAsync();
+        }
+
+        public ushort Port { get; }
+
+        private async Task ServeAsync()
+        {
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            try
+            {
+                using var client = await _listener.AcceptTcpClientAsync(timeout.Token);
+                await using var stream = client.GetStream();
+                var greeting = new byte[3];
+                await stream.ReadExactlyAsync(greeting, timeout.Token);
+                CollectionAssert.AreEqual(new byte[] { 5, 1, 0 }, greeting);
+                await stream.WriteAsync(new byte[] { 5, 0 }, timeout.Token);
+
+                var request = new byte[10];
+                await stream.ReadExactlyAsync(request, timeout.Token);
+                Assert.AreEqual(5, request[0]);
+                Assert.AreEqual(1, request[1]);
+                Assert.AreEqual(1, request[3]);
+                await stream.WriteAsync(new byte[] { 5, 0, 0, 1, 127, 0, 0, 1, 0, 80 }, timeout.Token);
+
+                var buffer = new byte[4096];
+                var received = await stream.ReadAsync(buffer, timeout.Token);
+                StringAssert.StartsWith(Encoding.ASCII.GetString(buffer, 0, received), "GET /generate_204 HTTP/1.1\r\n");
+                await stream.WriteAsync("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), timeout.Token);
+            }
+            catch (OperationCanceledException) when (timeout.IsCancellationRequested)
+            {
+            }
+        }
+
+        public async ValueTask DisposeAsync()
+        {
+            _listener.Stop();
+            await _task;
+        }
+    }
+
     [TestMethod]
     [DataRow(BindingTestResult.Success, MappingBehavior.EndpointIndependent, FilteringBehavior.EndpointIndependent, "1")]
     [DataRow(BindingTestResult.Success, MappingBehavior.EndpointIndependent, FilteringBehavior.AddressAndPortDependent, "2")]
@@ -179,6 +308,72 @@ public class NatDiscovery
         Assert.AreEqual(BindingTestResult.Success, client.State.BindingTestResult);
         Assert.AreEqual(MappingBehavior.EndpointIndependent, client.State.MappingBehavior);
         Assert.AreEqual(FilteringBehavior.AddressAndPortDependent, client.State.FilteringBehavior);
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task HttpConnectResolvesRemoteSocksViaOutboundDns()
+    {
+        const string hostname = "netch-http-outbound.invalid";
+        var previousSettings = Global.Settings;
+        DnsUtils.ClearCache();
+        await using var dns = new OutboundDnsStub(hostname);
+        await using var socks = new OutboundSocksHttpStub();
+        try
+        {
+            Global.Settings = new Setting
+            {
+                OutboundDNS = dns.Endpoint,
+                DelayTestUrl = $"http://127.0.0.1:{socks.Port}/generate_204",
+                DelayTestTimeout = 5000
+            };
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+
+            var result = await Socks5ServerTestUtils.HttpConnectAsync(new SocksServer(hostname, socks.Port), cts.Token);
+
+            Assert.IsNotNull(result);
+            Assert.IsTrue(result > 0);
+            Assert.AreEqual(2, dns.QueryCount);
+        }
+        finally
+        {
+            Global.Settings = previousSettings;
+            DnsUtils.ClearCache();
+        }
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task NatDiscoveryResolvesRemoteSocksViaOutboundDns()
+    {
+        const string hostname = "netch-nat-outbound.invalid";
+        var previousSettings = Global.Settings;
+        DnsUtils.ClearCache();
+        await using var dns = new OutboundDnsStub(hostname);
+        try
+        {
+            Global.Settings = new Setting
+            {
+                OutboundDNS = dns.Endpoint,
+                STUN_Server = "127.0.0.1",
+                STUN_Server_Port = 3478
+            };
+            using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await using var socks = StartMockSocks5StunServer(
+                new IPEndPoint(IPAddress.Parse("198.51.100.2"), 3479),
+                echoSameOriginOnFiltering: false, cts.Token);
+
+            var result = await Socks5ServerTestUtils.DiscoveryNatTypeAsync(
+                new SocksServer(hostname, socks.SocksPort, "user", "pass"), cts.Token);
+
+            Assert.AreEqual("1", result.Result);
+            Assert.IsTrue(dns.QueryCount > 0);
+        }
+        finally
+        {
+            Global.Settings = previousSettings;
+            DnsUtils.ClearCache();
+        }
     }
 
     private static MockSocks5StunServer StartMockSocks5StunServer(

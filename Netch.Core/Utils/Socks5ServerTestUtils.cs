@@ -62,7 +62,7 @@ public static class Socks5ServerTestUtils
 
         try
         {
-            var socksAddress = await DnsUtils.LookupAsync(socks5.Address).WaitAsync(token);
+            var socksAddress = await DnsUtils.LookupAsync(socks5.Address, dns: settings.OutboundDNS).WaitAsync(token);
             if (socksAddress == null)
                 return new NatTypeTestResult { Result = "Lookup Server hostname failed" };
 
@@ -169,7 +169,7 @@ public static class Socks5ServerTestUtils
             return null;
 
         var timeoutMs = Math.Clamp(Global.Settings.DelayTestTimeout, Constants.MinDelayTestTimeout, Constants.MaxDelayTestTimeout);
-        var address = await DnsUtils.LookupAsync(socks5.Address).WaitAsync(ctx);
+        var address = await DnsUtils.LookupAsync(socks5.Address, dns: Global.Settings.OutboundDNS).WaitAsync(ctx);
         if (address == null)
             return null;
 
