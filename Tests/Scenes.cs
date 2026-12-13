@@ -629,7 +629,8 @@ public class Scenes
 
         var cacheField = typeof(DnsUtils).GetField("Cache", BindingFlags.Static | BindingFlags.NonPublic)!;
         var cacheDict = cacheField.GetValue(null)!;
-        var containsKey = (bool)cacheDict.GetType().GetMethod("ContainsKey")!.Invoke(cacheDict, ["race.test.invalid"])!;
+        var cacheKey = ("race.test.invalid", DnsEndpoint.NormalizeOutbound($"127.0.0.1:{dnsPort}"));
+        var containsKey = (bool)cacheDict.GetType().GetMethod("ContainsKey")!.Invoke(cacheDict, [cacheKey])!;
         Assert.IsFalse(containsKey, "Stale in-flight DNS lookup must not write back after ClearCache().");
     }
 
