@@ -1,0 +1,25 @@
+{
+  "type": "ProcessMode",
+  "filterICMP": false,
+  "filterTCP": true,
+  "filterUDP": true,
+  "filterDNS": true,
+  "filterParent": true,
+  "icmpDelay": 10,
+  "dnsProxy": true,
+  "handleOnlyDNS": true,
+  "dnsHost": "1.1.1.1:53",
+  "filterLoopback": true,
+  "filterIntranet": true,
+  "bypass": [],
+  "handle": [
+    "ChatGPT\\.exe",
+    "[Cc]odex\\.exe"
+  ],
+  "bypassIPs": [],
+  "handleIPs": [],
+  "remark": {
+    "zh-CN": "ChatGPT",
+    "en": "ChatGPT"
+  }
+}
