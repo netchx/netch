@@ -134,9 +134,8 @@ public class VMessUtil : ServerUtilBase, IServerUtil
         item.Sni = Utils.Utils.ToString(vmessQRCode.sni);
         item.Alpn = Utils.Utils.ToString(vmessQRCode.alpn);
         item.Fingerprint = Utils.Utils.ToString(vmessQRCode.fp);
-        item.AllowInsecure = ParseBoolFlag(vmessQRCode.insecure);
-        if (!string.IsNullOrEmpty(vmessQRCode.insecure) && item.AllowInsecure == null)
-            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "insecure", "Invalid certificate verification flag.");
+        foreach (var flag in vmessQRCode.CertificateFlags)
+            item.AllowInsecure = MergeAllowInsecure(item.AllowInsecure, flag, "insecure");
         item.Extra = Utils.Utils.ToString(vmessQRCode.extra);
         item.PublicKey = Utils.Utils.ToString(vmessQRCode.pbk);
         ReadRealityFlag(item, vmessQRCode.supportX25519Mlkem768);

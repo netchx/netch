@@ -138,7 +138,13 @@ internal static class MihomoConfig
                 else
                     proxy["udp-relay-mode"] = extra.TuicUdpRelayMode.IsNullOrEmpty() ? "native" : extra.TuicUdpRelayMode;
                 if (extra.TuicReduceRtt == true) proxy["reduce-rtt"] = true;
-                if (extra.TuicDisableSni == true) proxy["disable-sni"] = true;
+                if (extra.TuicDisableSni == true)
+                {
+                    proxy["disable-sni"] = true;
+                    // Mihomo disables the default TLS verifier with SNI. Keep the original verification name.
+                    if (proxy["skip-cert-verify"] is false)
+                        proxy["name-cert-verify"] = proxy["sni"];
+                }
                 proxy["congestion-controller"] = extra.CongestionControl.IsNullOrEmpty() ? "bbr" : extra.CongestionControl;
                 break;
             case AnyTLSServer:

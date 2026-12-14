@@ -473,8 +473,13 @@ public static class Utils
                 var field = key.Replace("-", "").Replace("_", "").ToLowerInvariant();
                 var conflict = field switch
                 {
+                    "path" or "servicename" or "extra" or "seed" or "key" or "headers" or "spx" or "pqv" or
+                    "user" or "pass" or "password" or "alpn" or
                     "fm" or "finalmask" or "plugin" or "pluginopts" or "pluginoptions" or "pbk" or "ech" or "encryption" or
                     "obfspassword" or "realm" or "realmid" or "realmurl" or "realmname" or "realmtoken" or "realmopts" => true,
+                    "type" or "headertype" or "mode" or "host" or "authority" or "peer" or "flow" or "quicsecurity" or
+                    "sid" or "fp" or "aid" or "alterid" or "scy" or "cipher" or "server" or "port" or
+                    "uotversion" or "udpovertcpversion" or
                     "security" or "tls" or "insecure" or "allowinsecure" or "skipcertverify" or "pcs" or "hpkp" or
                     "pinsha256" or "sni" or "servername" or "hostname" or "vcn" or "packetencoding" or "packetaddr" or
                     "xudp" or "ed" or "eh" or "udp" or "tfo" or "mptcp" or "uot" or "udpovertcp" or "mtu" or "tti" or "supportx25519mlkem768" or

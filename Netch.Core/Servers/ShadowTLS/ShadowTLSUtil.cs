@@ -158,8 +158,7 @@ public sealed class ShadowTLSUtil : ServerUtilBase, IServerUtil
         {
             ResolveTlsQueryOnly(query, server);
             server.StreamSecurity = Constants.StreamSecurity;
-            var uotRaw = GetFirstQueryValue(query, "uot", "udp-over-tcp", "udp_over_tcp");
-            server.ProtoExtra.Uot = uotRaw == "2" ? true : ParseBoolFlag(uotRaw);
+            server.ProtoExtra.Uot = ParseUdpOverTcp(query);
         }
 
         server.ProtoExtra.SsMethod = method;

@@ -36,7 +36,7 @@ public sealed class AnyTLSUtil : SingboxUtilBase, IServerUtil
         var server = new AnyTLSServer()
         {
             Address = url.IdnHost,
-            Port = url.Port > 0 ? url.Port : 443,
+            Port = url.Port < 0 ? 443 : url.Port,
             Password = Utils.Utils.UrlDecode(url.UserInfo),
             Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped)
         };

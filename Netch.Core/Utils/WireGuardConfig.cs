@@ -90,6 +90,7 @@ internal static class WireGuardConfig
             "presharedkey" or "psk" or "psi" => "presharedkey",
             "ip" or "localaddress" => "address",
             "allowedips" => "allowedips",
+            "remotednsresolve" => "remote-dns-resolve",
             "keepalive" or "persistentkeepalive" or "persistentkeepaliveinterval" => "keepalive",
             "finalmask" or "fm" => "fm",
             "headerprotectionkey" or "hpk" => "header-protection-key",
@@ -112,6 +113,13 @@ internal static class WireGuardConfig
             throw Unsupported("fm", "WireGuard final masks cannot be preserved.");
         if (key == "allowedips" && string.IsNullOrWhiteSpace(value))
             throw Invalid("allowedips", "An explicit WireGuard route list cannot be empty.");
+        if (key == "remote-dns-resolve")
+            value = value.Trim().ToLowerInvariant() switch
+            {
+                "1" or "true" => "1",
+                "0" or "false" => "0",
+                _ => throw Invalid(key, "Expected a boolean for WireGuard remote DNS resolution.")
+            };
         if (key is "privatekey" or "publickey" or "presharedkey")
         {
             value = value.Trim().Replace('-', '+').Replace('_', '/');
@@ -139,7 +147,12 @@ internal static class WireGuardConfig
         extra.WgPresharedKey = options["presharedkey"];
         extra.WgInterfaceAddress = options["address"];
         extra.WgAllowedIPs = options["allowedips"];
-        extra.WgDns = options["dns"];
+        // In a share link or a native configuration, DNS alone enables remote resolution.
+        var remoteDns = options["remote-dns-resolve"];
+        extra.WgDns = remoteDns == "0" ? null : options["dns"];
+        if (remoteDns == "1" && string.IsNullOrWhiteSpace(extra.WgDns))
+            throw new SubscriptionParseException(SubscriptionIssueKind.MissingField, "dns",
+                "Remote WireGuard resolution requires a DNS server.");
         if (!ServerValidator.TryNormalizeWireGuardReserved(options["reserved"], out var reserved))
             throw Invalid("reserved", "Expected three WireGuard reserved bytes.");
         extra.WgReserved = reserved;

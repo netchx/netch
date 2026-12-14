@@ -47,6 +47,41 @@ public sealed class SubscriptionSourceTests
     }
 
     [TestMethod]
+    public void InvalidClashContainersDoNotHideSiblingListsOrOtherDocuments()
+    {
+        const string yaml = """
+            proxies: [{name: A, server: one.example, type: trojan, password: demo, port: 443}]
+            proxy-providers: []
+            ---
+            proxies: broken
+            proxy-providers:
+              remote: {type: http, url: https://invalid.example/nodes}
+              local: {type: inline, payload: [{name: B, server: two.example, type: socks5, port: 1080}]}
+            ---
+            proxies: [{name: C, server: three.example, type: http, port: 8080}]
+            proxy-providers: &providers {<<: *providers}
+            """;
+        var servers = ShareLink.ParseText(yaml, out var skipped);
+        Assert.AreEqual(3, skipped);
+        CollectionAssert.AreEqual(new[] { "A", "B", "C" }, servers.Select(s => s.Remarks).ToArray());
+    }
+
+    [TestMethod]
+    public void MalformedClashDocumentsDoNotExposeEmbeddedLinks()
+    {
+        const string link = "trojan://example@node.example:443?sni=tls.example#One";
+        foreach (var input in new[] { "proxies: [{type: socks5", "proxies: [\n" + link, "{\"proxies\":[\n" + link })
+        {
+            var issues = new NodeImportIssues();
+            Assert.IsFalse(ClashProxyList.IsClashYaml(input));
+            Assert.IsEmpty(ShareLink.ParseText(input, issues));
+            Assert.AreEqual(0, issues.Skipped);
+            Assert.AreEqual(i18N.Translate("Invalid YAML."), issues.Summary);
+        }
+        Assert.HasCount(2, ShareLink.ParseText(link + "-proxies\n" + link));
+    }
+
+    [TestMethod]
     public void LinkChangeClearsOnlyResponseStateAndCanRollBack()
     {
         var checkedAt = DateTimeOffset.UtcNow;

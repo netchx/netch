@@ -62,6 +62,80 @@ public sealed class JsonProxyImportTests
     }
 
     [TestMethod]
+    [DataRow("origin.example", "origin.example")]
+    [DataRow("192.0.2.9", "192.0.2.9")]
+    [DataRow("[2001:db8::9]", "2001:db8::9")]
+    public void SingBoxWsHostDoesNotOverrideDefaultTlsName(string address, string expected)
+    {
+        var text = JsonSerializer.Serialize(new
+        {
+            type = "vless", server = address, server_port = 443, uuid = Id,
+            tls = new { enabled = true },
+            transport = new { type = "ws", headers = new { Host = "ws.example" } }
+        });
+        var node = ShareLink.ParseText(text).Single();
+        var restored = ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+        Assert.AreEqual(expected, restored.Sni);
+        Assert.AreEqual("ws.example", restored.RequestHost);
+        var mihomo = MihomoConfig.BuildProxy(restored, "192.0.2.99");
+        Assert.AreEqual(expected, mihomo["servername"]);
+        var singBox = SingboxController.BuildProxy(restored, serverAddress: "192.0.2.99");
+        var imported = ShareLink.ParseText(JsonSerializer.Serialize(singBox)).Single();
+        Assert.AreEqual(expected, imported.Sni);
+        Assert.AreEqual("ws.example", imported.RequestHost);
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public void TuicWithoutSniKeepsCertificateVerificationAcrossSharingAndDialOverrides()
+    {
+        var settings = Netch.Global.Settings.V2RayConfig.CoreBasicItem;
+        var previous = settings.DefAllowInsecure;
+        try
+        {
+            settings.DefAllowInsecure = true;
+            var nodes = ShareLink.ParseText("""
+                [
+                  {"type":"tuic","server":"tuic.example","server_port":443,"uuid":"12345678-1234-4321-b123-123456789abc","password":"demo","tls":{"enabled":true,"disable_sni":true}},
+                  {"type":"tuic","server":"192.0.2.2","server_port":443,"uuid":"12345678-1234-4321-b123-123456789abc","password":"demo","tls":{"enabled":true,"disable_sni":true,"server_name":"cert.example","insecure":false}},
+                  {"type":"tuic","server":"192.0.2.3","server_port":443,"uuid":"12345678-1234-4321-b123-123456789abc","password":"demo","tls":{"enabled":true,"disable_sni":true}}
+                ]
+                """);
+            Assert.HasCount(3, nodes);
+            var expected = new[] { "tuic.example", "cert.example", "192.0.2.3" };
+            for (var i = 0; i < nodes.Count; i++)
+            {
+                var restored = ShareLink.ParseText(ShareLink.GetShareLink(nodes[i])).Single();
+                var proxy = MihomoConfig.BuildProxy(restored, "192.0.2.99");
+                Assert.AreEqual(true, proxy["disable-sni"]);
+                Assert.AreEqual(false, proxy["skip-cert-verify"]);
+                Assert.AreEqual(expected[i], proxy["name-cert-verify"]);
+            }
+
+            var node = nodes[0];
+            node.AllowInsecure = null;
+            Assert.IsFalse(MihomoConfig.BuildProxy(node, node.Address).ContainsKey("name-cert-verify"));
+            settings.DefAllowInsecure = false;
+            Assert.AreEqual(node.Address, MihomoConfig.BuildProxy(node, node.Address)["name-cert-verify"]);
+            node.AllowInsecure = true;
+            Assert.IsFalse(MihomoConfig.BuildProxy(node, node.Address).ContainsKey("name-cert-verify"));
+
+            node.CertSha = new string('a', 64);
+            var pinned = ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+            var withPin = MihomoConfig.BuildProxy(pinned, pinned.Address);
+            Assert.AreEqual(node.CertSha, withPin["fingerprint"]);
+            Assert.AreEqual(false, withPin["skip-cert-verify"]);
+            Assert.AreEqual(node.Address, withPin["name-cert-verify"]);
+            node.ProtoExtra.TuicDisableSni = false;
+            Assert.IsFalse(MihomoConfig.BuildProxy(node, node.Address).ContainsKey("name-cert-verify"));
+        }
+        finally
+        {
+            settings.DefAllowInsecure = previous;
+        }
+    }
+
+    [TestMethod]
     public void NaiveRejectsUnsupportedTlsOverridesInsteadOfDroppingThem()
     {
         var nodes = ShareLink.ParseText("""

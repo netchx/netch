@@ -58,6 +58,7 @@ public static class ShareLink
         if (WireGuardConfig.TryParse(content, issues) is { } wireGuard)
             return wireGuard;
 
+        var labeledLinks = false;
         if (content[0] is '{' or '[')
         {
             try
@@ -79,8 +80,10 @@ public static class ShareLink
             }
             catch (JsonException e)
             {
-                // Flow-style YAML can also start with a brace.
-                if (!content.Contains("proxies", StringComparison.Ordinal) && !content.Contains("proxy-providers", StringComparison.Ordinal))
+                // Flow-style YAML and labeled link lists can also start with a brace.
+                labeledLinks = HasLinkListHeading(content);
+                if (!labeledLinks && !content.Contains("proxies", StringComparison.Ordinal) &&
+                    !content.Contains("proxy-providers", StringComparison.Ordinal))
                 {
                     issues.DocumentError("Invalid JSON.", e.LineNumber + 1);
                     return [];
@@ -97,7 +100,7 @@ public static class ShareLink
         // Keep the first YAML key at the same indentation as subsequent top-level keys.
         var start = text.Length - content.Length;
         while (start > 0 && text[start - 1] is ' ' or '\t') start--;
-        if (ClashProxyList.TryParse(text[start..], issues) is { } clashServers)
+        if (!labeledLinks && ClashProxyList.TryParse(text[start..], issues) is { } clashServers)
             return clashServers;
 
         var list = new List<Server>();
@@ -214,14 +217,49 @@ public static class ShareLink
         return text[(text.Length - span.Length)..];
     }
 
+    internal static bool StartsWithScheme(string text)
+    {
+        var end = text.IndexOf("://", StringComparison.Ordinal);
+        return end > 0 && Uri.CheckSchemeName(text[..end]);
+    }
+
+    private static bool HasLinkListHeading(string content, bool encodedLines = false)
+    {
+        // A damaged text row may follow a label. Never scan past the start of a
+        // structured document looking for a URI that might be embedded in it.
+        var hasLabel = false;
+        foreach (var raw in content.GetLines())
+        {
+            var line = raw.Trim().TrimStart('\uFEFF');
+            if (line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal)) continue;
+            if (encodedLines)
+            {
+                try { line = WithoutPreamble(URLSafeBase64Decode(line).TrimStart('\uFEFF')).TrimEnd(); }
+                catch (FormatException) { return false; }
+                if (line.Length == 0) continue;
+            }
+            if (IsListLabel(line))
+            {
+                hasLabel = true;
+                continue;
+            }
+            if (!hasLabel) return false;
+            if (StartsWithScheme(line) || !encodedLines && TryDecodeLinks(line) != null) return true;
+            if (line.AsSpan().ContainsAny("[]{}\":<>")) return false;
+        }
+        return false;
+    }
+
+    private static bool IsListLabel(ReadOnlySpan<char> line) =>
+        line.Length >= 3 && (line[0], line[^1]) is ('[', ']') or ('{', '}') &&
+        !line[1..^1].ContainsAny("[]{}\":,");
+
     private static string? TryDecodeLinks(string line)
     {
         try
         {
             var decoded = URLSafeBase64Decode(line).TrimStart('\uFEFF');
-            var first = WithoutPreamble(decoded);
-            var scheme = first.IndexOf("://", StringComparison.Ordinal);
-            return scheme > 0 && Uri.CheckSchemeName(first[..scheme]) ? decoded : null;
+            return StartsWithScheme(WithoutPreamble(decoded)) ? decoded : null;
         }
         catch (FormatException) { return null; }
     }
@@ -233,17 +271,56 @@ public static class ShareLink
         var body = WithoutPreamble(text);
         if (body.Length == 0 || body.Contains(':') || body[0] is '[' or '{' or '<') return text;
 
-        // Two individually encoded lines may also form one valid Base64 string.
-        var lines = body.GetLines().Take(2).ToArray();
-        if (lines.Length == 2 && TryDecodeLinks(lines[0]) != null && TryDecodeLinks(lines[1]) != null)
-            return text;
         try
         {
-            var decoded = URLSafeBase64Decode(body).TrimStart('\uFEFF');
+            var bytes = DecodeBase64Bytes(body);
+            var decoded = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
+            if (body.AsSpan().ContainsAny('\n', '\r') &&
+                (!System.Text.Unicode.Utf8.IsValid(bytes) || HasJoinedLink(body, bytes)))
+            {
+                var content = WithoutPreamble(decoded);
+                // Concatenation can corrupt the first bytes after an unpadded Base64 label.
+                // Require a full label and a link on separate rows before splitting JSON-like data.
+                if (content.Length > 0 && content[0] is '[' or '{')
+                {
+                    if (HasLinkListHeading(body, encodedLines: true)) return text;
+                }
+                else if (!content.StartsWith('<') && !ClashProxyList.IsClashYaml(decoded))
+                    return text;
+            }
             metadata?.ReadComments(decoded);
             return decoded;
         }
         catch (FormatException) { return text; }
+    }
+
+    private static bool HasJoinedLink(string body, byte[] decoded)
+    {
+        // An invalid row can still be legal Base64 and join the next URI to a remark.
+        // A folded document can also wrap at a URI, but its decoded newline is intact.
+        var offset = 0;
+        foreach (var line in body.GetLines())
+        {
+            if (offset > 0 && TryDecodeLinks(line) is { } links)
+            {
+                if (offset % 4 != 0) return true;
+                var before = decoded.AsSpan(0, offset / 4 * 3);
+                var start = before.LastIndexOfAny((byte)'\n', (byte)'\r') + 1;
+                var prefix = Encoding.UTF8.GetString(before[start..]).TrimStart('\uFEFF').TrimStart();
+                if (prefix.Length > 0)
+                {
+                    // A fold inside "vless://" can leave a valid-looking "ss://" suffix.
+                    if (prefix.Contains(':')) return true;
+                    var scheme = prefix + GetUriScheme(WithoutPreamble(links));
+                    if (!scheme.Equals("netch", StringComparison.OrdinalIgnoreCase) &&
+                        !scheme.Equals("tg", StringComparison.OrdinalIgnoreCase) &&
+                        ServerHelper.GetUtilByUriScheme(scheme) == null)
+                        return true;
+                }
+            }
+            offset += line.Count(c => !char.IsWhiteSpace(c));
+        }
+        return false;
     }
 
     public static string GetUriScheme(string text)
@@ -289,13 +366,14 @@ public static class ShareLink
     /// </summary>
     /// <param name="text">需要解码的字符串</param>
     /// <returns>解码后的字符串</returns>
-    public static string URLSafeBase64Decode(string text)
+    public static string URLSafeBase64Decode(string text) => Encoding.UTF8.GetString(DecodeBase64Bytes(text));
+
+    private static byte[] DecodeBase64Bytes(string text)
     {
         var clean = string.Concat(text.Where(c => !char.IsWhiteSpace(c)))
             .Replace('-', '+')
             .Replace('_', '/');
-        return Encoding.UTF8.GetString(
-            Convert.FromBase64String(clean.PadRight(clean.Length + (4 - clean.Length % 4) % 4, '=')));
+        return Convert.FromBase64String(clean.PadRight(clean.Length + (4 - clean.Length % 4) % 4, '='));
     }
 
     /// <summary>

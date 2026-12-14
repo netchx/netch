@@ -1,4 +1,5 @@
-﻿using Netch.Enums;
+﻿using System.Collections.Specialized;
+using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
 using Netch.Services;
@@ -22,7 +23,8 @@ public class SocksUtil : ServerUtilBase, IServerUtil
 
     public string GetShareLink(Server s)
     {
-        if (s is not SocksServer item)
+        // Base64(user:pass) cannot distinguish a colon in the username. Use the lossless Netch link.
+        if (s is not SocksServer item || item.Username?.Contains(':') == true)
         {
             return string.Empty;
         }
@@ -46,6 +48,16 @@ public class SocksUtil : ServerUtilBase, IServerUtil
             var tg = ResolveTelegramSocks(str);
             return tg != null && CheckServer(tg) ? [tg] : [];
         }
+
+        // Escape a legacy password's raw '?' before Uri can interpret a numeric
+        // password prefix as the port of an anonymous proxy.
+        var start = str.IndexOf("://", StringComparison.Ordinal) + 3;
+        var query = str.IndexOf('?');
+        var at = str.IndexOf('@');
+        if (start >= 3 && query > start && at > query && str.AsSpan(start, query - start).Contains(':') &&
+            !str.AsSpan(start, at - start).ContainsAny("/#") &&
+            !str.AsSpan(query + 1, at - query - 1).ContainsAny('=', '&'))
+            str = str[..at].Replace("?", "%3F") + str[at..];
 
         var item = ResolveSocksNew(str) ?? ResolveSocks(str);
         if (item == null || item.Address.IsNullOrEmpty() || !ServerValidator.IsValidPort(item.Port))
@@ -85,7 +97,7 @@ public class SocksUtil : ServerUtilBase, IServerUtil
             Username = GetQueryValue(query, "user"),
             Password = GetQueryValue(query, "pass"),
             Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped),
-            ProtoExtra = { Uot = ParseBoolFlag(GetFirstQueryValue(query, "uot", "udp-over-tcp", "udp_over_tcp")) }
+            ProtoExtra = { Uot = ParseSocksOptions(query) }
         };
     }
 
@@ -97,35 +109,34 @@ public class SocksUtil : ServerUtilBase, IServerUtil
 
         SocksServer item = new();
         result = result[(schemeIndex + 3)..];
-        //remark
         var indexRemark = result.IndexOf('#');
-        if (indexRemark > 0)
+        if (indexRemark >= 0)
         {
-            item.Remarks = Utils.Utils.UrlDecode(result.Substring(indexRemark + 1));
+            item.Remarks = Utils.Utils.UrlDecode(result[(indexRemark + 1)..]);
             result = result[..indexRemark];
         }
-        //part decode
-        var indexS = result.IndexOf('@');
-        if (indexS <= 0)
+        var query = result.IndexOf('?');
+        if (query >= 0)
         {
+            item.ProtoExtra.Uot = ParseSocksOptions(Utils.Utils.ParseQueryString(result[query..]));
+            result = result[..query];
+        }
+        if (result.EndsWith('/'))
+            result = result[..^1];
+        if (!result.Contains('@'))
             result = Utils.Utils.Base64Decode(result);
-        }
+        else if (result.Contains('/'))
+            return null;
 
-        var arr1 = result.Split('@');
-        if (arr1.Length != 2)
-        {
+        var at = result.LastIndexOf('@');
+        var colon = result.IndexOf(':');
+        var port = result.LastIndexOf(':');
+        if (colon < 0 || colon >= at || port <= at + 1)
             return null;
-        }
-        var arr21 = arr1.First().Split(':', 2);
-        var indexPort = arr1.Last().LastIndexOf(':');
-        if (arr21.Length != 2 || indexPort < 0)
-        {
-            return null;
-        }
-        item.Address = arr1[1][..indexPort].Trim('[', ']');
-        item.Port = arr1[1][(indexPort + 1)..].ToInt();
-        item.Username = arr21.First();
-        item.Password = arr21[1];
+        item.Address = result[(at + 1)..port].Trim('[', ']');
+        item.Port = result[(port + 1)..].ToInt();
+        item.Username = result[..colon];
+        item.Password = result[(colon + 1)..at];
         return item;
     }
 
@@ -170,12 +181,15 @@ public class SocksUtil : ServerUtilBase, IServerUtil
             }
         }
 
-        var query = Utils.Utils.ParseQueryString(parsedUrl.Query);
+        item.ProtoExtra.Uot = ParseSocksOptions(Utils.Utils.ParseQueryString(parsedUrl.Query));
+        return item;
+    }
+
+    private static bool? ParseSocksOptions(NameValueCollection query)
+    {
         if (query["tls"] is { Length: > 0 } tls && ParseBoolFlag(tls) != false ||
             query["security"] is { Length: > 0 } mode && !mode.Equals("none", StringComparison.OrdinalIgnoreCase))
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "tls", "SOCKS over TLS cannot be preserved.");
-        item.ProtoExtra.Uot = ParseBoolFlag(GetFirstQueryValue(query, "uot", "udp-over-tcp", "udp_over_tcp"));
-
-        return item;
+        return ParseUdpOverTcp(query);
     }
 }

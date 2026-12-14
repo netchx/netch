@@ -41,7 +41,7 @@ internal static class ClashProxyList
             using var reader = new StringReader(text.TrimStart('\uFEFF'));
             yaml.Load(reader);
         }
-        catch (YamlException)
+        catch (Exception e) when (e is YamlException or InvalidOperationException)
         {
             return false;
         }
@@ -69,66 +69,47 @@ internal static class ClashProxyList
             using var reader = new StringReader(text.TrimStart('\uFEFF'));
             yaml.Load(reader);
         }
-        catch (YamlException e)
+        catch (Exception e) when (e is YamlException or InvalidOperationException)
         {
-            if (text.GetLines().Any(line =>
-                {
-                    var end = line.IndexOf("://", StringComparison.Ordinal);
-                    return end > 0 && Uri.CheckSchemeName(line[..end]);
-                }))
+            // A URI can contain "proxies". Once a mapping has started, however,
+            // an embedded URL in a broken configuration is not a standalone node.
+            if (text.GetLines().FirstOrDefault(line => line.Contains(':')) is { } first &&
+                ShareLink.StartsWithScheme(first.TrimStart()))
                 return null;
-            issues.DocumentError("Invalid YAML.", e.Start.Line);
+            issues.DocumentError("Invalid YAML.", (e as YamlException)?.Start.Line);
             return [];
         }
 
         var lists = new List<YamlSequenceNode>();
         var recognized = false;
         var hasProviders = false;
-        try
+        for (var document = 0; document < yaml.Documents.Count; document++)
         {
-            foreach (var root in yaml.Documents.Select(d => d.RootNode).OfType<YamlMappingNode>())
+            if (yaml.Documents[document].RootNode is not YamlMappingNode root) continue;
+            // A bad container must not hide its sibling or lists from other documents.
+            foreach (var key in new[] { "proxies", "proxy-providers" })
             {
-                if (GetRootField(root, "proxies") is { } list)
+                try
+                {
+                    if (GetRootField(root, key) is not { } container) continue;
+                    recognized = true;
+                    if (IsYamlNull(container)) continue;
+                    if (key == "proxies")
+                    {
+                        lists.Add(container as YamlSequenceNode ?? throw Invalid(key, "Expected a proxy sequence."));
+                        continue;
+                    }
+                    hasProviders = true;
+                    if (container is not YamlMappingNode map)
+                        throw Invalid(key, "Expected a provider mapping.");
+                    CollectInlinePayloads(map, lists, issues);
+                }
+                catch (FormatException e)
                 {
                     recognized = true;
-                    if (!IsYamlNull(list))
-                        lists.Add(list as YamlSequenceNode ?? throw Invalid("proxies", "Expected a proxy sequence."));
-                }
-                if (GetRootField(root, "proxy-providers") is not { } providers) continue;
-                recognized = true;
-                if (IsYamlNull(providers)) continue;
-                hasProviders = true;
-                if (providers is not YamlMappingNode map)
-                    throw Invalid("proxy-providers", "Expected a provider mapping.");
-                var index = 0;
-                foreach (var entry in Fields.ProviderEntries(map))
-                {
-                    index++;
-                    try
-                    {
-                        var provider = new Fields(entry, "proxy-providers");
-                        // Never fetch a remote URL or open a path from a subscription.
-                        if (!string.Equals(provider.Text("type"), "inline", StringComparison.OrdinalIgnoreCase)) continue;
-                        var payload = provider.TakeNode("payload") as YamlSequenceNode ??
-                            throw Missing("payload", "Expected an inline provider payload.");
-                        var overrides = provider.TakeNode("override");
-                        if (overrides != null && !IsYamlNull(overrides) && !new Fields(overrides, "override").IsEmpty ||
-                            provider.Text("filter") is { Length: > 0 } ||
-                            provider.Text("exclude-filter") is { Length: > 0 } || provider.Text("exclude-type") is { Length: > 0 })
-                            throw Unsupported("proxy-providers", "Provider filters or overrides cannot be preserved.");
-                        lists.Add(payload);
-                    }
-                    catch (FormatException e)
-                    {
-                        issues.Record("YAML provider", index, "inline", e);
-                    }
+                    issues.Record("YAML document", document + 1, key, e);
                 }
             }
-        }
-        catch (FormatException)
-        {
-            issues.DocumentError("Invalid YAML.");
-            return [];
         }
 
         if (!recognized) return null;
@@ -153,6 +134,33 @@ internal static class ClashProxyList
         if (position == 0 && issues.Skipped == 0)
             issues.DocumentError(hasProviders ? "No inline nodes." : "No nodes found.");
         return imported;
+    }
+
+    private static void CollectInlinePayloads(YamlMappingNode map, List<YamlSequenceNode> lists, NodeImportIssues issues)
+    {
+        var index = 0;
+        foreach (var entry in Fields.ProviderEntries(map))
+        {
+            index++;
+            try
+            {
+                var provider = new Fields(entry, "proxy-providers");
+                // Never fetch a remote URL or open a path from a subscription.
+                if (!string.Equals(provider.Text("type"), "inline", StringComparison.OrdinalIgnoreCase)) continue;
+                var payload = provider.TakeNode("payload") as YamlSequenceNode ??
+                    throw Missing("payload", "Expected an inline provider payload.");
+                var overrides = provider.TakeNode("override");
+                if (overrides != null && !IsYamlNull(overrides) && !new Fields(overrides, "override").IsEmpty ||
+                    provider.Text("filter") is { Length: > 0 } ||
+                    provider.Text("exclude-filter") is { Length: > 0 } || provider.Text("exclude-type") is { Length: > 0 })
+                    throw Unsupported("proxy-providers", "Provider filters or overrides cannot be preserved.");
+                lists.Add(payload);
+            }
+            catch (FormatException e)
+            {
+                issues.Record("YAML provider", index, "inline", e);
+            }
+        }
     }
 
     private static Server Parse(Fields fields, ref string protocol)
@@ -355,6 +363,12 @@ internal static class ClashProxyList
                 }
                 extra.CongestionControl = fields.Text("congestion-controller") ?? "cubic";
                 ReadTls(fields, server, "sni", required: true);
+                if (fields.Text("name-cert-verify") is { Length: > 0 } verifyName)
+                {
+                    var tlsName = server.Sni.IsNotEmpty() ? server.Sni : server.Address;
+                    if (server.AllowInsecure == true || !verifyName.Equals(tlsName, StringComparison.OrdinalIgnoreCase))
+                        throw Unsupported("name-cert-verify", "Cannot preserve a separate TUIC certificate verification name.");
+                }
                 if (server.Alpn.Length == 0)
                     server.Alpn = "h3";
                 break;

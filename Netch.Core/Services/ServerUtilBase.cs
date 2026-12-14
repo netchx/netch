@@ -12,7 +12,10 @@ namespace Netch.Services;
 
 public class ServerUtilBase
 {
-    private static readonly string[] _allowInsecureArray = ["insecure", "allowInsecure", "allow_insecure", "skip-cert-verify"];
+    private static readonly string[] _allowInsecureArray =
+        ["insecure", "allowInsecure", "allow_insecure", "allow-insecure", "skip-cert-verify", "skipCertVerify", "skip_cert_verify"];
+
+    protected static bool IsCertificateFlag(string key) => _allowInsecureArray.Contains(key, StringComparer.OrdinalIgnoreCase);
 
     protected static string GetIpv6(string address)
     {
@@ -292,13 +295,17 @@ public class ServerUtilBase
         bool? result = null;
         foreach (var key in _allowInsecureArray)
         {
-            if (string.IsNullOrEmpty(query[key]))
-                continue;
-            if (ParseBoolFlag(query[key]) is not { } value || result.HasValue && result != value)
-                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, key, "Invalid or conflicting certificate verification flags.");
-            result = value;
+            if (query[key] is { Length: > 0 } raw)
+                result = MergeAllowInsecure(result, raw, key);
         }
         return result;
+    }
+
+    protected static bool MergeAllowInsecure(bool? previous, string raw, string key)
+    {
+        if (ParseBoolFlag(raw) is not { } value || previous.HasValue && previous != value)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, key, "Invalid or conflicting certificate verification flags.");
+        return value;
     }
 
     protected static bool? ParseBoolFlag(string? value)
@@ -312,6 +319,27 @@ public class ServerUtilBase
         if (trimmed == "0" || trimmed.Equals("false", StringComparison.OrdinalIgnoreCase))
             return false;
         return null;
+    }
+
+    protected static bool? ParseUdpOverTcp(NameValueCollection query)
+    {
+        bool? enabled = null;
+        foreach (var key in new[] { "uot", "udp-over-tcp", "udp_over_tcp", "udpOverTcp" })
+        {
+            if (query[key] is not { } raw)
+                continue;
+            // In URI flags both 1 and 2 enable UoT. A separate version field selects the wire protocol.
+            var flag = raw.Trim() == "2" ? true : ParseBoolFlag(raw);
+            if (!flag.HasValue || enabled.HasValue && enabled != flag)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, key, "Invalid or conflicting UDP over TCP flags.");
+            enabled = flag;
+        }
+        var version = QueryAlias(query, "udp-over-tcp-version", "udp_over_tcp_version", "udpOverTcpVersion",
+            "uot-version", "uot_version", "uotVersion");
+        if (version is not ("" or "2"))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "udp-over-tcp-version",
+                "Only UDP over TCP version 2 is supported.");
+        return enabled;
     }
 
     protected static void ReadRealityFlag(Server item, string? value)

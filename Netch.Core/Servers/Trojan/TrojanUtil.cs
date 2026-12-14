@@ -53,7 +53,7 @@ public class TrojanUtil : ServerUtilBase, IServerUtil
         }
 
         item.Address = url.IdnHost;
-        item.Port = url.Port > 0 ? url.Port : 443;
+        item.Port = url.Port < 0 ? 443 : url.Port;
         item.Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped);
         item.Password = Utils.Utils.UrlDecode(url.UserInfo);
 

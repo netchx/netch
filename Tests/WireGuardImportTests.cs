@@ -88,6 +88,29 @@ public class WireGuardImportTests
     }
 
     [TestMethod]
+    public void WireGuardLinksHonorExplicitRemoteDnsFlags()
+    {
+        foreach (var link in new[] { Link, Link.Replace("wg://", "awg://") + "&jc=5&jmin=50&jmax=100" })
+        {
+            var dns = link + "&dns=10.0.0.2";
+            var disabled = ShareLink.ParseText(dns + "&remote-dns-resolve=false&remoteDnsResolve=0").Single();
+            var restored = ShareLink.ParseText(ShareLink.GetShareLink(disabled)).Single();
+            foreach (var server in new[] { disabled, restored })
+            {
+                var proxy = MihomoConfig.BuildProxy(server, server.Address);
+                Assert.IsFalse(proxy.ContainsKey("remote-dns-resolve"));
+                Assert.IsFalse(proxy.ContainsKey("dns"));
+            }
+
+            var enabled = ShareLink.ParseText(dns + "&remote_dns_resolve=1&remote-dns-resolve=true").Single();
+            Assert.AreEqual("10.0.0.2", enabled.ProtoExtra.WgDns);
+            Assert.IsEmpty(ShareLink.ParseText(link + "&remote-dns-resolve=1"));
+            Assert.IsEmpty(ShareLink.ParseText(dns + "&remote-dns-resolve=invalid"));
+            Assert.IsEmpty(ShareLink.ParseText(dns + "&remote-dns-resolve=false&remote_dns_resolve=1"));
+        }
+    }
+
+    [TestMethod]
     public void NativeAmneziaAndClashWireGuardSharePeerOptions()
     {
         var awg = ShareLink.ParseText(Conf.Replace("MTU = 1380", "Jc = 5\nJmin = 50\nJmax = 100\nDNS = 10.0.0.2")).Single();
