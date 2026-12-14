@@ -188,11 +188,19 @@ public record ProtocolExtraItem
     public bool? MultiPathTcp { get; set; }
     public string? PacketEncoding { get; set; }
     public bool? RealitySupportX25519Mlkem768 { get; set; }
+    // Native Clash XHTTP options use the same JSON as Xray extra but prefer Mihomo when supported.
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool PreferMihomoXhttp { get; set; }
+    public string? GrpcUserAgent { get; set; }
     public string? WsHeaders { get; set; }
     public int? WsEarlyData { get; set; }
     public string? WsEarlyDataHeader { get; set; }
     public bool? WsUpgradeFastOpen { get; set; }
     public NodeKcpOptions? Kcp { get; set; }
+    // TCP HTTP camouflage keeps the first path and Host on Server. Other values use one line per entry.
+    public string? TcpHttpMethod { get; set; }
+    public string? TcpHttpExtraPaths { get; set; }
+    public string? TcpHttpHeaders { get; set; }
 
     // sing-box common
     public bool? Uot { get; set; }
@@ -213,6 +221,7 @@ public record ProtocolExtraItem
     public string? SsMethod { get; set; }
     public string? SsPlugin { get; set; }
     public string? SsPluginOptions { get; set; }
+    public string? SsPluginHeaders { get; set; }
 
     // wireguard
     public string? WgPublicKey { get; set; }

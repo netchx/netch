@@ -7,6 +7,7 @@ using System.Text.Json.Nodes;
 using Netch.Enums;
 using Netch.Models;
 using Netch.Servers;
+using Netch.Services;
 using YamlDotNet.Core;
 using YamlDotNet.RepresentationModel;
 
@@ -489,6 +490,22 @@ internal static class ClashProxyList
         {
             case "" or "tcp":
                 break;
+            case "http" when server is VMessServer:
+                // Clash "http" is TCP camouflage. In share URIs, type=http means HTTP/2.
+                server.Network = nameof(ETransport.tcp);
+                server.HeaderType = Constants.TcpHeaderHttp;
+                var http = fields.Map("http-opts");
+                server.ProtoExtra.TcpHttpMethod = http.Text("method");
+                var paths = http.ListOrScalar("path");
+                if (paths.Any(path => string.IsNullOrWhiteSpace(path) || path.Any(char.IsControl)))
+                    throw Invalid("http-opts.path", "Expected nonempty HTTP paths without control characters.");
+                server.Path = paths.FirstOrDefault() ?? "/";
+                if (paths.Length > 1)
+                    server.ProtoExtra.TcpHttpExtraPaths = string.Join("\n", paths.Skip(1));
+                http.Map("headers").ReadTcpHttpHeaders(server);
+                http.EnsureEmpty();
+                ServerUtilBase.PreserveTcpHttpServerName(server);
+                break;
             case "ws" or "httpupgrade":
                 var ws = fields.Map("ws-opts");
                 ws.Map("headers").ReadWebSocketHeaders(server);
@@ -502,6 +519,7 @@ internal static class ClashProxyList
             case "grpc":
                 var grpc = fields.Map("grpc-opts");
                 server.Path = grpc.Text("grpc-service-name");
+                server.ProtoExtra.GrpcUserAgent = grpc.Text("grpc-user-agent");
                 grpc.EnsureEmpty();
                 break;
             case "h2":
@@ -513,6 +531,9 @@ internal static class ClashProxyList
             case "xhttp" when server is VMessServer or TrojanServer:
                 var xhttp = fields.Map("xhttp-opts");
                 server.RequestHost = xhttp.Text("host");
+                // Mihomo's XHTTP request Host is independent from the TLS server name.
+                if (server.StreamSecurity is "tls" or "reality" && server.Sni.IsNullOrEmpty() && server.RequestHost.IsNotEmpty())
+                    server.Sni = server.Address;
                 server.Path = xhttp.Text("path");
                 server.HeaderType = xhttp.Text("mode") ?? "auto";
                 if (!Constants.XhttpMode.Contains(server.HeaderType))
@@ -524,6 +545,8 @@ internal static class ClashProxyList
                     server.Extra = YamlToJsonNode(mappingExtra)?.ToJsonString(ExtraJsonOptions);
                 else if (extraNode != null)
                     throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "xhttp-opts.extra", "Expected a JSON object or YAML mapping.");
+                if (!xhttp.IsEmpty)
+                    ReadNativeXhttp(xhttp, server);
                 xhttp.EnsureEmpty();
                 break;
             case "mkcp" or "kcp" when server.ConfigType == EConfigType.VMess:
@@ -555,6 +578,36 @@ internal static class ClashProxyList
         }
     }
 
+    private static void ReadNativeXhttp(Fields fields, Server server)
+    {
+        var options = new JsonObject();
+        var headers = fields.Map("headers");
+        if (!headers.IsEmpty)
+            options["headers"] = headers.XhttpHeaders();
+        if (fields.FlagOptional("no-grpc-header") is { } noGrpc)
+            options["noGRPCHeader"] = noGrpc;
+        if (fields.Text("x-padding-bytes") is { } padding)
+            options["xPaddingBytes"] = XhttpOptions.Range(padding, "x-padding-bytes");
+        var reuse = fields.Map("reuse-settings");
+        if (!reuse.IsEmpty)
+        {
+            var xmux = new JsonObject();
+            foreach (var (native, json) in XhttpOptions.ReuseRanges)
+                if (reuse.Text(native) is { } range)
+                    xmux[json] = XhttpOptions.Range(range, native);
+            if (reuse.Number("h-keep-alive-period") is { } period)
+                xmux["hKeepAlivePeriod"] = period;
+            reuse.EnsureEmpty();
+            options["xmux"] = xmux;
+        }
+        if (options.Count == 0) return;
+        var extra = string.IsNullOrWhiteSpace(server.Extra) ? new JsonObject() :
+            JsonNode.Parse(server.Extra) as JsonObject ?? throw Invalid("xhttp-opts.extra", "Expected an XHTTP object.");
+        XhttpOptions.Merge(extra, options);
+        server.Extra = extra.ToJsonString(ExtraJsonOptions);
+        server.ProtoExtra.PreferMihomoXhttp = server is VLESSServer;
+    }
+
     private static void ReadShadowsocks(Fields fields, Server server)
     {
         var extra = server.ProtoExtra;
@@ -572,8 +625,8 @@ internal static class ClashProxyList
         var plugin = fields.Text("plugin");
         var options = fields.Map("plugin-opts");
         var host = options.Text("host");
-        if (host?.Contains(';') == true)
-            throw Invalid("plugin-opts.host", "Semicolons in plugin hosts cannot be preserved.");
+        if (host != null && (host.Contains(';') || host.Any(char.IsControl)))
+            throw Invalid("plugin-opts.host", "Invalid delimiter or control character in plugin host.");
         switch (plugin)
         {
             case null or "":
@@ -592,13 +645,25 @@ internal static class ClashProxyList
                 if (pluginMode is not ("websocket" or "quic"))
                     throw Unsupported("plugin-opts.mode", "Expected WebSocket or QUIC for v2ray-plugin.");
                 extra.SsPlugin = "v2ray-plugin";
-                var args = new List<string> { $"mode={pluginMode}", options.Flag("mux") ? "mux=1" : "mux=0" };
+                var headers = options.Map("headers");
+                if (!headers.IsEmpty)
+                {
+                    if (pluginMode != "websocket")
+                        throw Unsupported("plugin-opts.headers", "Shadowsocks plugin headers require WebSocket.");
+                    // Preserve headers.Host separately. Mihomo uses it to override the handshake host.
+                    headers.ValidateWebSocketHeaders("plugin-opts.headers");
+                    extra.SsPluginHeaders = headers.HttpHeaders();
+                    host ??= "bing.com";
+                }
+                // Header-bearing profiles follow Mihomo defaults. Keep older imports unchanged.
+                var mux = options.FlagOptional("mux") ?? !headers.IsEmpty;
+                var args = new List<string> { $"mode={pluginMode}", mux ? "mux=1" : "mux=0" };
                 if (host is { Length: > 0 })
                     args.Add($"host={host}");
                 if (options.Text("path") is { Length: > 0 } path)
                 {
-                    if (path.Contains(';'))
-                        throw Invalid("plugin-opts.path", "Semicolons in plugin paths cannot be preserved.");
+                    if (path.Contains(';') || path.Any(char.IsControl))
+                        throw Invalid("plugin-opts.path", "Invalid delimiter or control character in plugin path.");
                     args.Add($"path={ShadowsocksUtil.EncodePluginPath(path)}");
                 }
                 if (options.Flag("tls"))
@@ -1024,7 +1089,7 @@ internal static class ClashProxyList
                     if (name.Equals("alter-id", StringComparison.OrdinalIgnoreCase)) name = "alterId";
                     if (name.Equals("packetEncoding", StringComparison.OrdinalIgnoreCase)) name = "packet-encoding";
                 }
-                if (!nodes.TryAdd(name, value) && (value is not YamlScalarNode scalar || !scalar.Equals(nodes[name])))
+                if (!nodes.TryAdd(name, value) && (_context == "headers" || value is not YamlScalarNode scalar || !scalar.Equals(nodes[name])))
                     throw Invalid(_context, "Conflicting aliases for a YAML field.");
             }
 
@@ -1108,11 +1173,51 @@ internal static class ClashProxyList
             return value is < 0 ? throw Invalid(key, "Expected a nonnegative integer.") : value;
         }
 
-        internal void ReadWebSocketHeaders(Server server)
+        internal void ValidateWebSocketHeaders(string field)
         {
             foreach (var (name, node) in _nodes)
-                if (!SubscriptionTransport.IsHeaderName(name) || Scalar(node).IndexOfAny(['\r', '\n']) >= 0)
-                    throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "ws-opts.headers", "Invalid WebSocket header name or value.");
+                if (!SubscriptionTransport.IsHeaderName(name) || Scalar(node, field).Any(c => char.IsControl(c) && c != '\t'))
+                    throw Invalid(field, "Invalid WebSocket header name or value.");
+        }
+
+        internal void ReadTcpHttpHeaders(Server server)
+        {
+            var headers = new List<string>();
+            foreach (var (name, node) in _nodes)
+            {
+                string[] values = node is YamlSequenceNode sequence ? sequence.Select(Scalar).ToArray() : [Scalar(node)];
+                if (!SubscriptionTransport.IsHeaderName(name) || values.Any(v => v.Contains('\r') || v.Contains('\n')))
+                    throw Invalid("http-opts.headers", "Invalid HTTP header name or value.");
+                if (name.Equals("Host", StringComparison.OrdinalIgnoreCase))
+                {
+                    if (values.Any(v => string.IsNullOrWhiteSpace(v) || v.Contains(',')))
+                        throw Invalid("http-opts.headers.Host", "Expected individual HTTP host names.");
+                    server.RequestHost = string.Join(",", values);
+                }
+                else
+                    headers.AddRange(values.Select(value => $"{name}: {value}"));
+            }
+            if (headers.Count > 0)
+                server.ProtoExtra.TcpHttpHeaders = string.Join("\n", headers);
+        }
+
+        internal JsonObject XhttpHeaders()
+        {
+            var headers = new JsonObject();
+            foreach (var (name, node) in _nodes)
+            {
+                var value = Scalar(node, "xhttp-opts.headers");
+                if (!SubscriptionTransport.IsHeaderName(name) || name.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
+                    value.Any(c => char.IsControl(c) && c != '\t'))
+                    throw Invalid("xhttp-opts.headers", "Invalid XHTTP header. Specify the host separately.");
+                headers[name] = value;
+            }
+            return headers;
+        }
+
+        internal void ReadWebSocketHeaders(Server server)
+        {
+            ValidateWebSocketHeaders("ws-opts.headers");
             var host = _nodes.Keys.FirstOrDefault(key => key.Equals("Host", StringComparison.OrdinalIgnoreCase));
             if (host != null)
                 server.RequestHost = Text(host);

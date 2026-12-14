@@ -605,6 +605,72 @@ public class NodeEditors
         Assert.AreEqual("ech1", savedLegacy.EchConfigList);
     }
 
+    [TestMethod]
+    public void TransportEditorKeepsImportedSettingsOnlyOnTheirOwnTransport()
+    {
+        var node = ShareLink.ParseText($$"""
+            proxies:
+              - {type: vless, name: http, server: dial.example, port: 443, uuid: {{Uuid}}, network: http,
+                 http-opts: {method: POST, path: [/one, /two], headers: {Cookie: 'a=b; c=d'} } }
+            """).Single();
+        node.HeaderType = "HTTP";
+        node = Save(node);
+        Assert.AreEqual("http", node.HeaderType);
+        Assert.AreEqual("POST", node.ProtoExtra.TcpHttpMethod);
+        Assert.AreEqual("/two", node.ProtoExtra.TcpHttpExtraPaths);
+        Assert.AreEqual("Cookie: a=b; c=d", node.ProtoExtra.TcpHttpHeaders);
+        Assert.IsNotNull(MihomoConfig.BuildProxy(node, node.Address));
+        node.ProtoExtra.TcpHttpMethod = "bad method";
+        Assert.IsNotNull(Validate(node));
+        node.HeaderType = "gun";
+        node.Network = "grpc";
+        node.ProtoExtra.GrpcUserAgent = "Client/1.0";
+        node = Save(node);
+        Assert.IsNull(node.ProtoExtra.TcpHttpMethod);
+        Assert.IsNull(node.ProtoExtra.TcpHttpHeaders);
+        Assert.IsNull(node.ProtoExtra.TcpHttpExtraPaths);
+        Assert.AreEqual("Client/1.0", node.ProtoExtra.GrpcUserAgent);
+        node.HeaderType = "multi";
+        Assert.IsNotNull(Validate(node));
+        node.HeaderType = "auto";
+        node.Network = "xhttp";
+        node.Extra = """{"xPaddingBytes":"100-200"}""";
+        node.ProtoExtra.PreferMihomoXhttp = true;
+        node = Save(node);
+        Assert.IsNull(node.ProtoExtra.GrpcUserAgent);
+        Assert.AreEqual(CoreSelector.CoreKind.Mihomo, CoreSelector.SelectCore(node));
+        node.Network = "ws";
+        node.HeaderType = "";
+        node = Save(node);
+        Assert.IsFalse(node.ProtoExtra.PreferMihomoXhttp);
+        Assert.AreEqual("", node.Extra);
+    }
+
+    [TestMethod]
+    public void PluginEditorKeepsHeadersAndRejectsInvalidModesBeforeClearingThem()
+    {
+        var node = ShareLink.ParseText("""
+            proxies:
+              - {name: ss, type: ss, server: ss.example, port: 443, cipher: aes-128-gcm,
+                 password: demo, plugin: v2ray-plugin, plugin-opts: {headers: {X-Test: demo}} }
+            """).Single();
+        node = Save(node);
+        Assert.AreEqual("X-Test: demo", node.ProtoExtra.SsPluginHeaders);
+        node.ProtoExtra.SsPluginOptions = "mode=bad";
+        ServerEditorHelper.PrepareForSave(node);
+        Assert.IsNotNull(Validate(node));
+        Assert.AreEqual("X-Test: demo", node.ProtoExtra.SsPluginHeaders);
+        node.ProtoExtra.SsPluginOptions = "mode=websocket;mode=quic";
+        Assert.IsNotNull(Validate(node));
+        node.ProtoExtra.SsPluginOptions = "mode=quic";
+        ServerEditorHelper.PrepareForSave(node);
+        Assert.IsNull(node.ProtoExtra.SsPluginHeaders);
+        node.ProtoExtra.SsPluginHeaders = "X-Test: demo";
+        node.ProtoExtra.SsPlugin = "obfs-local";
+        ServerEditorHelper.PrepareForSave(node);
+        Assert.IsNull(node.ProtoExtra.SsPluginHeaders);
+    }
+
     private static Server CreateDefault(EConfigType type) =>
         ServerEditorHelper.CreateDefault(ServerHelper.GetUtilByTypeName(type.ToString()));
 

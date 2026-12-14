@@ -314,6 +314,7 @@ public sealed class SubscriptionDocumentTests
             Vless + "type=grpc&authority=cdn.example&serviceName=demo",
             Vless + "type=grpc&mode=multi&serviceName=demo",
             Vless + "type=tcp&headerType=http&host=a.example",
+            Vless + "type=tcp&headerType=unsupported",
             "ss://aes-128-gcm:demo@node.example:443/?plugin=unknown",
             Vless + "security=reality&pbk=" + Key,
             Vless + "encryption=mlkem768x25519plus.native.1rtt.100-35-100." + Key,
@@ -322,10 +323,11 @@ public sealed class SubscriptionDocumentTests
         });
         var nodes = ShareLink.ParseText(list, out var skipped);
         Assert.AreEqual(11, skipped);
-        Assert.HasCount(4, nodes);
-        Assert.AreEqual("user", nodes[2].Username);
-        Assert.AreEqual("pass:word", nodes[2].Password);
-        Assert.AreEqual("One", nodes[3].Remarks);
+        Assert.HasCount(5, nodes);
+        Assert.AreEqual("http", MihomoConfig.BuildProxy(nodes[0], nodes[0].Address)["network"]);
+        Assert.AreEqual("user", nodes[3].Username);
+        Assert.AreEqual("pass:word", nodes[3].Password);
+        Assert.AreEqual("One", nodes[4].Remarks);
     }
 
     [TestMethod]

@@ -217,6 +217,12 @@ internal static class MihomoConfig
         {
             case null or "" or "tcp" or "raw" when server.HeaderType.IsNullOrEmpty() || server.HeaderType == "none":
                 break;
+            case "tcp" or "raw" when server is VMessServer && server.HeaderType == Constants.TcpHeaderHttp:
+                proxy["network"] = "http";
+                var request = SubscriptionTransport.ReadTcpHttp(server) ??
+                    throw new MessageException(i18N.Translate("Check the transport settings."));
+                proxy["http-opts"] = new { method = request.Method, path = request.Paths, headers = request.Headers };
+                break;
             case "ws" or "httpupgrade":
                 proxy["network"] = "ws";
                 var defaultHost = network == "httpupgrade" && (server.StreamSecurity is "tls" or "reality")
@@ -244,7 +250,10 @@ internal static class MihomoConfig
                 break;
             case "grpc" when server.HeaderType != Constants.GrpcMultiMode && host.IsNullOrEmpty():
                 proxy["network"] = "grpc";
-                proxy["grpc-opts"] = new Dictionary<string, string> { ["grpc-service-name"] = server.Path ?? "" };
+                var grpc = new Dictionary<string, string> { ["grpc-service-name"] = server.Path ?? "" };
+                if (extra.GrpcUserAgent.IsNotEmpty())
+                    grpc["grpc-user-agent"] = extra.GrpcUserAgent;
+                proxy["grpc-opts"] = grpc;
                 break;
             case "kcp" when server.ConfigType == EConfigType.VMess:
                 var kcp = NodeKcpOptions.Resolve(extra.Kcp);
@@ -263,12 +272,12 @@ internal static class MihomoConfig
             case "xhttp" when server is VLESSServer:
                 proxy["network"] = "xhttp";
                 var xhttpHost = server.Sni.IsNotEmpty() && server.StreamSecurity == "tls" ? server.Sni : server.Address;
-                proxy["xhttp-opts"] = new
-                {
-                    path,
-                    host = host.IsNotEmpty() ? host : ProxyUri.Host(xhttpHost),
-                    mode = Constants.XhttpMode.Contains(server.HeaderType) ? server.HeaderType : "auto"
-                };
+                var xhttp = XhttpOptions.Read(server.Extra).Mihomo ??
+                    throw new MessageException(i18N.Translate("The selected core cannot preserve the node's transport settings."));
+                xhttp["path"] = path;
+                xhttp["host"] = host.IsNotEmpty() ? host : ProxyUri.Host(xhttpHost);
+                xhttp["mode"] = Constants.XhttpMode.Contains(server.HeaderType) ? server.HeaderType : "auto";
+                proxy["xhttp-opts"] = xhttp;
                 break;
             default:
                 throw new MessageException(i18N.TranslateFormat("Mihomo does not support the {0} transport for this node. Update the server transport.", network));
@@ -312,7 +321,7 @@ internal static class MihomoConfig
                 if (Option("certRaw") != null)
                     throw new MessageException(i18N.Translate("The Shadowsocks plugin node requires a verifiable TLS certificate."));
                 proxy["plugin"] = plugin;
-                proxy["plugin-opts"] = new Dictionary<string, object?>
+                var pluginOptions = new Dictionary<string, object?>
                 {
                     ["mode"] = "websocket",
                     ["host"] = Option("host") ?? pluginHost,
@@ -321,6 +330,10 @@ internal static class MihomoConfig
                     ["skip-cert-verify"] = server.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure,
                     ["mux"] = ulong.TryParse(Option("mux"), out var mux) && mux > 0
                 };
+                if (extra.SsPluginHeaders.IsNotEmpty())
+                    pluginOptions["headers"] = SubscriptionTransport.ParseWebSocketHeaders(
+                        extra.SsPluginHeaders, null, "plugin-opts.headers", allowHost: true);
+                proxy["plugin-opts"] = pluginOptions;
                 break;
             default:
                 throw new MessageException(i18N.TranslateFormat("Mihomo does not support the Shadowsocks plugin {0}.", plugin));
@@ -448,7 +461,9 @@ internal static class MihomoConfig
         if (!ServerValidator.CanPreserveEch(server, !reality && (required || security == "tls")))
             throw new MessageException(i18N.Translate("Mihomo cannot preserve this custom ECH configuration."));
         if (!required && !reality && security != "tls") return;
-        var handshakeHost = Utils.Utils.String2List(server.RequestHost)?.FirstOrDefault()?.Trim();
+        // TCP camouflage sets the HTTP Host only after the TLS handshake.
+        var handshakeHost = SubscriptionTransport.IsTcpHttp(server)
+            ? null : Utils.Utils.String2List(server.RequestHost)?.FirstOrDefault()?.Trim();
         proxy[sniKey] = server.Sni.IsNotEmpty() ? server.Sni : handshakeHost ?? server.Address;
         if (server is VMessServer or VLESSServer or HttpServer)
             proxy["tls"] = true;

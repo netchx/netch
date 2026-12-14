@@ -474,7 +474,7 @@ public static class Utils
                 var conflict = field switch
                 {
                     "path" or "servicename" or "extra" or "seed" or "key" or "headers" or "spx" or "pqv" or
-                    "user" or "pass" or "password" or "alpn" or
+                    "user" or "pass" or "password" or "alpn" or "method" or "grpcuseragent" or
                     "fm" or "finalmask" or "plugin" or "pluginopts" or "pluginoptions" or "pbk" or "ech" or "encryption" or
                     "obfspassword" or "realm" or "realmid" or "realmurl" or "realmname" or "realmtoken" or "realmopts" => true,
                     "type" or "headertype" or "mode" or "host" or "authority" or "peer" or "flow" or "quicsecurity" or

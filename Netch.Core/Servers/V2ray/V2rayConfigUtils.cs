@@ -1,4 +1,6 @@
 using System.Net;
+using System.Text.Json;
+using System.Text.Json.Nodes;
 using Netch.Enums;
 using Netch.Manager;
 using Netch.Models;
@@ -285,6 +287,8 @@ public static class V2rayConfigUtils
             var host = server.RequestHost.TrimEx();
             var path = server.Path.TrimEx();
             var sni = server.Sni.TrimEx();
+            if (sni.IsNullOrEmpty() && SubscriptionTransport.IsTcpHttp(server))
+                sni = server.Address;
             var fallbackDomain = preserveDomainFromAddress &&
                                  !string.IsNullOrWhiteSpace(server.Address) &&
                                  !IPAddress.TryParse(server.Address.Trim(), out _)
@@ -615,21 +619,18 @@ public static class V2rayConfigUtils
                             }
                         };
 
-                        //request Host
-                        var request = EmbedUtils.GetEmbedText(Constants.V2raySampleHttpRequestFileName);
-                        var arrHost = host.Split(',');
-                        var host2 = string.Join(",".AppendQuotes(), arrHost);
-                        request = request.Replace("$requestHost$", $"{host2.AppendQuotes()}");
-                        request = request.Replace("$requestUserAgent$", $"{useragent.AppendQuotes()}");
-                        //Path
-                        var pathHttp = @"/";
-                        if (!string.IsNullOrWhiteSpace(path))
-                        {
-                            var arrPath = path.Split(',');
-                            pathHttp = string.Join(",".AppendQuotes(), arrPath);
-                        }
-                        request = request.Replace("$requestPath$", $"{pathHttp.AppendQuotes()}");
-                        tcpSettings.header.request = JsonUtils.Deserialize<object>(request);
+                        var http = SubscriptionTransport.ReadTcpHttp(server) ??
+                            throw new MessageException(i18N.Translate("Check the transport settings."));
+                        var sample = EmbedUtils.GetEmbedText(Constants.V2raySampleHttpRequestFileName);
+                        if (JsonNode.Parse(sample, new JsonNodeOptions { PropertyNameCaseInsensitive = true }) is not JsonObject request ||
+                            request["headers"] is not JsonObject headers)
+                            throw new InvalidOperationException("Invalid embedded HTTP request.");
+                        request["method"] = http.Method;
+                        request["path"] = JsonSerializer.SerializeToNode(http.Paths);
+                        http.Headers.TryAdd("User-Agent", [useragent]);
+                        foreach (var (name, values) in http.Headers)
+                            headers[name] = JsonSerializer.SerializeToNode(values);
+                        tcpSettings.header.request = request;
 
                         streamSettings.tcpSettings = tcpSettings;
                     }

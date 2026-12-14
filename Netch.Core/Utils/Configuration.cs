@@ -143,6 +143,15 @@ public static class Configuration
                 server.Group = NodeGroupHelper.NormalizeGroup(server.Group);
                 if (server.IsSub && (NodeGroupHelper.IsManualGroup(server.Group) || !subscriptionRemarks.Contains(server.Group)))
                     server.IsSub = false;
+                // Older Xray profiles stored all HTTP paths in one comma-separated field.
+                // New imports keep a literal primary path and store alternatives separately.
+                if (server.Path?.Contains(',') == true && server.ProtoExtra is { TcpHttpExtraPaths: null } &&
+                    SubscriptionTransport.IsTcpHttp(server))
+                {
+                    var paths = server.Path.Split(',');
+                    server.Path = paths[0];
+                    server.ProtoExtra.TcpHttpExtraPaths = string.Join("\n", paths.Skip(1));
+                }
             }
         }
 

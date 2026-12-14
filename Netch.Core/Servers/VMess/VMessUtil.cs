@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
@@ -39,6 +40,8 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             scy = item.ProtoExtra.VmessSecurity ?? "",
             net = item.Network,
             type = item.HeaderType,
+            method = item.ProtoExtra.TcpHttpMethod,
+            packetEncoding = item.ProtoExtra.PacketEncoding,
             host = item.RequestHost,
             path = item.Path,
             tls = item.StreamSecurity,
@@ -46,7 +49,7 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             alpn = item.Alpn,
             fp = item.Fingerprint,
             insecure = item.AllowInsecure switch { true => "1", false => "0", _ => null },
-            extra = item.Extra.IsNotEmpty() ? item.Extra : null,
+            extra = item.Extra.IsNotEmpty() ? JsonSerializer.SerializeToElement(item.Extra) : null,
             pbk = item.PublicKey.IsNotEmpty() ? item.PublicKey : null,
             supportX25519Mlkem768 = item.ProtoExtra.RealitySupportX25519Mlkem768 switch { true => "1", false => "0", _ => null },
             mtu = item.ProtoExtra.Kcp?.Mtu?.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -127,6 +130,13 @@ public class VMessUtil : ServerUtilBase, IServerUtil
         {
             item.HeaderType = vmessQRCode.type;
         }
+        if (item.Network == "tcp" && item.HeaderType.Equals(Constants.TcpHeaderHttp, StringComparison.OrdinalIgnoreCase))
+        {
+            item.HeaderType = Constants.TcpHeaderHttp;
+            item.ProtoExtra.TcpHttpMethod = vmessQRCode.method;
+        }
+        else if (!string.IsNullOrEmpty(vmessQRCode.method))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "method", "HTTP method requires TCP HTTP camouflage.");
 
         item.RequestHost = Utils.Utils.ToString(vmessQRCode.host);
         item.Path = Utils.Utils.ToString(vmessQRCode.path);
@@ -136,7 +146,16 @@ public class VMessUtil : ServerUtilBase, IServerUtil
         item.Fingerprint = Utils.Utils.ToString(vmessQRCode.fp);
         foreach (var flag in vmessQRCode.CertificateFlags)
             item.AllowInsecure = MergeAllowInsecure(item.AllowInsecure, flag, "insecure");
-        item.Extra = Utils.Utils.ToString(vmessQRCode.extra);
+        item.Extra = vmessQRCode.extra switch
+        {
+            null => string.Empty,
+            { ValueKind: JsonValueKind.String } text => text.GetString() ?? "",
+            { ValueKind: JsonValueKind.Object } obj when item.Network == "xhttp" => obj.GetRawText(),
+            { ValueKind: JsonValueKind.Object } obj when !obj.EnumerateObject().Any() => string.Empty,
+            { ValueKind: JsonValueKind.Object } => throw new SubscriptionParseException(
+                SubscriptionIssueKind.UnsupportedOption, "extra", "Structured VMess options require XHTTP."),
+            _ => throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "extra", "Expected a VMess string or object.")
+        };
         item.PublicKey = Utils.Utils.ToString(vmessQRCode.pbk);
         ReadRealityFlag(item, vmessQRCode.supportX25519Mlkem768);
         item.ShortId = Utils.Utils.ToString(vmessQRCode.sid);
@@ -147,6 +166,9 @@ public class VMessUtil : ServerUtilBase, IServerUtil
         item.CertSha = Utils.Utils.ToString(vmessQRCode.pcs);
         ApplyCertificateName(item, vmessQRCode.vcn);
         SubscriptionTransport.ReadVmessOptions(item, vmessQRCode.packetEncoding, vmessQRCode.ed, vmessQRCode.eh);
+        foreach (var alias in vmessQRCode.PacketEncodings.Skip(1))
+            if (SubscriptionTransport.PacketEncoding(alias, null, null) != item.ProtoExtra.PacketEncoding)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "packet-encoding", "Conflicting UDP packet encodings.");
         ReadKcpQuery(item, vmessQRCode.mtu, vmessQRCode.tti, vmessQRCode.fm?.ToString());
 
         AddServerCommon(item);

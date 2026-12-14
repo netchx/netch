@@ -250,7 +250,9 @@ internal static class JsonProxyList
                 extra.AnyTlsMinIdleSession = fields.Number("min_idle_session");
                 break;
             case SSHServer:
-                server.Username = fields.Required("user");
+                // sing-box applies these defaults only to SSH outbounds.
+                if (server.Port == 0) server.Port = 22;
+                server.Username = fields.Text("user") is { Length: > 0 } user ? user : "root";
                 server.Password = fields.Text("password");
                 extra.SshPrivateKey = fields.Join("private_key", "\n");
                 extra.SshPrivateKeyPassphrase = fields.Text("private_key_passphrase");

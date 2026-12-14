@@ -535,6 +535,8 @@ internal static class NodeEditor
                     extra.SsPluginOptions = s;
                     ServerEditorHelper.ResetShadowsocksTransport(server);
                 });
+                var ssHeaders = Field(T("WebSocket headers", "WebSocket 请求头"), extra.SsPluginHeaders,
+                    s => extra.SsPluginHeaders = s, multiline: true);
                 var ssAllowInsecure = GlobalBoolOptions(T("Allow insecure", "允许不安全连接"), server.AllowInsecure,
                     Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure, b => server.AllowInsecure = b);
                 Toggle("UDP over TCP", extra.Uot, b => extra.Uot = b);
@@ -542,6 +544,8 @@ internal static class NodeEditor
                 {
                     var selected = ssPlugin.SelectedItem as string ?? "";
                     Show(ssPluginOptions, selected.Length > 0);
+                    Show(ssHeaders, selected == "v2ray-plugin" && !ssPluginOptions.Text
+                        .Split(';', StringSplitOptions.TrimEntries).Contains("mode=quic"));
                     Show(ssAllowInsecure, selected == "v2ray-plugin");
                     ssPluginOptions.PlaceholderText = selected switch
                     {
@@ -550,6 +554,7 @@ internal static class NodeEditor
                         _ => ""
                     };
                 }
+                ssPluginOptions.TextChanged += (_, _) => RefreshSsPlugin();
                 ssPlugin.SelectionChanged += (_, _) =>
                 {
                     var selected = ssPlugin.SelectedItem as string ?? "";
@@ -887,6 +892,12 @@ internal static class NodeEditor
             var hostBox = Field(T("Request host", "请求主机"), server.RequestHost, s => server.RequestHost = s);
             var pathBox = Field(T("Path / service name", "路径 / 服务名"), server.Path, s => server.Path = s);
             var headerBox = Field(T("Header type", "伪装类型"), server.HeaderType, s => server.HeaderType = s);
+            var httpMethod = Field(T("HTTP method", "HTTP 方法"), extra.TcpHttpMethod, s => extra.TcpHttpMethod = s);
+            var httpPaths = Field(T("Additional HTTP paths", "其他 HTTP 路径"), extra.TcpHttpExtraPaths,
+                s => extra.TcpHttpExtraPaths = s, multiline: true);
+            var httpHeaders = Field(T("HTTP headers", "HTTP 请求头"), extra.TcpHttpHeaders,
+                s => extra.TcpHttpHeaders = s, multiline: true);
+            var grpcAgent = Field(T("gRPC User-Agent", "gRPC 用户代理"), extra.GrpcUserAgent, s => extra.GrpcUserAgent = s);
             if (protocol is EConfigType.VLESS or EConfigType.VMess)
                 muxBox = GlobalBoolOptions("Mux", server.MuxEnabled, Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled, b => server.MuxEnabled = b);
             var extraBox = Field(T("Transport extensions", "传输扩展"), server.Extra, s => server.Extra = s, multiline: true);
@@ -907,6 +918,12 @@ internal static class NodeEditor
                 Show(hostBox, net is "tcp" or "ws" or "httpupgrade" or "xhttp" or "h2" or "quic" or "kcp" || !string.IsNullOrEmpty(server.RequestHost));
                 Show(pathBox, net is "tcp" or "ws" or "httpupgrade" or "xhttp" or "h2" or "grpc" or "kcp" or "quic" || !string.IsNullOrEmpty(server.Path));
                 Show(headerBox, net is "tcp" or "kcp" or "xhttp" or "grpc" or "quic" || !string.IsNullOrEmpty(server.HeaderType));
+                var tcpHttp = server is VMessServer && net == "tcp" &&
+                    headerBox.Text.Trim().Equals(Constants.TcpHeaderHttp, StringComparison.OrdinalIgnoreCase);
+                Show(httpMethod, tcpHttp);
+                Show(httpPaths, tcpHttp);
+                Show(httpHeaders, tcpHttp);
+                Show(grpcAgent, net == "grpc");
                 Show(extraBox, net == "xhttp" || !string.IsNullOrEmpty(server.Extra));
                 if (wsHeaders != null) Show(wsHeaders, net is "ws" or "httpupgrade");
                 if (earlyData != null) Show(earlyData, net is "ws" or "httpupgrade");
@@ -914,6 +931,7 @@ internal static class NodeEditor
                 if (upgradeFastOpen != null) Show(upgradeFastOpen, net == "httpupgrade");
             }
             transportBox.SelectionChanged += (_, _) => RefreshTransport();
+            headerBox.TextChanged += (_, _) => RefreshTransport();
             RefreshTransport();
         }
 
