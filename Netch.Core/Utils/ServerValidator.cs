@@ -454,6 +454,9 @@ public static class ServerValidator
         if (string.IsNullOrWhiteSpace(server.Address) || !IsValidPort(server.Port))
             return "Enter an address and a valid port.";
 
+        if (!importing && SubscriptionTransport.IsTcpHttp(server) && SubscriptionTransport.ReadTcpHttp(server) == null)
+            return "Check the transport settings.";
+
         var extra = server.ProtoExtra;
         switch (server.ConfigType)
         {

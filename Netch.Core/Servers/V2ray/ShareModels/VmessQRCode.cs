@@ -53,6 +53,7 @@ public class VmessQRCode
     ///     伪装类型
     /// </summary>
     public string type { get; set; } = string.Empty;
+    public string? method { get; set; }
 
     /// <summary>
     ///     伪装域名（HTTP，WS）
@@ -75,7 +76,16 @@ public class VmessQRCode
     /// </summary>
     public string sni { get; set; } = string.Empty;
 
-    public string alpn { get; set; } = string.Empty;
+    [JsonConverter(typeof(VmessAlpnConverter))]
+    public string alpn
+    {
+        get => field ?? string.Empty;
+        set
+        {
+            if (field != null && field != value) throw new JsonException();
+            field = value;
+        }
+    }
 
     public string fp { get; set; } = string.Empty;
 
@@ -102,7 +112,16 @@ public class VmessQRCode
     [JsonConverter(typeof(FlexibleStringConverter))]
     public string? skip_cert_verify { set => insecure = value; }
 
-    public string? extra { get; set; }
+    public JsonElement? extra
+    {
+        get;
+        set
+        {
+            if (field is { } previous && (value is not { } next || !JsonElement.DeepEquals(previous, next)))
+                throw new JsonException();
+            field = value;
+        }
+    }
     public string? pbk { get; set; }
     [JsonPropertyName("support-x25519mlkem768")]
     [JsonConverter(typeof(FlexibleStringConverter))]
@@ -114,7 +133,15 @@ public class VmessQRCode
     public string? echForceQuery { get; set; }
     public string? pcs { get; set; }
     public string? vcn { get; set; }
-    public string? packetEncoding { get; set; }
+    internal List<string> PacketEncodings { get; } = [];
+    public string? packetEncoding
+    {
+        get => PacketEncodings.FirstOrDefault();
+        set { if (!string.IsNullOrWhiteSpace(value)) PacketEncodings.Add(value); }
+    }
+    [JsonPropertyName("packet-encoding")]
+    public string? packetEncodingHyphen { set => packetEncoding = value; }
+    public string? packet_encoding { set => packetEncoding = value; }
 
     [JsonConverter(typeof(FlexibleStringConverter))]
     public string? ed { get; set; }
@@ -124,6 +151,22 @@ public class VmessQRCode
     [JsonConverter(typeof(FlexibleStringConverter))]
     public string? tti { get; set; }
     public JsonElement? fm { get; set; }
+}
+
+// Accept structured fields on import while keeping the string representation on export.
+internal sealed class VmessAlpnConverter : JsonConverter<string>
+{
+    public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
+    {
+        if (reader.TokenType == JsonTokenType.String) return reader.GetString() ?? "";
+        var protocols = JsonSerializer.Deserialize<string[]>(ref reader, options);
+        if (protocols == null || protocols.Any(p => string.IsNullOrWhiteSpace(p) || p.Contains(',') || p.Any(char.IsControl)))
+            throw new JsonException();
+        return string.Join(',', protocols.Select(p => p.Trim()));
+    }
+
+    public override void Write(Utf8JsonWriter writer, string value, JsonSerializerOptions options) =>
+        writer.WriteStringValue(value);
 }
 
 internal sealed class FlexibleStringConverter : JsonConverter<string>

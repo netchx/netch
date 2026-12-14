@@ -95,6 +95,8 @@ public class ServerUtilBase
         {
             case nameof(ETransport.tcp):
                 dicQuery.Add("headerType", item.HeaderType.IsNotEmpty() ? item.HeaderType : Constants.None);
+                if (item.HeaderType == Constants.TcpHeaderHttp && transport.TcpHttpMethod.IsNotEmpty())
+                    dicQuery["method"] = Utils.Utils.UrlEncode(transport.TcpHttpMethod);
                 if (item.RequestHost.IsNotEmpty())
                 {
                     dicQuery.Add("host", Utils.Utils.UrlEncode(item.RequestHost));
@@ -185,6 +187,8 @@ public class ServerUtilBase
                 break;
 
             case nameof(ETransport.grpc):
+                if (transport.GrpcUserAgent.IsNotEmpty())
+                    dicQuery["grpc-user-agent"] = Utils.Utils.UrlEncode(transport.GrpcUserAgent);
                 if (item.RequestHost.IsNotEmpty())
                 {
                     dicQuery.Add("authority", Utils.Utils.UrlEncode(item.RequestHost));
@@ -420,12 +424,16 @@ public class ServerUtilBase
         item.ProtoExtra.Udp = Flag("udp");
         item.ProtoExtra.TcpFastOpen = Flag("tfo");
         item.ProtoExtra.MultiPathTcp = Flag("mptcp");
+        if (QueryAlias(query, "grpc-user-agent", "grpc_user_agent", "grpcUserAgent") is { Length: > 0 } agent)
+            item.ProtoExtra.GrpcUserAgent = agent;
         if (item.ConfigType is EConfigType.VLESS or EConfigType.VMess)
             item.ProtoExtra.PacketEncoding = SubscriptionTransport.PacketEncoding(query["packetEncoding"], Flag("packetAddr"), Flag("xudp"));
         switch (item.Network)
         {
             case nameof(ETransport.tcp):
                 item.HeaderType = GetQueryValue(query, "headerType", Constants.None);
+                if (item.HeaderType.Equals(Constants.TcpHeaderHttp, StringComparison.OrdinalIgnoreCase))
+                    item.HeaderType = Constants.TcpHeaderHttp;
                 item.RequestHost = GetQueryDecoded(query, "host");
                 item.Path = GetQueryDecoded(query, "path");
                 break;
@@ -487,6 +495,12 @@ public class ServerUtilBase
                 break;
         }
 
+        if (query["method"] is { Length: > 0 } method)
+        {
+            if (!SubscriptionTransport.IsTcpHttp(item))
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "method", "An HTTP method requires HTTP camouflage.");
+            item.ProtoExtra.TcpHttpMethod = method;
+        }
         ReadKcpQuery(item, query["mtu"], query["tti"], QueryAlias(query, "fm", "finalmask"));
         ApplyCertificateName(item, query["vcn"], query["peer"]);
         AddServerCommon(item);
@@ -539,8 +553,17 @@ public class ServerUtilBase
         server.Path = seed;
     }
 
+    internal static void PreserveTcpHttpServerName(Server item)
+    {
+        // HTTP camouflage sends its Host after TLS. Other cores must not use it as the default SNI.
+        if (SubscriptionTransport.IsTcpHttp(item) && item.StreamSecurity is Constants.StreamSecurity or Constants.StreamSecurityReality &&
+            item.Sni.IsNullOrEmpty() && item.RequestHost.IsNotEmpty())
+            item.Sni = item.Address;
+    }
+
     internal static void ApplyCertificateName(Server item, string? value, string? peer = null)
     {
+        PreserveTcpHttpServerName(item);
         if (string.IsNullOrEmpty(value))
             return;
 

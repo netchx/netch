@@ -104,18 +104,22 @@ internal static class SubscriptionTransport
     internal static bool IsHeaderName(string text) =>
         text.Length > 0 && text.All(c => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c));
 
-    internal static Dictionary<string, string> WebSocketHeaders(Server server, string? host)
+    internal static Dictionary<string, string> WebSocketHeaders(Server server, string? host) =>
+        ParseWebSocketHeaders(server.ProtoExtra.WsHeaders, host, "ws-opts.headers");
+
+    internal static Dictionary<string, string> ParseWebSocketHeaders(string? raw, string? host, string field, bool allowHost = false)
     {
         var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
         if (!string.IsNullOrEmpty(host))
             headers["Host"] = host;
         // A cookie can contain semicolons, so split header lines only on newlines.
-        foreach (var line in (server.ProtoExtra.WsHeaders ?? "").GetLines())
+        foreach (var line in (raw ?? "").GetLines())
         {
             var colon = line.IndexOf(':');
-            if (colon <= 0 || !IsHeaderName(line[..colon]) || line[..colon].Equals("Host", StringComparison.OrdinalIgnoreCase) ||
+            if (colon <= 0 || !IsHeaderName(line[..colon]) || line.Any(c => char.IsControl(c) && c != '\t') ||
+                !allowHost && line[..colon].Equals("Host", StringComparison.OrdinalIgnoreCase) ||
                 !headers.TryAdd(line[..colon], line[(colon + 1)..].Trim()))
-                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "ws-opts.headers", "Invalid or duplicate WebSocket header.");
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field, "Invalid or duplicate WebSocket header.");
         }
         return headers;
     }
@@ -123,7 +127,9 @@ internal static class SubscriptionTransport
     internal static bool RequiresNetchLink(Server server)
     {
         var extra = server.ProtoExtra;
-        return extra.Kcp != null || extra.TuicUdpOverStreamVersion == 1 || extra.WsHeaders.IsNotEmpty() || extra.WsUpgradeFastOpen == true ||
+        return extra.GrpcUserAgent.IsNotEmpty() || extra.SsPluginHeaders.IsNotEmpty() || extra.TcpHttpHeaders.IsNotEmpty() ||
+            extra.TcpHttpExtraPaths.IsNotEmpty() || extra.PreferMihomoXhttp ||
+            extra.Kcp != null || extra.TuicUdpOverStreamVersion == 1 || extra.WsHeaders.IsNotEmpty() || extra.WsUpgradeFastOpen == true ||
             extra.WsEarlyData > 0 && (extra.WsEarlyDataHeader.IsNullOrEmpty() || server.Network != "ws") ||
             server.ConfigType is not (EConfigType.VLESS or EConfigType.Trojan) &&
             (extra.PacketEncoding.IsNotEmpty() || extra.WsEarlyData > 0 || extra.WsEarlyDataHeader.IsNotEmpty() ||
@@ -133,6 +139,30 @@ internal static class SubscriptionTransport
     internal static void ValidateFields(Server server)
     {
         var extra = server.ProtoExtra;
+        if (extra.GrpcUserAgent is { Length: > 0 } agent && (server is not (VMessServer or TrojanServer) ||
+            server.GetNetwork() != "grpc" || string.IsNullOrWhiteSpace(agent) || agent.Any(char.IsControl)))
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "grpc-opts.grpc-user-agent",
+                "A gRPC user agent must be one nonblank line and requires gRPC.");
+        var v2rayPlugin = server is ShadowsocksServer && extra.SsPlugin == "v2ray-plugin";
+        if (v2rayPlugin && (server.RequestHost?.Any(char.IsControl) == true || server.Path?.Any(char.IsControl) == true ||
+            extra.SsPluginOptions?.Any(char.IsControl) == true))
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "plugin-opts", "Control character in v2ray-plugin options.");
+        var modeName = v2rayPlugin ? PluginMode(extra.SsPluginOptions) : null;
+        if (v2rayPlugin && modeName == null)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "plugin-opts.mode", "Invalid or duplicate plugin mode.");
+        if (extra.SsPluginHeaders.IsNotEmpty())
+        {
+            if (modeName != "websocket")
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "plugin-opts.headers",
+                    "WebSocket plugin headers require v2ray-plugin in WebSocket mode.");
+            ParseWebSocketHeaders(extra.SsPluginHeaders, null, "plugin-opts.headers", allowHost: true);
+        }
+        var tcpHttp = IsTcpHttp(server);
+        if (tcpHttp ? ReadTcpHttp(server) == null : HasTcpHttpOptions(extra))
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "http-opts", "Invalid TCP HTTP camouflage settings.");
+        // Persist an empty list for literal commas, so settings reload cannot split the path.
+        if (tcpHttp && server.Path?.Contains(',') == true)
+            extra.TcpHttpExtraPaths ??= string.Empty;
         // GetNetwork() falls back to TCP for an unrecognized transport; check the input first.
         if (server is VMessServer or TrojanServer &&
             server.Network?.Trim().ToLowerInvariant() is not (null or "" or "raw" or "tcp" or "kcp" or "ws" or
@@ -170,6 +200,61 @@ internal static class SubscriptionTransport
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, field, "Selected core cannot preserve the specified transport option.");
     }
 
+    internal static bool IsTcpHttp(Server server) => server is VMessServer &&
+        server.GetNetwork() == "tcp" && server.HeaderType == Constants.TcpHeaderHttp;
+
+    internal sealed record TcpHttpRequest(string Method, List<string> Paths, Dictionary<string, List<string>> Headers);
+
+    internal static TcpHttpRequest? ReadTcpHttp(Server server)
+    {
+        var extra = server.ProtoExtra;
+        if (string.IsNullOrWhiteSpace(server.Address)) return null;
+        if (extra.TcpHttpMethod is { Length: > 0 } method && !IsHeaderName(method))
+            return null;
+
+        // Keep each configured path as one value, even if it contains commas.
+        var paths = new List<string> { server.Path.IsNullOrEmpty() ? "/" : server.Path };
+        paths.AddRange((extra.TcpHttpExtraPaths ?? "").GetLines());
+        if (paths.Any(path => path.Any(char.IsControl)))
+            return null;
+        // Check the original host list before trimming spaces around separators.
+        var rawHosts = server.RequestHost.IsNullOrEmpty() ? ProxyUri.Host(server.Address) : server.RequestHost;
+        if (rawHosts.Any(char.IsControl))
+            return null;
+        var hosts = rawHosts.Split(',', StringSplitOptions.TrimEntries).ToList();
+        if (hosts.Any(host => host.Length == 0 || host.Any(char.IsWhiteSpace)))
+            return null;
+        var headers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase) { ["Host"] = hosts };
+        foreach (var line in (extra.TcpHttpHeaders ?? "").GetLines())
+        {
+            var colon = line.IndexOf(':');
+            if (colon <= 0 || !IsHeaderName(line[..colon]) ||
+                line[..colon].Equals("Host", StringComparison.OrdinalIgnoreCase) ||
+                line.Any(c => char.IsControl(c) && c != '\t'))
+                return null;
+            var name = line[..colon];
+            if (!headers.TryGetValue(name, out var values))
+                headers[name] = values = [];
+            values.Add(line[(colon + 1)..].Trim());
+        }
+        return new TcpHttpRequest(extra.TcpHttpMethod.IsNullOrEmpty() ? "GET" : extra.TcpHttpMethod, paths, headers);
+    }
+
+    private static bool HasTcpHttpOptions(ProtocolExtraItem extra) =>
+        extra.TcpHttpMethod.IsNotEmpty() || extra.TcpHttpExtraPaths.IsNotEmpty() || extra.TcpHttpHeaders.IsNotEmpty();
+
+    internal static string? PluginMode(string? options)
+    {
+        string? mode = null;
+        foreach (var option in (options ?? "").Split(';', StringSplitOptions.TrimEntries))
+        {
+            if (!option.StartsWith("mode=", StringComparison.Ordinal)) continue;
+            if (mode != null) return null;
+            mode = option[5..];
+        }
+        return mode switch { null => "websocket", "websocket" or "quic" => mode, _ => null };
+    }
+
     internal static void EnsureCoreSupport(Server server, CoreSelector.CoreKind kind)
     {
         if (UnsupportedField(server, kind) != null)
@@ -179,6 +264,26 @@ internal static class SubscriptionTransport
     private static string? UnsupportedField(Server server, CoreSelector.CoreKind kind)
     {
         var extra = server.ProtoExtra;
+        if (kind == CoreSelector.CoreKind.Mihomo && server.Network == "grpc" &&
+            (server.HeaderType == Constants.GrpcMultiMode || server.RequestHost.IsNotEmpty())) return "grpc-opts";
+        if (CoreSelector.UsesXhttp(server))
+        {
+            if (kind == CoreSelector.CoreKind.Singbox) return "network";
+            if (server.Extra.IsNotEmpty())
+            {
+                var options = XhttpOptions.Read(server.Extra);
+                if (kind == CoreSelector.CoreKind.Mihomo && options.Mihomo == null ||
+                    kind == CoreSelector.CoreKind.Xray && !options.Xray)
+                    return "xhttp-opts.extra";
+            }
+        }
+        if (kind != CoreSelector.CoreKind.Mihomo)
+        {
+            if (extra.GrpcUserAgent.IsNotEmpty()) return "grpc-opts.grpc-user-agent";
+            if (extra.SsPluginHeaders.IsNotEmpty()) return "plugin-opts.headers";
+            if (kind == CoreSelector.CoreKind.Singbox && IsTcpHttp(server) ||
+                kind == CoreSelector.CoreKind.ExternalCli && HasTcpHttpOptions(extra)) return "http-opts";
+        }
         if (extra.Uot == true && (kind == CoreSelector.CoreKind.Xray ||
             kind == CoreSelector.CoreKind.Mihomo && server is SocksServer))
             return "udp-over-tcp";

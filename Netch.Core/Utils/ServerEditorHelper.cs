@@ -189,6 +189,8 @@ public static class ServerEditorHelper
             case EConfigType.Shadowsocks:
                 if (extra.SsPlugin != "v2ray-plugin")
                     server.AllowInsecure = null;
+                if (extra.SsPlugin != "v2ray-plugin" || SubscriptionTransport.PluginMode(extra.SsPluginOptions) == "quic")
+                    extra.SsPluginHeaders = null;
                 if (resetShadowsocksTransport)
                     ResetShadowsocksTransport(server);
                 break;
@@ -282,8 +284,20 @@ public static class ServerEditorHelper
         if (protocol is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan)
         {
             var network = server.GetNetwork();
+            if (network == "tcp" && string.Equals(server.HeaderType?.Trim(), Constants.TcpHeaderHttp, StringComparison.OrdinalIgnoreCase))
+                server.HeaderType = Constants.TcpHeaderHttp;
             if (network != nameof(ETransport.xhttp))
                 server.Extra = string.Empty;
+            if (string.IsNullOrWhiteSpace(server.Extra))
+                extra.PreferMihomoXhttp = false;
+            if (network != nameof(ETransport.grpc))
+                extra.GrpcUserAgent = null;
+            if (!SubscriptionTransport.IsTcpHttp(server))
+            {
+                extra.TcpHttpMethod = null;
+                extra.TcpHttpExtraPaths = null;
+                extra.TcpHttpHeaders = null;
+            }
             if (network != nameof(ETransport.kcp))
                 extra.Kcp = null;
             if (network is not ("ws" or "httpupgrade"))

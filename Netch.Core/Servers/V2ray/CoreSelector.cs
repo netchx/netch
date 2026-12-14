@@ -99,7 +99,8 @@ public static class CoreSelector
     private static bool CanUseMihomoXhttp(Server server)
     {
         return server.ConfigType == EConfigType.VLESS &&
-            (server.Extra.IsNullOrWhiteSpace() || server.Extra.Trim() == "{}") &&
+            (server.Extra.IsNullOrWhiteSpace() || server.Extra.Trim() == "{}" ||
+                server.ProtoExtra.PreferMihomoXhttp && XhttpOptions.Read(server.Extra).Mihomo != null) &&
             (server.HeaderType is null or "" or "none" || Constants.XhttpMode.Contains(server.HeaderType)) &&
             server.StreamSecurity?.Trim().ToLowerInvariant() is null or "" or "none" or "tls" &&
             server.Cert.IsNullOrEmpty() && server.CertSha.IsNullOrEmpty() &&

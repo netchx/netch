@@ -1,3 +1,4 @@
+using System.Globalization;
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
@@ -51,6 +52,8 @@ public class VLESSUtil : ServerUtilBase, IServerUtil
         VLESSServer item = new();
 
         var url = Utils.Utils.TryUri(str);
+        if (url == null || url.Port < 0)
+            url = DecodeEndpoint(str);
         if (url == null || url.IdnHost.IsNullOrEmpty() || !ServerValidator.IsValidPort(url.Port))
         {
             return [];
@@ -66,6 +69,31 @@ public class VLESSUtil : ServerUtilBase, IServerUtil
         item.ProtoExtra.Flow = GetQueryValue(query, "flow");
         ResolveUriQuery(query, ref item);
         return [item];
+    }
+
+    private static Uri? DecodeEndpoint(string link)
+    {
+        // Some VLESS links encode just host:port. Uri.Host lowercases the Base64 text.
+        const string prefix = "vless://";
+        var end = link.AsSpan().IndexOfAny('?', '#');
+        if (end < 0) end = link.Length;
+        var at = link.IndexOf('@', 0, end);
+        if (at <= prefix.Length || !link.StartsWith(prefix, StringComparison.OrdinalIgnoreCase) ||
+            link.AsSpan(prefix.Length, at - prefix.Length).ContainsAny('/', '\\'))
+            return null;
+
+        var encoded = Utils.Utils.UrlDecode(link[(at + 1)..end].TrimEnd('/'));
+        if (encoded.Contains(':') || encoded.Any(char.IsWhiteSpace)) return null;
+        string endpoint;
+        try { endpoint = ShareLink.URLSafeBase64Decode(encoded); }
+        catch (FormatException) { return null; }
+
+        // Reject embedded credentials, paths and query parameters before rebuilding the URI.
+        var colon = endpoint.LastIndexOf(':');
+        if (colon < 1 || endpoint.Contains('\uFFFD') || Uri.CheckHostName(endpoint[..colon]) == UriHostNameType.Unknown ||
+            !ushort.TryParse(endpoint.AsSpan(colon + 1), NumberStyles.None, CultureInfo.InvariantCulture, out var port) || port == 0)
+            return null;
+        return Utils.Utils.TryUri(link[..(at + 1)] + endpoint + link[end..]);
     }
 
     public bool CheckServer(Server s)
