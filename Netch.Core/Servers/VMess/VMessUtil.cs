@@ -108,7 +108,7 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             return null;
         }
 
-        item.ProtoExtra.AlterId = Math.Max(vmessQRCode.aid, 0);
+        item.ProtoExtra.AlterId = vmessQRCode.aid;
         item.ProtoExtra.VmessSecurity = vmessQRCode.scy.IsNullOrEmpty() ? Constants.DefaultSecurity : vmessQRCode.scy;
         if (vmessQRCode.net.IsNotEmpty())
         {
@@ -127,11 +127,13 @@ public class VMessUtil : ServerUtilBase, IServerUtil
 
         item.RequestHost = Utils.Utils.ToString(vmessQRCode.host);
         item.Path = Utils.Utils.ToString(vmessQRCode.path);
-        item.StreamSecurity = Utils.Utils.ToString(vmessQRCode.tls);
+        item.StreamSecurity = NormalizeTlsFlag(vmessQRCode.tls);
         item.Sni = Utils.Utils.ToString(vmessQRCode.sni);
         item.Alpn = Utils.Utils.ToString(vmessQRCode.alpn);
         item.Fingerprint = Utils.Utils.ToString(vmessQRCode.fp);
         item.AllowInsecure = ParseBoolFlag(vmessQRCode.insecure);
+        if (!string.IsNullOrEmpty(vmessQRCode.insecure) && item.AllowInsecure == null)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "insecure", "Invalid certificate verification flag.");
         item.Extra = Utils.Utils.ToString(vmessQRCode.extra);
         item.PublicKey = Utils.Utils.ToString(vmessQRCode.pbk);
         item.ShortId = Utils.Utils.ToString(vmessQRCode.sid);
@@ -140,6 +142,8 @@ public class VMessUtil : ServerUtilBase, IServerUtil
         item.EchConfigList = Utils.Utils.ToString(vmessQRCode.ech);
         item.EchForceQuery = Utils.Utils.ToString(vmessQRCode.echForceQuery);
         item.CertSha = Utils.Utils.ToString(vmessQRCode.pcs);
+        ApplyCertificateName(item, vmessQRCode.vcn);
+        SubscriptionTransport.ReadVmessOptions(item, vmessQRCode.packetEncoding, vmessQRCode.ed, vmessQRCode.eh);
 
         AddServerCommon(item);
         return item;
@@ -176,8 +180,11 @@ public class VMessUtil : ServerUtilBase, IServerUtil
                 ? sec
                 : Constants.DefaultSecurity;
         }
-        if (int.TryParse(GetFirstQueryValue(query, "aid", "alterId"), out var aid) && aid >= 0)
+        var rawAid = GetFirstQueryValue(query, "aid", "alterId");
+        if (rawAid.Length > 0)
         {
+            if (!ushort.TryParse(rawAid, out var aid))
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "alterId", "Invalid VMess alter ID.");
             item.ProtoExtra.AlterId = aid;
         }
 

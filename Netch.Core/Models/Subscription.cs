@@ -27,6 +27,9 @@ public class Subscription
 
     public bool UpdateFailed { get; set; }
 
+    [System.Text.Json.Serialization.JsonIgnore]
+    public string LastImportIssue { get; internal set; } = string.Empty;
+
     public ulong? TrafficRemaining { get; set; }
 
     public DateTimeOffset? Expiration { get; set; }

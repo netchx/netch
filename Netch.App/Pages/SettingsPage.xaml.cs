@@ -2091,14 +2091,14 @@ public sealed partial class SettingsPage : Page
     {
         var kcp = Global.Settings.V2RayConfig.KcpItem;
         var congestion = new CheckBox { Content = T("KCP congestion control", "KCP 拥塞控制"), IsChecked = kcp.Congestion };
-        var fields = new (string Label, int Value, Action<int> Set)[]
+        var fields = new (string Label, int Value, int Max, Action<int> Set)[]
         {
-            ("KCP MTU", kcp.Mtu, n => kcp.Mtu = n),
-            ("KCP TTI", kcp.Tti, n => kcp.Tti = n),
-            ("KCP uplink", kcp.UplinkCapacity, n => kcp.UplinkCapacity = n),
-            ("KCP downlink", kcp.DownlinkCapacity, n => kcp.DownlinkCapacity = n),
-            ("KCP read buffer", kcp.ReadBufferSize, n => kcp.ReadBufferSize = n),
-            ("KCP write buffer", kcp.WriteBufferSize, n => kcp.WriteBufferSize = n)
+            ("KCP MTU", kcp.Mtu, ushort.MaxValue, n => kcp.Mtu = n),
+            ("KCP TTI (ms)", kcp.Tti, NodeKcpOptions.MaxTti, n => kcp.Tti = n),
+            ("KCP uplink", kcp.UplinkCapacity, int.MaxValue, n => kcp.UplinkCapacity = n),
+            ("KCP downlink", kcp.DownlinkCapacity, int.MaxValue, n => kcp.DownlinkCapacity = n),
+            (T("KCP read buffer", "KCP 读取缓冲区") + " (MiB)", kcp.ReadBufferSize, NodeKcpOptions.MaxBufferMiB, n => kcp.ReadBufferSize = n),
+            (T("KCP write buffer", "KCP 写入缓冲区") + " (MiB)", kcp.WriteBufferSize, NodeKcpOptions.MaxBufferMiB, n => kcp.WriteBufferSize = n)
         };
         var previous = kcp.Congestion;
         var next = false;
@@ -2111,7 +2111,7 @@ public sealed partial class SettingsPage : Page
             () => kcp.Congestion = previous);
     }
 
-    private async Task<bool> SaveNumbersAsync(string title, StackPanel editor, (string Label, int Value, Action<int> Set)[] fields,
+    private async Task<bool> SaveNumbersAsync(string title, StackPanel editor, (string Label, int Value, int Max, Action<int> Set)[] fields,
         Func<Action>? capture = null, Action? restore = null)
     {
         var boxes = fields.Select(field => Input(field.Label, field.Value.ToString())).ToArray();
@@ -2121,8 +2121,12 @@ public sealed partial class SettingsPage : Page
         if (!await ShowAsync(XamlRoot, title, editor, T("Save", "保存"), () =>
         {
             for (var i = 0; i < boxes.Length; i++)
+            {
                 if (!int.TryParse(boxes[i].Text, out values[i]) || values[i] < 0)
                     return T("Enter nonnegative integers.", "请输入非负整数。");
+                if (values[i] > fields[i].Max)
+                    return TF("Invalid value for {0}.", "{0}的值无效。", $"{fields[i].Label} (0–{fields[i].Max})");
+            }
             return null;
         }))
             return false;

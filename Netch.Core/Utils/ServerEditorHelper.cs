@@ -279,9 +279,27 @@ public static class ServerEditorHelper
                 break;
         }
 
-        if (protocol is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan &&
-            server.GetNetwork() != nameof(ETransport.xhttp))
-            server.Extra = string.Empty;
+        if (protocol is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan)
+        {
+            var network = server.GetNetwork();
+            if (network != nameof(ETransport.xhttp))
+                server.Extra = string.Empty;
+            if (network != nameof(ETransport.kcp))
+                extra.Kcp = null;
+            if (network is not ("ws" or "httpupgrade"))
+            {
+                extra.WsHeaders = null;
+                extra.WsEarlyData = null;
+                extra.WsEarlyDataHeader = null;
+            }
+            if (network != "httpupgrade")
+                extra.WsUpgradeFastOpen = null;
+        }
+
+        if (server.StreamSecurity != Constants.StreamSecurity || !string.IsNullOrWhiteSpace(server.EchConfigList))
+            server.EchEnabled = false;
+        if (!server.EchEnabled)
+            server.EchQueryServerName = null;
 
         if (protocol is not (EConfigType.WireGuard or EConfigType.AmneziaWG or EConfigType.ShadowsocksR or EConfigType.SOCKS or EConfigType.Shadowsocks or EConfigType.SSH or EConfigType.Mieru or EConfigType.ShadowQUIC or EConfigType.ExternalCli) &&
             server.StreamSecurity != Constants.StreamSecurity)
@@ -352,6 +370,17 @@ public static class ServerEditorHelper
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(util);
+        try
+        {
+            SubscriptionTransport.ValidateFields(server);
+            SubscriptionTransport.ValidateCore(server, Servers.CoreSelector.SelectCore(server));
+        }
+        catch (SubscriptionParseException e)
+        {
+            return e.Kind == SubscriptionIssueKind.UnsupportedOption
+                ? "The selected core cannot preserve the node's transport settings."
+                : "Check the transport settings.";
+        }
         if (ServerValidator.Validate(server) is { } validationError)
             return validationError;
 

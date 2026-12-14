@@ -47,16 +47,12 @@ public class HttpUtil : ServerUtilBase, IServerUtil
         var query = Utils.Utils.ParseQueryString(url.Query);
         if (query.Count > 0)
         {
-            var security = GetQueryValue(query, "security");
-            if (security.Equals(Constants.StreamSecurity, StringComparison.OrdinalIgnoreCase))
-                server.StreamSecurity = Constants.StreamSecurity;
-            else if (security.Equals(Constants.None, StringComparison.OrdinalIgnoreCase))
-                server.StreamSecurity = Constants.None;
-
-            server.Sni = GetQueryValue(query, "sni");
-            server.Alpn = GetQueryValue(query, "alpn");
-            server.Fingerprint = GetQueryValue(query, "fp");
-            server.AllowInsecure = ParseAllowInsecure(query);
+            var defaultSecurity = server.StreamSecurity;
+            ResolveTlsQueryOnly(query, server);
+            if (defaultSecurity == Constants.StreamSecurity && server.StreamSecurity == Constants.None)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "tls", "An HTTPS proxy cannot disable TLS.");
+            if (server.StreamSecurity.IsNullOrEmpty())
+                server.StreamSecurity = defaultSecurity;
             var headers = GetQueryValue(query, "headers");
             if (headers.IsNotEmpty())
                 server.ProtoExtra.HttpHeaders = headers;

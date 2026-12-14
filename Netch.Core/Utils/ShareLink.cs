@@ -14,114 +14,118 @@ public static class ShareLink
         if (server.ConfigType == EConfigType.ExternalCli)
             throw new NotSupportedException(i18N.Translate("External CLI nodes cannot be shared as links."));
 
-        if (!string.IsNullOrWhiteSpace(server.Cert) && server is not ShadowsocksServer)
+        if (!string.IsNullOrWhiteSpace(server.Cert) && server is not ShadowsocksServer ||
+            server.EchEnabled || SubscriptionTransport.RequiresNetchLink(server) ||
+            server.CertSha.IsNotEmpty() && server.ConfigType is not (EConfigType.Hysteria2 or EConfigType.AnyTLS
+                or EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan))
             return GetNetchLink(server);
 
         var link = ServerHelper.GetUtilByTypeName(server.ConfigType.ToString()).GetShareLink(server);
         return string.IsNullOrWhiteSpace(link) ? GetNetchLink(server) : link;
     }
 
-    public static List<Server> ParseText(string text) => ParseText(text, out _);
+    public static List<Server> ParseText(string text) => ParseText(text, new NodeImportIssues());
 
     public static List<Server> ParseText(string text, out int skipped)
+    {
+        var issues = new NodeImportIssues();
+        var servers = ParseText(text, issues);
+        skipped = issues.Skipped;
+        return servers;
+    }
+
+    public static List<Server> ParseText(string text, NodeImportIssues issues)
+    {
+        var nodes = ParseCandidates(text, issues);
+        issues.FilterByCore(nodes);
+        return nodes;
+    }
+
+    public static List<Server> ParseCandidates(string text, NodeImportIssues issues)
     {
         text = text.TrimStart('\uFEFF');
         try
         {
-            text = URLSafeBase64Decode(text);
+            text = URLSafeBase64Decode(text).TrimStart('\uFEFF');
         }
-        catch
+        catch (FormatException)
         {
-            // ignored
+            // Plain text or YAML.
         }
 
-        if (ClashProxyList.TryParse(text, out skipped) is { } clashServers)
+        if (ClashProxyList.TryParse(text, issues) is { } clashServers)
             return clashServers;
 
-        var list = new List<Server>();
-        var lineCount = 0;
-        var failedLineCount = 0;
-
-        foreach (var line in text.GetLines())
+        var content = text.AsSpan().TrimStart();
+        if (content.IsEmpty || content.StartsWith("<!DOCTYPE html", StringComparison.OrdinalIgnoreCase) ||
+            content.StartsWith("<html", StringComparison.OrdinalIgnoreCase) ||
+            content.StartsWith("{") && text.Contains("\"outbounds\"", StringComparison.Ordinal))
         {
+            issues.DocumentError(content.IsEmpty ? "No nodes found." : "Unsupported subscription format.");
+            return [];
+        }
+
+        var list = new List<Server>();
+        var lineNumber = 0;
+        foreach (var line in text.GetLines(removeEmptyLines: false))
+        {
+            lineNumber++;
             var trimmed = line.Trim();
             if (trimmed.Length == 0)
                 continue;
 
-            lineCount++;
+            var protocol = "unknown";
+            var skippedBefore = issues.Skipped;
             try
             {
-                var parsed = ParseUri(trimmed).Where(node => node is not null).ToList();
-                if (parsed.Count == 0)
+                IEnumerable<Server>? parsed;
+                if (trimmed.StartsWith("Netch://", StringComparison.OrdinalIgnoreCase))
                 {
-                    failedLineCount++;
-                    Log.Warning("Share link line produced no server. Scheme: {Scheme}, line: {LineNumber}, length: {LineLength}", GetSafeScheme(trimmed), lineCount, trimmed.Length);
-                    continue;
+                    protocol = "Netch";
+                    parsed = [ParseNetchUri(trimmed)];
+                }
+                else
+                {
+                    var telegram = trimmed.StartsWith("tg://socks?", StringComparison.OrdinalIgnoreCase) ||
+                        trimmed.StartsWith("https://t.me/socks?", StringComparison.OrdinalIgnoreCase);
+                    var util = telegram ? ServerHelper.GetUtilByTypeName(nameof(EConfigType.SOCKS))
+                        : ServerHelper.GetUtilByUriScheme(GetUriScheme(trimmed));
+                    if (util == null)
+                        throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedProtocol, "scheme", "Unknown URI scheme.");
+                    protocol = util.TypeName;
+                    parsed = util is ShadowsocksUtil ss && trimmed.StartsWith("ssd://", StringComparison.OrdinalIgnoreCase)
+                        ? ss.ResolveSsd(trimmed, issues, lineNumber)
+                        : util.ParseUri(trimmed);
                 }
 
-                list.AddRange(parsed);
+                var found = false;
+                foreach (var node in parsed ?? [])
+                {
+                    if (node == null)
+                        continue;
+                    found = true;
+                    try
+                    {
+                        if (!node.Remarks.IsNullOrWhiteSpace())
+                            node.Remarks = RemoveEmoji(node.Remarks);
+                        issues.ValidateFields(node, "URI line", lineNumber);
+                        list.Add(node);
+                    }
+                    catch (Exception e)
+                    {
+                        issues.Record("URI line", lineNumber, node.ConfigType.ToString(), e);
+                    }
+                }
+                if (!found && issues.Skipped == skippedBefore)
+                    throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "node", "Protocol parser returned no valid endpoint.");
             }
             catch (Exception e)
             {
-                failedLineCount++;
-                Log.Error(e, "Parse servers from share link error. Scheme: {Scheme}, line: {LineNumber}, length: {LineLength}", GetSafeScheme(trimmed), lineCount, trimmed.Length);
+                issues.Record("URI line", lineNumber, protocol, e);
             }
         }
 
-        skipped = failedLineCount;
-        Log.Information("Parsed {ServerCount} server(s) from {LineCount} share-link line(s); {FailedLineCount} line(s) failed", list.Count, lineCount, failedLineCount);
         return list;
-    }
-
-    private static IEnumerable<Server> ParseUri(in string text)
-    {
-        var list = new List<Server>();
-
-        if (text.StartsWith("tg://socks?", StringComparison.OrdinalIgnoreCase) ||
-            text.StartsWith("https://t.me/socks?", StringComparison.OrdinalIgnoreCase))
-        {
-            var util = ServerHelper.GetUtilByTypeName(nameof(EConfigType.SOCKS));
-            var parsed = util.ParseUri(text);
-            if (parsed != null)
-                list.AddRange(parsed.Where(node => node is not null && util.CheckServer(node)));
-        }
-        else if (text.StartsWith("Netch://", StringComparison.OrdinalIgnoreCase))
-        {
-            list.Add(ParseNetchUri(text));
-        }
-        else
-        {
-            var scheme = GetUriScheme(text);
-            var util = ServerHelper.GetUtilByUriScheme(scheme);
-            if (util != null)
-            {
-                var parsed = util.ParseUri(text);
-                if (parsed != null)
-                {
-                    list.AddRange(parsed.Where(node => node is not null &&
-                        ServerHelper.GetUtilByTypeName(node.ConfigType.ToString()).CheckServer(node)));
-                }
-            }
-            else
-                Log.Warning("\"{Scheme}\" scheme share link not supported", scheme);
-        }
-
-        foreach (var node in list.Where(node => node is not null && !node.Remarks.IsNullOrWhiteSpace()))
-            node.Remarks = RemoveEmoji(node.Remarks);
-
-        return list;
-    }
-
-    private static string GetSafeScheme(string text)
-    {
-        try
-        {
-            return GetUriScheme(text);
-        }
-        catch
-        {
-            return "<invalid>";
-        }
     }
 
     public static string GetUriScheme(string text)

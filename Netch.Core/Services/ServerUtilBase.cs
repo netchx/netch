@@ -77,6 +77,12 @@ public class ServerUtilBase
         }
 
         dicQuery.Add("type", item.Network.IsNotEmpty() ? item.Network : nameof(ETransport.tcp));
+        var transport = item.ProtoExtra;
+        if (!string.IsNullOrEmpty(transport.PacketEncoding))
+            dicQuery["packetEncoding"] = transport.PacketEncoding;
+        if (transport.Udp.HasValue) dicQuery["udp"] = transport.Udp.Value ? "1" : "0";
+        if (transport.TcpFastOpen == true) dicQuery["tfo"] = "1";
+        if (transport.MultiPathTcp == true) dicQuery["mptcp"] = "1";
 
         switch (item.Network)
         {
@@ -106,6 +112,10 @@ public class ServerUtilBase
 
             case nameof(ETransport.ws):
             case nameof(ETransport.httpupgrade):
+                if (transport.WsEarlyData is > 0)
+                    dicQuery["ed"] = transport.WsEarlyData.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
+                if (!string.IsNullOrEmpty(transport.WsEarlyDataHeader))
+                    dicQuery["eh"] = Utils.Utils.UrlEncode(transport.WsEarlyDataHeader);
                 if (item.RequestHost.IsNotEmpty())
                 {
                     dicQuery.Add("host", Utils.Utils.UrlEncode(item.RequestHost));
@@ -220,8 +230,23 @@ public class ServerUtilBase
 
     protected static void ResolveTlsQueryOnly(NameValueCollection query, Server item)
     {
-        item.StreamSecurity = GetQueryValue(query, "security");
-        item.Sni = GetQueryValue(query, "sni");
+        item.StreamSecurity = NormalizeSecurity(GetQueryValue(query, "security"));
+        if (query["tls"] is { Length: > 0 } tls)
+        {
+            var mode = NormalizeTlsFlag(tls);
+            if (item.StreamSecurity.IsNotEmpty() && mode != item.StreamSecurity)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "tls", "Conflicting TLS and security modes.");
+            item.StreamSecurity = mode;
+        }
+        if (item.StreamSecurity == Constants.StreamSecurityReality &&
+            item.ConfigType is not (EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "security", "This protocol cannot use REALITY.");
+        if (!string.IsNullOrEmpty(query["vcn"]) && item.ConfigType is not (EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "vcn", "This protocol does not support a certificate name override.");
+        if (query["sni"] is { Length: > 0 } sni && query["servername"] is { Length: > 0 } name &&
+            !string.Equals(sni, name, StringComparison.OrdinalIgnoreCase))
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "sni", "Conflicting SNI and servername values.");
+        item.Sni = GetFirstQueryValue(query, "sni", "servername");
         item.Alpn = GetQueryDecoded(query, "alpn");
         item.Fingerprint = GetQueryDecoded(query, "fp");
         item.PublicKey = GetQueryDecoded(query, "pbk");
@@ -231,20 +256,35 @@ public class ServerUtilBase
         item.EchConfigList = GetQueryDecoded(query, "ech");
         item.EchForceQuery = GetFirstQueryValue(query, "echForceQuery", "ech_force_query");
         item.CertSha = GetQueryDecoded(query, "pcs");
+        var pinKey = item.ConfigType switch
+        {
+            EConfigType.AnyTLS => "hpkp",
+            EConfigType.Hysteria2 => "pinSHA256",
+            _ => null
+        };
+        if (pinKey != null && query[pinKey] is { Length: > 0 } pin)
+        {
+            if (item.CertSha.IsNotEmpty() &&
+                !string.Equals(ServerValidator.NormalizeCertificatePin(item.CertSha), ServerValidator.NormalizeCertificatePin(pin), StringComparison.OrdinalIgnoreCase))
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, pinKey, "Conflicting certificate fingerprints.");
+            item.CertSha = pin;
+        }
         item.AllowInsecure = ParseAllowInsecure(query);
         item.ConfigVersion = 3;
     }
 
     protected static bool? ParseAllowInsecure(NameValueCollection query)
     {
+        bool? result = null;
         foreach (var key in _allowInsecureArray)
         {
-            if (ParseBoolFlag(query[key]) is { } value)
-            {
-                return value;
-            }
+            if (string.IsNullOrEmpty(query[key]))
+                continue;
+            if (ParseBoolFlag(query[key]) is not { } value || result.HasValue && result != value)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, key, "Invalid or conflicting certificate verification flags.");
+            result = value;
         }
-        return null;
+        return result;
     }
 
     protected static bool? ParseBoolFlag(string? value)
@@ -268,9 +308,18 @@ public class ServerUtilBase
         item.Network = rawType.Trim().ToLowerInvariant() switch
         {
             "raw" => nameof(ETransport.tcp),
+            "websocket" => nameof(ETransport.ws),
+            "mkcp" => nameof(ETransport.kcp),
             "splithttp" => nameof(ETransport.xhttp),
             var value => value
         };
+        bool? Flag(string key) => string.IsNullOrWhiteSpace(query[key]) ? null :
+            ParseBoolFlag(query[key]) ?? throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, key, "Expected a boolean flag.");
+        item.ProtoExtra.Udp = Flag("udp");
+        item.ProtoExtra.TcpFastOpen = Flag("tfo");
+        item.ProtoExtra.MultiPathTcp = Flag("mptcp");
+        if (item.ConfigType is EConfigType.VLESS or EConfigType.VMess)
+            item.ProtoExtra.PacketEncoding = SubscriptionTransport.PacketEncoding(query["packetEncoding"], Flag("packetAddr"), Flag("xudp"));
         switch (item.Network)
         {
             case nameof(ETransport.tcp):
@@ -289,6 +338,7 @@ public class ServerUtilBase
             case nameof(ETransport.httpupgrade):
                 item.RequestHost = GetQueryDecoded(query, "host");
                 item.Path = GetQueryDecoded(query, "path", "/");
+                SubscriptionTransport.ReadUriEarlyData(item, query["ed"], query["eh"]);
                 break;
 
             case nameof(ETransport.xhttp):
@@ -335,8 +385,27 @@ public class ServerUtilBase
                 break;
         }
 
+        ApplyCertificateName(item, query["vcn"], query["peer"]);
         AddServerCommon(item);
         return 0;
+    }
+
+    protected static void ApplyCertificateName(Server item, string? value, string? peer = null)
+    {
+        if (string.IsNullOrEmpty(value))
+            return;
+
+        var trojan = item.ConfigType == EConfigType.Trojan;
+        if (item.StreamSecurity != Constants.StreamSecurity && !(trojan && item.StreamSecurity.IsNullOrEmpty()) ||
+            item.AllowInsecure == true)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "vcn", "Certificate name verification requires verified TLS.");
+
+        // A single name equal to the TLS server name needs no separate override.
+        var name = item.Sni.IsNotEmpty() ? item.Sni : trojan && peer.IsNotEmpty() ? peer
+            : Utils.Utils.String2List(item.RequestHost)?.FirstOrDefault()?.Trim() ?? item.Address;
+        if (value.Contains(',') || !string.Equals(value, name, StringComparison.OrdinalIgnoreCase))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "vcn", "Cannot preserve a separate certificate verification name or name list.");
+        item.AllowInsecure = false;
     }
 
     /// <summary>
@@ -349,12 +418,26 @@ public class ServerUtilBase
     {
         profileItem.ConfigVersion = 3;
 
-        if (profileItem.StreamSecurity.IsNotEmpty() &&
-            profileItem.StreamSecurity is not (Constants.StreamSecurity or Constants.StreamSecurityReality))
-            profileItem.StreamSecurity = string.Empty;
+        profileItem.StreamSecurity = NormalizeSecurity(profileItem.StreamSecurity);
 
         return 0;
     }
+
+    protected static string NormalizeTlsFlag(string? value) => ParseBoolFlag(value) switch
+    {
+        true => Constants.StreamSecurity,
+        false => Constants.None,
+        _ => NormalizeSecurity(value)
+    };
+
+    internal static string NormalizeSecurity(string? value) => value?.Trim().ToLowerInvariant() switch
+    {
+        null or "" => string.Empty,
+        Constants.None => Constants.None,
+        Constants.StreamSecurity => Constants.StreamSecurity,
+        Constants.StreamSecurityReality => Constants.StreamSecurityReality,
+        _ => throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "security", "Unrecognized transport security mode.")
+    };
 
     protected static bool Contains(string str, params string[] s)
     {

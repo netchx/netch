@@ -154,10 +154,7 @@ public class ShadowsocksUtil : ServerUtilBase, IServerUtil
             return false;
 
         if (!IsSupportedCipher(server.ProtoExtra.SsMethod))
-        {
-            Log.Warning("Unsupported SS Encrypt Method: {Method}", server.ProtoExtra.SsMethod);
             return false;
-        }
 
         return ServerValidator.IsValidShadowsocksPassword(server.ProtoExtra.SsMethod, server.Password);
     }
@@ -165,7 +162,7 @@ public class ShadowsocksUtil : ServerUtilBase, IServerUtil
     private static readonly Regex UrlFinder = new(@"^ss://(?<base64>[A-Za-z0-9+/=_-]+)/*(?:#(?<tag>.*))?$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
     private static readonly Regex DetailsParser = new(@"^((?<method>.+?):(?<password>.*)@(?<hostname>.+?):(?<port>\d+?))$", RegexOptions.IgnoreCase | RegexOptions.Compiled);
 
-    private IEnumerable<Server> ResolveSsd(string str)
+    internal IEnumerable<Server> ResolveSsd(string str, NodeImportIssues? issues = null, int line = 0)
     {
         var jsonText = Utils.Utils.Base64Decode(str["ssd://".Length..]);
         if (string.IsNullOrWhiteSpace(jsonText))
@@ -195,10 +192,16 @@ public class ShadowsocksUtil : ServerUtilBase, IServerUtil
             var defaultPluginOpts = ReadString(root, "plugin_options");
 
             var results = new List<Server>();
+            var index = 0;
             foreach (var entry in serversNode.EnumerateArray())
             {
+                index++;
                 if (entry.ValueKind != JsonValueKind.Object)
+                {
+                    issues?.Record($"SSD line {line}, server", index, TypeName, new SubscriptionParseException(
+                        SubscriptionIssueKind.InvalidFormat, "servers", "Expected a server object."));
                     continue;
+                }
 
                 var item = new ShadowsocksServer
                 {
@@ -215,6 +218,9 @@ public class ShadowsocksUtil : ServerUtilBase, IServerUtil
 
                 if (CheckServer(item))
                     results.Add(item);
+                else
+                    issues?.Record($"SSD line {line}, server", index, TypeName, new SubscriptionParseException(
+                        SubscriptionIssueKind.InvalidValue, "servers", ServerValidator.Validate(item) ?? "Invalid Shadowsocks node."));
             }
             return results;
         }

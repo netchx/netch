@@ -25,11 +25,12 @@ internal static class NodeEditor
         return result.Count;
     }
 
-    internal static async Task<(int Count, int Skipped, string Group)> ImportTextAsync(string text, string? filePath = null, XamlRoot? root = null)
+    internal static async Task<(int Count, string Issue, string Group)> ImportTextAsync(string text, string? filePath = null, XamlRoot? root = null)
     {
-        var imported = ShareLink.ParseText(text, out var skipped);
+        var issues = new NodeImportIssues();
+        var imported = ShareLink.ParseCandidates(text, issues);
         if (imported.Count == 0)
-            return (0, skipped, Constants.DefaultGroup);
+            return (0, issues.Summary, Constants.DefaultGroup);
 
         var group = NodeGroupHelper.ResolveImportGroupName(text, filePath);
         foreach (var server in imported)
@@ -40,6 +41,10 @@ internal static class NodeEditor
         }
         if (root != null)
             await PromptImportCustomCoresAsync(root, imported);
+
+        issues.FilterByCore(imported);
+        if (imported.Count == 0)
+            return (0, issues.Summary, Constants.DefaultGroup);
 
         var nodes = Global.Settings.Server;
         nodes.AddRange(imported);
@@ -53,7 +58,7 @@ internal static class NodeEditor
                 nodes.Remove(server);
             throw;
         }
-        return (imported.Count, skipped, group);
+        return (imported.Count, issues.Summary, group);
     }
 
     internal static async Task PromptImportCustomCoresAsync(XamlRoot? root, IReadOnlyList<Server> imported, Subscription? subscription = null)
@@ -839,6 +844,13 @@ internal static class NodeEditor
                 break;
         }
 
+        if (extra.Udp.HasValue)
+            Toggle("UDP", extra.Udp, b => extra.Udp = b);
+        if (extra.TcpFastOpen.HasValue)
+            Toggle("TCP Fast Open", extra.TcpFastOpen, b => extra.TcpFastOpen = b);
+        if (extra.MultiPathTcp.HasValue)
+            Toggle("Multipath TCP", extra.MultiPathTcp, b => extra.MultiPathTcp = b);
+
         ComboBox? transportBox = null;
         ComboBox? muxBox = null;
         if (protocol is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan)
@@ -856,6 +868,17 @@ internal static class NodeEditor
             if (protocol is EConfigType.VLESS or EConfigType.VMess)
                 muxBox = GlobalBoolOptions("Mux", server.MuxEnabled, Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled, b => server.MuxEnabled = b);
             var extraBox = Field(T("Transport extensions", "传输扩展"), server.Extra, s => server.Extra = s, multiline: true);
+            if (!string.IsNullOrEmpty(extra.PacketEncoding))
+                Options(T("UDP packet encoding", "UDP 封装"), extra.PacketEncoding, s => extra.PacketEncoding = s,
+                    "", "none", "packet", "xudp");
+            var wsHeaders = string.IsNullOrWhiteSpace(extra.WsHeaders) ? null :
+                Field(T("WebSocket headers", "WebSocket 请求头"), extra.WsHeaders, s => extra.WsHeaders = s, multiline: true);
+            var earlyData = extra.WsEarlyData == null ? null :
+                Number(T("Early data (bytes)", "早期数据（字节）"), extra.WsEarlyData, n => extra.WsEarlyData = n);
+            var earlyHeader = earlyData == null && string.IsNullOrEmpty(extra.WsEarlyDataHeader) ? null :
+                Field(T("Early data header", "早期数据请求头"), extra.WsEarlyDataHeader, s => extra.WsEarlyDataHeader = s);
+            var upgradeFastOpen = extra.WsUpgradeFastOpen == null ? null :
+                Toggle("HTTPUpgrade Fast Open", extra.WsUpgradeFastOpen, b => extra.WsUpgradeFastOpen = b);
             void RefreshTransport()
             {
                 var net = transportBox.SelectedItem as string ?? Constants.DefaultNetwork;
@@ -863,6 +886,10 @@ internal static class NodeEditor
                 Show(pathBox, net is "tcp" or "ws" or "httpupgrade" or "xhttp" or "h2" or "grpc" or "kcp" or "quic" || !string.IsNullOrEmpty(server.Path));
                 Show(headerBox, net is "tcp" or "kcp" or "xhttp" or "grpc" or "quic" || !string.IsNullOrEmpty(server.HeaderType));
                 Show(extraBox, net == "xhttp" || !string.IsNullOrEmpty(server.Extra));
+                if (wsHeaders != null) Show(wsHeaders, net is "ws" or "httpupgrade");
+                if (earlyData != null) Show(earlyData, net is "ws" or "httpupgrade");
+                if (earlyHeader != null) Show(earlyHeader, net is "ws" or "httpupgrade");
+                if (upgradeFastOpen != null) Show(upgradeFastOpen, net == "httpupgrade");
             }
             transportBox.SelectionChanged += (_, _) => RefreshTransport();
             RefreshTransport();
@@ -946,6 +973,9 @@ internal static class NodeEditor
                 echBox = Field("ECH", server.EchConfigList, s => server.EchConfigList = s);
             }
 
+            var dynamicEch = server.EchEnabled ? Toggle(T("Dynamic ECH", "动态 ECH"), true, b => server.EchEnabled = b == true) : null;
+            var echName = dynamicEch == null ? null :
+                Field(T("ECH query name", "ECH 查询域名"), server.EchQueryServerName, s => server.EchQueryServerName = s);
             void RefreshSecurity()
             {
                 var sec = fixedTls ? Constants.StreamSecurity : (securityBox?.SelectedItem as string ?? Constants.None);
@@ -966,11 +996,18 @@ internal static class NodeEditor
                 if (shortIdBox != null) Show(shortIdBox, reality);
                 if (spiderXBox != null) Show(spiderXBox, reality && (xhttp || !string.IsNullOrEmpty(server.SpiderX)));
                 if (mldsaBox != null) Show(mldsaBox, reality && (xhttp || !string.IsNullOrEmpty(server.Mldsa65Verify)));
-                if (echBox != null) Show(echBox, tlsOnly);
+                if (dynamicEch != null) Show(dynamicEch, tlsOnly);
+                if (echName != null) Show(echName, tlsOnly && dynamicEch?.IsChecked == true);
+                if (echBox != null) Show(echBox, tlsOnly && dynamicEch?.IsChecked != true);
                 if (echQueryBox != null) Show(echQueryBox, tlsOnly && (xhttp || !string.IsNullOrEmpty(server.EchForceQuery)));
                 if (vlessFlowBox != null) Show(vlessFlowBox, secure && net is "tcp" or "raw");
             }
 
+            if (dynamicEch != null)
+            {
+                dynamicEch.Checked += (_, _) => RefreshSecurity();
+                dynamicEch.Unchecked += (_, _) => RefreshSecurity();
+            }
             if (securityBox != null)
             {
                 securityBox.SelectionChanged += (_, _) => RefreshSecurity();

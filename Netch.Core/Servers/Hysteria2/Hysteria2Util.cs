@@ -88,8 +88,13 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         if (isKbps)
             return speed == 0 ? 0 : Math.Max(1, speed / 1000);
 
-        return speed * multiplier;
+        return speed <= int.MaxValue / multiplier ? speed * multiplier : null;
     }
+
+    internal static int? ReadMbps(string? value, string field) => string.IsNullOrWhiteSpace(value)
+        ? null
+        : TryParseMbps(value) ?? throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field,
+            "Expected a nonnegative bandwidth in Mbps or a supported unit.");
 
     //hysteria2://letmein@example.com:123,5000-6000/?insecure=1&obfs=salamander&obfs-password=gawrgura&pinSHA256=deadbeef&sni=real.example.com
     //hysteria2://[auth@]hostname[:port]/?[key=value]&[key=value]...
@@ -180,10 +185,6 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
 
         var query = Utils.Utils.ParseQueryString(url.Query);
         ResolveTlsQueryOnly(query, server);
-        if (server.CertSha.IsNullOrEmpty())
-        {
-            server.CertSha = GetFirstQueryValue(query, "pinSHA256", "pinsha256");
-        }
         server.StreamSecurity = Constants.StreamSecurity;
 
         var mport = GetQueryDecoded(query, "mport");
@@ -207,54 +208,35 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         var bbrProfile = GetFirstQueryValue(query, "bbr-profile", "bbr_profile", "bbrProfile");
         if (bbrProfile.IsNotEmpty())
             server.ProtoExtra.BbrProfile = bbrProfile.Trim().ToLowerInvariant();
-        server.ProtoExtra.UpMbps = TryParseMbps(GetFirstQueryValue(query, "upmbps", "up", "up_mbps"));
-        server.ProtoExtra.DownMbps = TryParseMbps(GetFirstQueryValue(query, "downmbps", "down", "down_mbps"));
+        server.ProtoExtra.UpMbps = ReadMbps(GetFirstQueryValue(query, "upmbps", "up", "up_mbps"), "up");
+        server.ProtoExtra.DownMbps = ReadMbps(GetFirstQueryValue(query, "downmbps", "down", "down_mbps"), "down");
 
-        server.ProtoExtra.SalamanderPass = GetFirstQueryValue(query, "obfs-password", "obfs_password");
+        var password = GetFirstQueryValue(query, "obfs-password", "obfs_password");
         var obfs = GetQueryDecoded(query, "obfs");
-        server.ProtoExtra.Obfs = obfs.IsNotEmpty()
-            ? obfs.ToLowerInvariant()
-            : (server.ProtoExtra.SalamanderPass.IsNotEmpty() ? "salamander" : Constants.None);
-        server.ProtoExtra.GeckoMinPacketSize = GetFirstQueryValue(query, "obfs-min-packet-size", "obfs_min_packet_size");
-        server.ProtoExtra.GeckoMaxPacketSize = GetFirstQueryValue(query, "obfs-max-packet-size", "obfs_max_packet_size");
+        // Older share links supplied the Salamander password without an obfs type.
+        if (obfs.IsNullOrEmpty() && password.IsNotEmpty())
+            obfs = "salamander";
+        ReadObfuscation(server.ProtoExtra, obfs, password,
+            GetFirstQueryValue(query, "obfs-min-packet-size", "obfs_min_packet_size"),
+            GetFirstQueryValue(query, "obfs-max-packet-size", "obfs_max_packet_size"));
 
         return [server];
     }
 
-    public bool CheckServer(Server s)
+    internal static void ReadObfuscation(ProtocolExtraItem extra, string? type, string? password,
+        string? minPacketSize, string? maxPacketSize)
     {
-        if (s is not Hysteria2Server || string.IsNullOrWhiteSpace(s.Address) || !ServerValidator.IsValidPort(s.Port))
-            return false;
-
-        var extra = s.ProtoExtra;
-        if (!ServerValidator.IsValidPortRange(extra.Ports) ||
-            !string.IsNullOrWhiteSpace(s.EchConfigList) && !ServerValidator.IsValidBase64(s.EchConfigList))
-            return false;
-
-        if (!string.IsNullOrWhiteSpace(extra.BbrProfile) &&
-            !Constants.Hysteria2BbrProfiles.Contains(extra.BbrProfile.Trim().ToLowerInvariant()))
-            return false;
-
-        if (string.IsNullOrWhiteSpace(extra.Ports))
-            return string.IsNullOrWhiteSpace(extra.HopIntervalMax);
-
-        uint minSec = 0;
-        if (!string.IsNullOrWhiteSpace(extra.HopInterval))
-        {
-            if (!TryParseHopSeconds(extra.HopInterval, out minSec))
-                return false;
-        }
-
-        if (!string.IsNullOrWhiteSpace(extra.HopIntervalMax))
-        {
-            if (!TryParseHopSeconds(extra.HopIntervalMax, out var maxSec))
-                return false;
-            if (!string.IsNullOrWhiteSpace(extra.HopInterval) && maxSec < minSec)
-                return false;
-        }
-
-        return true;
+        extra.Obfs = string.IsNullOrWhiteSpace(type) ? Constants.None : type.Trim().ToLowerInvariant();
+        if (extra.Obfs is not (Constants.None or "salamander" or "gecko"))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "obfs", "Unsupported Hysteria2 obfuscation.");
+        if (extra.Obfs != Constants.None && string.IsNullOrWhiteSpace(password))
+            throw new SubscriptionParseException(SubscriptionIssueKind.MissingField, "obfs-password", "Hysteria2 obfuscation requires a password.");
+        extra.SalamanderPass = password;
+        extra.GeckoMinPacketSize = minPacketSize;
+        extra.GeckoMaxPacketSize = maxPacketSize;
     }
+
+    public bool CheckServer(Server s) => s is Hysteria2Server && ServerValidator.Validate(s) == null;
 
     private static string ExtractHostPorts(string text, out string normalizedUri)
     {

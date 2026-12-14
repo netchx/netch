@@ -16,13 +16,14 @@ public static class SubscriptionUtil
         UpdateCoreAsync(item, proxyServer);
 
     public static Task<int> ImportAsync(Subscription item, string? proposedUserAgent, bool addOnSuccess,
-        Func<IReadOnlyList<Server>, Task>? prepareNew = null) =>
+        Func<IReadOnlyList<Server>, Task>? prepareNew = null, NodeImportIssues? issues = null) =>
         UpdateCoreAsync(item, proposedUserAgent: proposedUserAgent, addOnSuccess: addOnSuccess,
-            prepareNew: prepareNew, persist: Configuration.WriteSettingsAsync);
+            prepareNew: prepareNew, persist: Configuration.WriteSettingsAsync, issues: issues);
 
     internal static async Task<int> UpdateCoreAsync(Subscription item, string? proxyServer = null,
         string? proposedUserAgent = null, bool addOnSuccess = false,
-        Func<IReadOnlyList<Server>, Task>? prepareNew = null, Func<Setting, Task>? persist = null)
+        Func<IReadOnlyList<Server>, Task>? prepareNew = null, Func<Setting, Task>? persist = null,
+        NodeImportIssues? issues = null)
     {
         var link = item.Link;
         var originalAgent = item.UserAgent;
@@ -32,7 +33,8 @@ public static class SubscriptionUtil
         var requestedAgent = proposedUserAgent ?? originalAgent;
         var userAgent = SubscriptionUserAgents.Resolve(requestedAgent, Global.Settings.SubscriptionUserAgent);
         var checkedAt = DateTimeOffset.UtcNow;
-        var downloading = true;
+        issues ??= new NodeImportIssues();
+        var readingNodes = true;
         bool IsCurrent() => item.Enable && item.Link == link && item.UserAgent == originalAgent &&
             userAgent == SubscriptionUserAgents.Resolve(requestedAgent, Global.Settings.SubscriptionUserAgent) &&
             (addOnSuccess ? !Global.Settings.Subscription.Any(s => s.Link == link) : Global.Settings.Subscription.Contains(item));
@@ -44,11 +46,11 @@ public static class SubscriptionUtil
             using var client = WebUtil.CreateHttpClient(userAgent: userAgent, proxyServer: proxyServer);
             using var response = await client.GetAsync(link);
             response.EnsureSuccessStatusCode();
-            var servers = ShareLink.ParseText(await response.Content.ReadAsStringAsync(), out var skipped);
+            var servers = ShareLink.ParseCandidates(await response.Content.ReadAsStringAsync(), issues);
             if (servers.Count == 0)
-                throw new InvalidDataException(i18N.Translate("The subscription contains no supported nodes. Try a different User-Agent."));
+                throw new InvalidDataException(issues.Summary.Length > 0 ? issues.Summary :
+                    i18N.Translate("The subscription contains no supported nodes. Try a different User-Agent."));
 
-            downloading = false;
             if (addOnSuccess && prepareNew != null && IsCurrent())
                 await prepareNew(servers);
 
@@ -75,6 +77,11 @@ public static class SubscriptionUtil
                     server.IsSub = true;
                 }
 
+                issues.FilterByCore(servers, item);
+                if (servers.Count == 0)
+                    throw new InvalidDataException(issues.Summary);
+                readingNodes = false;
+
                 var updatedAt = DateTimeOffset.UtcNow;
                 void Apply(Setting target, Subscription subscription)
                 {
@@ -90,6 +97,7 @@ public static class SubscriptionUtil
                     subscription.LastChecked = checkedAt;
                     subscription.LastUpdated = updatedAt;
                     subscription.UpdateFailed = false;
+                    subscription.LastImportIssue = issues.Summary;
                     subscription.TrafficRemaining = remaining;
                     subscription.Expiration = expiration;
                 }
@@ -111,12 +119,12 @@ public static class SubscriptionUtil
             }
 
             var message = i18N.TranslateFormat("Update {1} server(s) from {0}", item.Remark, servers.Count);
-            if (skipped > 0)
-                message += "\n" + i18N.TranslateFormat("Skipped {0} invalid or unsupported nodes.", skipped);
+            if (issues.Skipped > 0)
+                message += "\n" + issues.Summary;
             AppEvents.Notify(message);
             return servers.Count;
         }
-        catch (Exception e) when (downloading || persist == null)
+        catch (Exception e) when (readingNodes || persist == null)
         {
             await using (await Configuration.BeginChangeAsync())
             {
@@ -126,6 +134,7 @@ public static class SubscriptionUtil
                 {
                     item.LastChecked = checkedAt;
                     item.UpdateFailed = true;
+                    item.LastImportIssue = readingNodes ? issues.Summary : string.Empty;
                 }
             }
             AppEvents.Notify($"{i18N.TranslateFormat("Update servers failed from {0}", item.Remark)}\n{e.Message}", false);

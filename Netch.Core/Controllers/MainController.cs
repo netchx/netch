@@ -45,7 +45,7 @@ public static class MainController
             ServerHelper.GetDisplayName(server.ConfigType)));
     }
 
-    private static bool ServerSupportsUdp(Server server) =>
+    private static bool ServerSupportsUdp(Server server) => server.ProtoExtra.Udp != false &&
         server.ConfigType switch
         {
             EConfigType.HTTP or EConfigType.SSH or EConfigType.Naive => false,
@@ -123,6 +123,7 @@ public static class MainController
             //如果是 Socks5 服务器且没有密码
             //或者如果是 Socks5 服务器，且模式控制器支持 Socks5（且不需要本地 HTTP 混合端口）则直接使用该服务器
             if (!requireLocalHttp && Server is SocksServer socks5 && socks5.ProtoExtra.Uot != true &&
+                socks5.ProtoExtra.TcpFastOpen != true && socks5.ProtoExtra.MultiPathTcp != true &&
                 CustomCoreHelper.ResolveForServer(Server) == null &&
                 (!socks5.Auth() || allSupportSocks5Auth))
             {

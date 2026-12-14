@@ -196,9 +196,19 @@ public sealed class SingboxController : Guard, IServerController
 
     internal static IReadOnlyList<Dictionary<string, object?>> BuildOutbounds(Server server, string tag = "proxy", string? serverAddress = null)
     {
+        SubscriptionTransport.EnsureCoreSupport(server, CoreSelector.CoreKind.Singbox);
         var extra = server.ProtoExtra;
+        void SetDialOptions(Dictionary<string, object?> target)
+        {
+            if (extra.TcpFastOpen == true) target["tcp_fast_open"] = true;
+            if (extra.MultiPathTcp == true) target["tcp_multi_path"] = true;
+        }
         if (server.ConfigType == EConfigType.WireGuard)
-            return [BuildWireGuard(server, tag, serverAddress)];
+        {
+            var endpoint = BuildWireGuard(server, tag, serverAddress);
+            SetDialOptions(endpoint);
+            return [endpoint];
+        }
 
         var dialAddress = string.IsNullOrWhiteSpace(serverAddress) ? server.Address : serverAddress;
         if (server.ConfigType == EConfigType.ShadowTLS)
@@ -234,6 +244,8 @@ public sealed class SingboxController : Guard, IServerController
             if (extra.Uot == true)
                 ssOutbound["udp_over_tcp"] = true;
 
+            SetDialOptions(shadowTlsOutbound);
+            if (extra.Udp == false) ssOutbound["network"] = "tcp";
             return [ssOutbound, shadowTlsOutbound];
         }
 
@@ -260,6 +272,7 @@ public sealed class SingboxController : Guard, IServerController
             if (extra.SshClientVersion.IsNotEmpty())
                 ssh["client_version"] = extra.SshClientVersion.Trim();
 
+            SetDialOptions(ssh);
             return [ssh];
         }
 
@@ -280,6 +293,7 @@ public sealed class SingboxController : Guard, IServerController
             };
             var headers = BuildHeaders(extra.MasqueHeaders);
             if (headers.Count > 0) endpoint["headers"] = headers;
+            SetDialOptions(endpoint);
             return [endpoint];
         }
 
@@ -354,6 +368,10 @@ public sealed class SingboxController : Guard, IServerController
                 throw new MessageException(i18N.TranslateFormat("Unknown sing-box node type {0}.", server.ConfigType));
         }
 
+        SetDialOptions(outbound);
+        if (extra.Udp == false && server.ConfigType is EConfigType.SOCKS or EConfigType.VLESS or EConfigType.VMess or
+            EConfigType.Trojan or EConfigType.Shadowsocks or EConfigType.Hysteria2 or EConfigType.TUIC)
+            outbound["network"] = "tcp";
         return [outbound];
     }
 
@@ -375,6 +393,13 @@ public sealed class SingboxController : Guard, IServerController
             if (server.Password.IsNullOrWhiteSpace())
                 throw new MessageException(i18N.TranslateFormat("The {0} node is missing a UUID.", server.ConfigType));
             outbound["uuid"] = Guid.TryParse(server.Password, out var id) ? id.ToString() : server.Password.GenerateUUIDv5();
+            if (extra.PacketEncoding.IsNotEmpty())
+                outbound["packet_encoding"] = extra.PacketEncoding switch
+                {
+                    "packet" => "packetaddr",
+                    "none" => "",
+                    _ => extra.PacketEncoding
+                };
             if (server.ConfigType == EConfigType.VLESS)
             {
                 if (extra.VlessEncryption.IsNotEmpty() && extra.VlessEncryption != "none")
@@ -410,21 +435,21 @@ public sealed class SingboxController : Guard, IServerController
                     return null;
                 throw new MessageException(i18N.Translate("sing-box cannot preserve legacy TCP camouflage. Update the server transport."));
             case "ws":
-                var ws = new Dictionary<string, object?> { ["type"] = "ws", ["path"] = path };
-                var wsHost = host.IsNotEmpty() ? host : fallbackHost;
-                if (wsHost.IsNotEmpty())
-                    ws["headers"] = new Dictionary<string, string> { ["Host"] = wsHost };
-                // Xray encodes WebSocket early data as an ed query parameter.
-                var earlyData = path.IndexOf("?ed=", StringComparison.Ordinal);
-                if (earlyData >= 0 && int.TryParse(path[(earlyData + 4)..], out var size) && size > 0)
-                {
-                    ws["path"] = path[..earlyData];
-                    ws["max_early_data"] = size;
-                    ws["early_data_header_name"] = "Sec-WebSocket-Protocol";
-                }
+                var options = SubscriptionTransport.WebSocketOptions(server);
+                var ws = new Dictionary<string, object?> { ["type"] = "ws", ["path"] = options.Path };
+                var headers = SubscriptionTransport.WebSocketHeaders(server, host.IsNotEmpty() ? host : fallbackHost);
+                if (headers.Count > 0) ws["headers"] = headers;
+                if (options.Size > 0) ws["max_early_data"] = options.Size;
+                if (options.Header.IsNotEmpty()) ws["early_data_header_name"] = options.Header;
                 return ws;
             case "httpupgrade":
-                return new() { ["type"] = "httpupgrade", ["host"] = host.IsNotEmpty() ? host : fallbackHost ?? host, ["path"] = path };
+                var upgrade = new Dictionary<string, object?>
+                {
+                    ["type"] = "httpupgrade", ["host"] = host.IsNotEmpty() ? host : fallbackHost ?? host, ["path"] = path
+                };
+                if (server.ProtoExtra.WsHeaders.IsNotEmpty())
+                    upgrade["headers"] = SubscriptionTransport.WebSocketHeaders(server, null);
+                return upgrade;
             case "http" or "h2":
                 var httpHosts = Utils.Utils.String2List(host);
                 if ((httpHosts == null || httpHosts.Count == 0) && fallbackHost != null)
@@ -588,7 +613,7 @@ public sealed class SingboxController : Guard, IServerController
         var certs = CertPemManager.ParsePemChain(server.Cert);
         if (server.CertSha.IsNotEmpty() && certs.Count == 0)
             throw new MessageException(i18N.Translate("sing-box 1.14.4 cannot pin the full certificate SHA-256. Import the corresponding PEM certificate."));
-        if (!ServerValidator.CanPreserveStaticEch(server, !reality && (required || security == "tls")))
+        if (!ServerValidator.CanPreserveEch(server, !reality && (required || security == "tls")))
             throw new MessageException(i18N.Translate("sing-box cannot preserve this custom ECH configuration."));
         if (!required && !reality && security != "tls")
         {
@@ -611,6 +636,13 @@ public sealed class SingboxController : Guard, IServerController
         {
             var echConfig = Convert.FromBase64String(server.EchConfigList);
             tls["ech"] = new { enabled = true, config = System.Security.Cryptography.PemEncoding.WriteString("ECH CONFIGS", echConfig).Split('\n') };
+        }
+        else if (server.EchEnabled)
+        {
+            var ech = new Dictionary<string, object?> { ["enabled"] = true };
+            if (!string.IsNullOrWhiteSpace(server.EchQueryServerName))
+                ech["query_server_name"] = server.EchQueryServerName;
+            tls["ech"] = ech;
         }
         tls["insecure"] = !reality && certs.Count == 0 &&
             (server.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure);

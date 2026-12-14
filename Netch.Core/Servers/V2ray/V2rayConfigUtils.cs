@@ -88,6 +88,7 @@ public static class V2rayConfigUtils
 
     internal static Outbounds4Ray GenerateOutbound(Server server, string tag = "proxy", string? serverAddress = null)
     {
+        SubscriptionTransport.EnsureCoreSupport(server, CoreSelector.CoreKind.Xray);
         var dialAddress = string.IsNullOrWhiteSpace(serverAddress) ? server.Address : serverAddress;
         var outbound = new Outbounds4Ray
         {
@@ -250,12 +251,20 @@ public static class V2rayConfigUtils
         }
 
         outbound.streamSettings = GenBoundStreamSettings(server, outbound, !string.IsNullOrWhiteSpace(serverAddress));
+        if (server.ProtoExtra.TcpFastOpen == true || server.ProtoExtra.MultiPathTcp == true)
+        {
+            outbound.streamSettings.sockopt ??= new Sockopt4Ray();
+            outbound.streamSettings.sockopt.tcpFastOpen = server.ProtoExtra.TcpFastOpen;
+            outbound.streamSettings.sockopt.tcpMptcp = server.ProtoExtra.MultiPathTcp;
+        }
 
         return outbound;
     }
 
     private static StreamSettings4Ray GenBoundStreamSettings(Server server, Outbounds4Ray outbound, bool preserveDomainFromAddress = false)
     {
+        if (server.EchEnabled && string.IsNullOrWhiteSpace(server.EchConfigList))
+            throw new MessageException(i18N.Translate("Xray cannot preserve this custom ECH configuration."));
         var streamSettings = new StreamSettings4Ray();
         try
         {
@@ -337,8 +346,9 @@ public static class V2rayConfigUtils
                 }
                 else if (!server.CertSha.IsNullOrEmpty())
                 {
-                    tlsSettings.pinnedPeerCertSha256 = server.CertSha;
+                    tlsSettings.pinnedPeerCertSha256 = ServerValidator.NormalizeCertificatePin(server.CertSha);
                     tlsSettings.allowInsecure = false;
+                    tlsSettings.verifyPeerCertByName = null;
                 }
                 streamSettings.tlsSettings = tlsSettings;
             }
@@ -370,18 +380,17 @@ public static class V2rayConfigUtils
             switch (network)
             {
                 case nameof(ETransport.kcp):
+                    var kcp = NodeKcpOptions.Resolve(server.ProtoExtra.Kcp);
                     KcpSettings4Ray kcpSettings = new()
                     {
-                        mtu = Global.Settings.V2RayConfig.KcpItem.Mtu,
-                        tti = Global.Settings.V2RayConfig.KcpItem.Tti
+                        mtu = kcp.Mtu,
+                        tti = kcp.Tti,
+                        uplinkCapacity = kcp.UplinkCapacity,
+                        downlinkCapacity = kcp.DownlinkCapacity,
+                        congestion = kcp.Congestion,
+                        readBufferSize = kcp.ReadBufferSize,
+                        writeBufferSize = kcp.WriteBufferSize
                     };
-
-                    kcpSettings.uplinkCapacity = Global.Settings.V2RayConfig.KcpItem.UplinkCapacity;
-                    kcpSettings.downlinkCapacity = Global.Settings.V2RayConfig.KcpItem.DownlinkCapacity;
-
-                    kcpSettings.congestion = Global.Settings.V2RayConfig.KcpItem.Congestion;
-                    kcpSettings.readBufferSize = Global.Settings.V2RayConfig.KcpItem.ReadBufferSize;
-                    kcpSettings.writeBufferSize = Global.Settings.V2RayConfig.KcpItem.WriteBufferSize;
                     streamSettings.finalmask ??= new();
                     if (server.HeaderType is not null && Constants.KcpHeaderMaskMap.TryGetValue(server.HeaderType, out var header))
                     {

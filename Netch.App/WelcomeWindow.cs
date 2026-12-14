@@ -638,14 +638,14 @@ internal sealed class WelcomeWindow : Window
             if (await readInput() is not { } input)
                 return;
 
-            var (count, skipped, group) = await NodeEditor.ImportTextAsync(input.Text, input.FilePath, _closed ? null : _root.XamlRoot);
+            var (count, issue, group) = await NodeEditor.ImportTextAsync(input.Text, input.FilePath, _closed ? null : _root.XamlRoot);
             if (count == 0)
             {
                 if (_closed)
                     return;
                 var msg = T("No supported nodes were found.", "未找到可用节点。");
-                if (skipped > 0)
-                    msg += " " + i18N.TranslateFormat("Skipped {0} invalid or unsupported nodes.", skipped);
+                if (issue.Length > 0)
+                    msg += " " + issue;
                 SetStatus(StatusSeverity.Error, msg);
                 return;
             }
@@ -671,8 +671,8 @@ internal sealed class WelcomeWindow : Window
                     : TF("Imported {0} nodes.", "已导入 {0} 个节点。", count);
             }
 
-            if (skipped > 0)
-                message += " " + i18N.TranslateFormat("Skipped {0} invalid or unsupported nodes.", skipped);
+            if (issue.Length > 0)
+                message += " " + issue;
             SetStatus(StatusSeverity.Success, message);
         }
         catch (Exception e)
@@ -776,14 +776,15 @@ internal sealed class WelcomeWindow : Window
         try
         {
             var subscription = existing ?? new Subscription { Link = uri.AbsoluteUri, Remark = uri.Host, UpdateIntervalHours = 6 };
+            var issues = new NodeImportIssues();
             var imported = await SubscriptionUtil.ImportAsync(subscription, _subscriptionAgent?.Value,
                 addOnSuccess: existing == null, prepareNew: servers => _closed
                     ? Task.CompletedTask
-                    : NodeEditor.PromptImportCustomCoresAsync(_root.XamlRoot, servers, subscription));
+                    : NodeEditor.PromptImportCustomCoresAsync(_root.XamlRoot, servers, subscription), issues: issues);
             if (imported == 0)
             {
                 if (!_closed)
-                    SetStatus(StatusSeverity.Error, T("Check the subscription URL or try a different User-Agent.",
+                    SetStatus(StatusSeverity.Error, issues.Summary.Length > 0 ? issues.Summary : T("Check the subscription URL or try a different User-Agent.",
                         "请检查订阅链接，或尝试其他 User-Agent。"));
                 return false;
             }
@@ -796,9 +797,10 @@ internal sealed class WelcomeWindow : Window
             var summary = FormatProtocolSummary(subServers);
             if (!_closed)
             {
-                SetStatus(StatusSeverity.Success, summary.Length > 0
+                var message = summary.Length > 0
                     ? TF("Imported {0} nodes ({1}: {2}).", "已导入 {0} 个节点（{1}：{2}）。", imported, subscription.Remark, summary)
-                    : TF("Imported {0} nodes ({1})", "已识别 {0} 个节点（{1}）", imported, subscription.Remark));
+                    : TF("Imported {0} nodes ({1})", "已识别 {0} 个节点（{1}）", imported, subscription.Remark);
+                SetStatus(StatusSeverity.Success, issues.Skipped > 0 ? message + " " + issues.Summary : message);
             }
             return true;
         }

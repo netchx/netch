@@ -455,11 +455,25 @@ public static class Utils
             }
 
             var key = UrlDecode(keyValue[0]);
+            if (key.Equals("packet-encoding", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("packet_encoding", StringComparison.OrdinalIgnoreCase))
+                key = "packetEncoding";
+            if (key.Equals("packet-addr", StringComparison.OrdinalIgnoreCase) ||
+                key.Equals("packet_addr", StringComparison.OrdinalIgnoreCase))
+                key = "packetAddr";
             var val = UrlDecode(keyValue[1]);
 
-            if (result[key] is null)
+            if (result[key] is not { } previous)
             {
                 result.Add(key, val);
+            }
+            else if (!string.Equals(previous, val, StringComparison.OrdinalIgnoreCase) &&
+                     key.ToLowerInvariant() is "security" or "tls" or "insecure" or "allowinsecure" or "allow_insecure"
+                         or "skip-cert-verify" or "pcs" or "hpkp" or "pinsha256" or "sni" or "servername" or "vcn"
+                         or "packetencoding" or "packetaddr" or "xudp" or "ed" or "eh" or "udp" or "tfo" or "mptcp")
+            {
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, key.ToLowerInvariant(),
+                    "Conflicting values for a share link parameter.");
             }
         }
 

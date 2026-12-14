@@ -8,6 +8,7 @@ using Netch.Enums;
 using Netch.Manager;
 using Netch.Models;
 using Netch.Servers;
+using Netch.Services;
 
 namespace Netch.Utils;
 
@@ -175,14 +176,69 @@ public static class ServerValidator
         type is EConfigType.VMess or EConfigType.VLESS or EConfigType.Trojan
             or EConfigType.Hysteria2 or EConfigType.TUIC or EConfigType.AnyTLS;
 
-    internal static bool CanPreserveStaticEch(Server server, bool tlsEnabled)
+    // Mihomo and Xray pin the DER certificate. sing-box's public-key pin is a different digest.
+    internal static string NormalizeCertificatePin(string value) =>
+        value.Trim().Replace(":", "", StringComparison.Ordinal).Replace("-", "", StringComparison.Ordinal);
+
+    internal static bool IsCertificatePin(string value) =>
+        value.Length == 64 && value.All(Uri.IsHexDigit);
+
+    private static string? ValidateTlsSettings(Server server, bool importing, CoreSelector.CoreKind? selectedCore = null)
+    {
+        string Error(SubscriptionIssueKind kind, string field, string detail) =>
+            importing ? throw new SubscriptionParseException(kind, field, detail) : detail;
+
+        var hasPin = importing ? !string.IsNullOrEmpty(server.CertSha) : !string.IsNullOrWhiteSpace(server.CertSha);
+        var hasEch = server.EchEnabled || !string.IsNullOrWhiteSpace(server.EchConfigList) ||
+            server.EchForceQuery?.Trim().ToLowerInvariant() is not (null or "" or Constants.None);
+        if (!hasPin && !hasEch)
+            return null;
+
+        if (server.StreamSecurity != Constants.StreamSecurity && server is not Hysteria2Server)
+            return Error(SubscriptionIssueKind.UnsupportedOption, hasPin ? "fingerprint" : "ech",
+                "Certificate pinning and ECH require TLS.");
+
+        var core = selectedCore ?? CoreSelector.SelectCore(server);
+        if (hasPin)
+        {
+            var pins = server.CertSha.Split(',').Select(NormalizeCertificatePin).ToArray();
+            if (!pins.All(IsCertificatePin))
+                return Error(SubscriptionIssueKind.InvalidValue, "fingerprint", "Invalid certificate SHA-256 fingerprint.");
+            if (core == CoreSelector.CoreKind.Singbox || !string.IsNullOrWhiteSpace(server.Cert) ||
+                core == CoreSelector.CoreKind.Mihomo && (pins.Length != 1 || server is ShadowTLSServer))
+                return Error(SubscriptionIssueKind.UnsupportedOption, "fingerprint",
+                    "The selected core cannot preserve this certificate pin.");
+            if (importing)
+                server.CertSha = string.Join(",", pins);
+        }
+
+        if (!hasEch)
+            return null;
+        if (core == CoreSelector.CoreKind.Xray)
+        {
+            if (server.EchEnabled)
+                return Error(SubscriptionIssueKind.UnsupportedOption, "ech-opts",
+                    "Xray cannot preserve this custom ECH configuration.");
+            if (server.EchConfigList?.Contains("://", StringComparison.Ordinal) == true)
+                return null;
+        }
+        if (!CanPreserveEch(server, true))
+            return !IsValidBase64(server.EchConfigList)
+                ? Error(SubscriptionIssueKind.InvalidValue, "ech", "ECH configuration must be valid Base64.")
+                : Error(SubscriptionIssueKind.UnsupportedOption, "ech", core == CoreSelector.CoreKind.Singbox
+                    ? "sing-box cannot preserve this custom ECH configuration."
+                    : "Mihomo cannot preserve this custom ECH configuration.");
+        return null;
+    }
+
+    internal static bool CanPreserveEch(Server server, bool tlsEnabled)
     {
         var query = server.EchForceQuery?.Trim().ToLowerInvariant();
         var hasConfig = !string.IsNullOrWhiteSpace(server.EchConfigList);
-        if (!hasConfig && query is null or "" or "none")
+        if (!hasConfig && !server.EchEnabled && query is null or "" or "none")
             return true;
 
-        if (!SupportsStaticEch(server.ConfigType) || !tlsEnabled)
+        if (!(SupportsStaticEch(server.ConfigType) || server is TrustTunnelServer) || !tlsEnabled)
             return false;
 
         // Xray's legacy force-query modes affect DNS lookups, not a valid static ECH list.
@@ -312,8 +368,12 @@ public static class ServerValidator
             (normalized is "http" or "h2" && type is EConfigType.VLESS or EConfigType.VMess);
     }
 
-    public static string? Validate(Server server)
+    public static string? Validate(Server server) => Validate(server, importing: false);
+
+    internal static string? Validate(Server server, bool importing)
     {
+        if (importing && server.StreamSecurity.IsNotEmpty())
+            server.StreamSecurity = ServerUtilBase.NormalizeSecurity(server.StreamSecurity);
         if (server.ConfigType == EConfigType.Mieru &&
             !string.IsNullOrWhiteSpace(server.ProtoExtra.MieruPortRange) &&
             !IsValidSinglePortRange(server.ProtoExtra.MieruPortRange, out _, out _))
@@ -401,8 +461,14 @@ public static class ServerValidator
                 break;
 
             case EConfigType.Hysteria2:
-                if (extra.Obfs is "salamander" or "gecko" && string.IsNullOrEmpty(extra.SalamanderPass))
+                if (extra.Obfs is not (null or "" or Constants.None or "salamander" or "gecko"))
+                    return "Unsupported Hysteria2 obfuscation.";
+                if (extra.Obfs is "salamander" or "gecko" && string.IsNullOrWhiteSpace(extra.SalamanderPass))
                     return "Enter an obfuscation password.";
+                if ((extra.Obfs is null or "" or Constants.None && !string.IsNullOrEmpty(extra.SalamanderPass)) ||
+                    (extra.Obfs != "gecko" && (!string.IsNullOrWhiteSpace(extra.GeckoMinPacketSize) ||
+                                              !string.IsNullOrWhiteSpace(extra.GeckoMaxPacketSize))))
+                    return "Check the Hysteria2 obfuscation settings.";
                 if (extra.Obfs == "gecko")
                 {
                     int? minSize = null;
@@ -558,6 +624,8 @@ public static class ServerValidator
 
         if (server.ConfigType is not (EConfigType.WireGuard or EConfigType.AmneziaWG or EConfigType.ShadowsocksR or EConfigType.SOCKS or EConfigType.SSH or EConfigType.Mieru or EConfigType.ShadowQUIC or EConfigType.ExternalCli))
         {
+            if (!importing && ValidateTlsSettings(server, false) is { } tlsError)
+                return tlsError;
             if (!IsValidPemChain(server.Cert))
                 return "Invalid PEM certificate.";
 
@@ -579,15 +647,32 @@ public static class ServerValidator
                 return "XHTTP extra must be a valid JSON object.";
         }
 
-        return ValidateLegacyMux(server);
+        // A subscription can override the protocol default during ID inheritance or core selection.
+        return importing ? null : ValidateLegacyMux(server);
     }
 
-    public static string? ValidateLegacyMux(Server server)
+    internal static void ValidateImportedCore(Server server, Subscription? subscription)
+    {
+        var core = CoreSelector.SelectCore(server, subscription);
+        ValidateTlsSettings(server, importing: true, core);
+        if (server.StreamSecurity == Constants.StreamSecurityReality &&
+            core is CoreSelector.CoreKind.Mihomo or CoreSelector.CoreKind.Singbox &&
+            (server.SpiderX is not (null or "" or "/") || !string.IsNullOrEmpty(server.Mldsa65Verify)))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "reality-opts",
+                "The selected core cannot preserve the REALITY extension.");
+        if (ValidateLegacyMux(server, core) is { } error)
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "mux", error);
+        SubscriptionTransport.ValidateCore(server, core);
+    }
+
+    public static string? ValidateLegacyMux(Server server) => ValidateLegacyMux(server, null);
+
+    private static string? ValidateLegacyMux(Server server, CoreSelector.CoreKind? selectedCore)
     {
         if (server.ConfigType is not (EConfigType.VLESS or EConfigType.VMess) || server.MuxEnabled != true)
             return null;
 
-        return CoreSelector.SelectCore(server) switch
+        return (selectedCore ?? CoreSelector.SelectCore(server)) switch
         {
             CoreSelector.CoreKind.Mihomo => "Disable legacy V2Ray Mux for this Mihomo node.",
             CoreSelector.CoreKind.Singbox => "Disable legacy V2Ray Mux for this sing-box node.",

@@ -12,6 +12,7 @@ namespace Tests;
 public class ProtocolImport
 {
     private const string Uuid = "ac7f559b-d6d0-4bdc-96b1-5e0bd260779f";
+    private static readonly string CertSha256 = new('a', 64);
     private static readonly string WgKey = Convert.ToBase64String(Enumerable.Range(1, 32).Select(n => (byte)n).ToArray());
 
     [TestMethod]
@@ -131,7 +132,8 @@ public class ProtocolImport
             "masque://masque.example/custom/template?fp=safari&headers=X-Key%3Da%3Db#M").Single();
         Assert.AreEqual(443, masque.Port);
         Assert.AreEqual("/custom/template", masque.ProtoExtra.MasquePath);
-        Assert.AreEqual("X-Key=a=b", masque.ProtoExtra.MasqueHeaders);
+        Assert.AreEqual("X-Key: a=b", masque.ProtoExtra.MasqueHeaders);
+        Assert.AreEqual("a=b", SingboxController.BuildHeaders(masque.ProtoExtra.MasqueHeaders)["X-Key"].Single());
         Assert.AreEqual("safari", masque.Fingerprint);
         Assert.IsFalse(ShareLink.GetShareLink(masque).Contains(":@"));
 
@@ -216,17 +218,17 @@ public class ProtocolImport
             tls = "tls",
             insecure = true,
             extra = "{\"xPaddingBytes\":\"100\"}",
-            ech = "ech-val",
+            ech = "AQIDBA==",
             echForceQuery = "half",
-            pcs = "sha"
+            pcs = CertSha256
         };
         var vmessFromJson = (VMessServer)ShareLink.ParseText("vmess://" + ShareLink.ToBase64String(JsonSerializer.Serialize(jsonVmess))).Single();
         Assert.AreEqual("h2", vmessFromJson.Network);
         Assert.AreEqual(true, vmessFromJson.AllowInsecure);
         Assert.AreEqual("{\"xPaddingBytes\":\"100\"}", vmessFromJson.Extra);
-        Assert.AreEqual("ech-val", vmessFromJson.EchConfigList);
+        Assert.AreEqual("AQIDBA==", vmessFromJson.EchConfigList);
         Assert.AreEqual("half", vmessFromJson.EchForceQuery);
-        Assert.AreEqual("sha", vmessFromJson.CertSha);
+        Assert.AreEqual(CertSha256, vmessFromJson.CertSha);
 
         var wgReservedB64 = Convert.ToBase64String(new byte[] { 10, 20, 30 });
         var wgLink = $"wg://{Uri.EscapeDataString(WgKey)}@wg.example:51820?pbk={WgKey}&psk={WgKey}&ip=10.0.0.2/32&reserved={wgReservedB64}#WG";
@@ -392,7 +394,7 @@ public class ProtocolImport
             Remarks = "VL gRPC", Address = "grpc.example", Port = 443, Password = Uuid,
             Network = "grpc", HeaderType = "multi", RequestHost = "auth.example", Path = "my-svc",
             StreamSecurity = "tls", Sni = "sni.example", Alpn = "h2", Fingerprint = "firefox",
-            AllowInsecure = true, EchConfigList = "ech-cfg", EchForceQuery = "full"
+            AllowInsecure = true, EchConfigList = "AQIDBA==", EchForceQuery = "full"
         };
         var grpcRt = (VLESSServer)ShareLink.ParseText(ShareLink.GetShareLink(vlessGrpc)).Single();
         Assert.AreEqual("grpc", grpcRt.Network);
@@ -401,7 +403,7 @@ public class ProtocolImport
         Assert.AreEqual("my-svc", grpcRt.Path);
         Assert.AreEqual("h2", grpcRt.Alpn);
         Assert.AreEqual(true, grpcRt.AllowInsecure);
-        Assert.AreEqual("ech-cfg", grpcRt.EchConfigList);
+        Assert.AreEqual("AQIDBA==", grpcRt.EchConfigList);
         Assert.AreEqual("full", grpcRt.EchForceQuery);
 
         var vmess = new VMessServer
@@ -409,7 +411,7 @@ public class ProtocolImport
             Remarks = "VM KCP", Address = "vm.example", Port = 443, Password = Uuid,
             Network = "kcp", HeaderType = "dns", RequestHost = "dns.example", Path = "seed-val",
             StreamSecurity = "tls", Sni = "sni.example", Alpn = "h2,http/1.1", Fingerprint = "safari",
-            AllowInsecure = false, EchConfigList = "ech-vm", EchForceQuery = "half", CertSha = "sha256hex",
+            AllowInsecure = false, EchConfigList = "AQIDBA==", EchForceQuery = "half", CertSha = CertSha256,
             ProtoExtra = { AlterId = 1, VmessSecurity = "aes-128-gcm" }
         };
         var vmRt = (VMessServer)ShareLink.ParseText(ShareLink.GetShareLink(vmess)).Single();
@@ -420,9 +422,9 @@ public class ProtocolImport
         Assert.AreEqual("dns.example", vmRt.RequestHost);
         Assert.AreEqual("seed-val", vmRt.Path);
         Assert.AreEqual(false, vmRt.AllowInsecure);
-        Assert.AreEqual("ech-vm", vmRt.EchConfigList);
+        Assert.AreEqual("AQIDBA==", vmRt.EchConfigList);
         Assert.AreEqual("half", vmRt.EchForceQuery);
-        Assert.AreEqual("sha256hex", vmRt.CertSha);
+        Assert.AreEqual(CertSha256, vmRt.CertSha);
 
         var trojan = new TrojanServer
         {
@@ -519,7 +521,7 @@ public class ProtocolImport
         {
             Remarks = "HY2", Address = "hy2.example", Port = 443, Password = "pw",
             StreamSecurity = "tls", Sni = "hy2-sni.example", Alpn = "h3", Fingerprint = "chrome",
-            AllowInsecure = true, CertSha = "pinhex",
+            AllowInsecure = true, CertSha = CertSha256,
             ProtoExtra =
             {
                 Obfs = "gecko", SalamanderPass = "gpw", GeckoMinPacketSize = "128", GeckoMaxPacketSize = "512",
@@ -535,7 +537,7 @@ public class ProtocolImport
         Assert.AreEqual("15", hy2Rt.ProtoExtra.HopInterval);
         Assert.AreEqual(50, hy2Rt.ProtoExtra.UpMbps);
         Assert.AreEqual(200, hy2Rt.ProtoExtra.DownMbps);
-        Assert.AreEqual("pinhex", hy2Rt.CertSha);
+        Assert.AreEqual(CertSha256, hy2Rt.CertSha);
         Assert.AreEqual(true, hy2Rt.AllowInsecure);
 
         var tuic = new TUICServer
@@ -696,7 +698,7 @@ public class ProtocolImport
     [TestMethod]
     public void ClashYamlHandlesAliasesAndRejectsIncompatibleOptions()
     {
-        const string yaml = """
+        var yaml = $$"""
             proxies:
               - name: VLESS Aliases
                 type: vless
@@ -705,10 +707,10 @@ public class ProtocolImport
                 uuid: ac7f559b-d6d0-4bdc-96b1-5e0bd260779f
                 tls: true
                 sni: alias.example
-                certificate: "-----BEGIN CERTIFICATE-----\nMII=\n-----END CERTIFICATE-----"
+                certificate: {{JsonSerializer.Serialize(CoreConfigAndValidation.SelfSignedPem.Value)}}
                 ech-opts:
                   enable: true
-                  config: ech-yaml
+                  config: AQIDBA==
                 network: xhttp
                 xhttp-opts:
                   path: /xh
@@ -716,6 +718,7 @@ public class ProtocolImport
                   extra: '{"xPaddingBytes":"10-20"}'
               - name: VLESS Reality SpiderX
                 type: vless
+                network: xhttp
                 server: r.example
                 port: 443
                 uuid: ac7f559b-d6d0-4bdc-96b1-5e0bd260779f
@@ -807,7 +810,7 @@ public class ProtocolImport
         var vlAlias = (VLESSServer)servers[0];
         Assert.AreEqual("alias.example", vlAlias.Sni);
         Assert.IsTrue(vlAlias.Cert.Contains("BEGIN CERTIFICATE"));
-        Assert.AreEqual("ech-yaml", vlAlias.EchConfigList);
+        Assert.AreEqual("AQIDBA==", vlAlias.EchConfigList);
         Assert.AreEqual("stream-up", vlAlias.HeaderType);
         Assert.AreEqual("{\"xPaddingBytes\":\"10-20\"}", vlAlias.Extra);
 

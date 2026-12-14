@@ -23,7 +23,7 @@ public class CoreConfigAndValidation
     private const string Uuid = "ac7f559b-d6d0-4bdc-96b1-5e0bd260779f";
     private static readonly string WgKey = Convert.ToBase64String(Enumerable.Range(1, 32).Select(n => (byte)n).ToArray());
     private static readonly string Ss16Key = Convert.ToBase64String(Enumerable.Range(1, 16).Select(n => (byte)n).ToArray());
-    private static readonly Lazy<string> SelfSignedPem = new(CreateSelfSignedPem);
+    internal static readonly Lazy<string> SelfSignedPem = new(CreateSelfSignedPem);
     private const string HysteriaEchConfig = "AEb+DQBCAAAgACDx3R7VP5d0J00cXwTYvfqib4/8L4BcZB47kS54vtTmZwAMAAEAAQABAAIAAQADAAtleGFtcGxlLmNvbQAA";
 
     private Setting _savedSettings;
@@ -967,6 +967,9 @@ public class CoreConfigAndValidation
         {
             node.Address = "node.example";
             node.Port = 443;
+            node.Username = Uuid;
+            node.Password = Uuid;
+            node.StreamSecurity = "tls";
             node.Cert = SelfSignedPem.Value;
             var link = ShareLink.GetShareLink(node);
             StringAssert.StartsWith(link, "Netch://");

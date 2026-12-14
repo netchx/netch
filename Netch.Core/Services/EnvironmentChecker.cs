@@ -331,6 +331,7 @@ public static class EnvironmentChecker
         if (!requireLocalHttp &&
             server is SocksServer socks5 &&
             socks5.ProtoExtra.Uot != true &&
+            socks5.ProtoExtra.TcpFastOpen != true && socks5.ProtoExtra.MultiPathTcp != true &&
             customCore == null &&
             (!socks5.Auth() || allSupportSocks5Auth))
         {

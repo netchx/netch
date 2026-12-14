@@ -15,9 +15,9 @@ public static class CoreSelector
         ExternalCli
     }
 
-    internal static CoreKind SelectCore(Server server)
+    internal static CoreKind SelectCore(Server server, Subscription? importing = null)
     {
-        return ResolveProbeCore(server).Kind;
+        return ResolveProbeCore(server, importing).Kind;
     }
 
     public static string GetCoreDisplayName(Server server)
@@ -37,12 +37,12 @@ public static class CoreSelector
         };
     }
 
-    internal static (CoreKind Kind, string? CustomExecutablePath) ResolveProbeCore(Server server)
+    internal static (CoreKind Kind, string? CustomExecutablePath) ResolveProbeCore(Server server, Subscription? importing = null)
     {
         if (server.ConfigType == EConfigType.ExternalCli)
             return (CoreKind.ExternalCli, null);
 
-        if (CustomCoreHelper.ResolveForServer(server) is { } customCore)
+        if (CustomCoreHelper.ResolveForServer(server, importing) is { } customCore)
         {
             var kind = customCore.Mode switch
             {
@@ -126,6 +126,8 @@ public static class CoreSelector
         var security = server.StreamSecurity?.Trim().ToLowerInvariant();
         if (server.ConfigType is EConfigType.Naive or EConfigType.MASQUE ||
             (server.Cert.IsNotEmpty() && server is not (SSHServer or ShadowsocksRServer or SocksServer or WireGuardServer)) ||
+            // Mihomo forces XUDP for VLESS whenever packet-addr isn't enabled.
+            (server is VLESSServer && server.ProtoExtra.PacketEncoding == "none") ||
             (server is SocksServer && server.ProtoExtra.Uot == true) ||
             (network == "quic" && server is VLESSServer or VMessServer or TrojanServer))
             return true;

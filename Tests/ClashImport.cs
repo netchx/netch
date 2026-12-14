@@ -150,6 +150,7 @@ public class ClashImport
         {
             async Task<int> RefreshAsync(string body, string expectedAgent, string proposed = null, Action whileDownloading = null)
             {
+                var previousAgent = subscription.UserAgent;
                 var update = SubscriptionUtil.UpdateCoreAsync(subscription, proposedUserAgent: proposed);
                 var context = await listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(5));
                 var requestAgent = context.Request.UserAgent;
@@ -164,12 +165,16 @@ public class ClashImport
                 var count = await update.WaitAsync(TimeSpan.FromSeconds(5));
                 Assert.AreEqual(expectedAgent, requestAgent);
                 Assert.AreEqual("*/*", accept);
-                Assert.AreEqual(userAgent, beforeResponse);
+                Assert.AreEqual(previousAgent, beforeResponse);
                 return count;
             }
 
             settings.SubscriptionUserAgent = "";
             Assert.AreEqual(2, await RefreshAsync(ProxyList, initialAgent));
+            var partialIssue = subscription.LastImportIssue;
+            Assert.IsFalse(string.IsNullOrWhiteSpace(partialIssue));
+            StringAssert.Contains(partialIssue, "3");
+            Assert.IsFalse(JsonSerializer.Serialize(subscription).Contains(nameof(subscription.LastImportIssue)));
             var imported = settings.Server.Where(node => node.Group == subscription.Remark).ToArray();
             Assert.AreEqual(old.Id, imported[0].Id);
             Assert.IsTrue(imported.All(node => node.IsSub));
@@ -178,6 +183,7 @@ public class ClashImport
             const string trial = "Trial/1.0";
             var lastCheck = subscription.LastChecked;
             Assert.AreEqual(0, await RefreshAsync("<html>unsupported</html>", trial, trial));
+            Assert.AreEqual(partialIssue, subscription.LastImportIssue);
             Assert.AreEqual(userAgent, subscription.UserAgent);
             Assert.AreEqual(lastCheck, subscription.LastChecked);
             Assert.IsFalse(subscription.UpdateFailed);
@@ -194,6 +200,7 @@ public class ClashImport
             settings.SubscriptionUserAgent = "Reader/2.0 (Windows)";
             Assert.AreEqual(0, await RefreshAsync("proxies: [{type: snell}]", afterDefaultChange));
             Assert.IsTrue(subscription.UpdateFailed);
+            StringAssert.Contains(subscription.LastImportIssue, "1");
             Assert.AreEqual(userAgent, subscription.UserAgent);
             CollectionAssert.AreEqual(imported, settings.Server.Where(node => node.Group == subscription.Remark).ToArray());
 
@@ -203,6 +210,35 @@ public class ClashImport
             subscription.UserAgent = userAgent;
             Assert.AreEqual(2, await RefreshAsync(ProxyList, trial, trial));
             Assert.AreEqual(trial, subscription.UserAgent);
+            Assert.AreEqual(1, await RefreshAsync("trojan://test@node.example:443", trial));
+            Assert.AreEqual(string.Empty, subscription.LastImportIssue);
+
+            var sing = new CustomCore { Protocol = Netch.Enums.EConfigType.VLESS, Mode = CustomCoreMode.SingboxConfig };
+            settings.CustomCores.Add(sing);
+            try
+            {
+                const string vless = "vless://test@node.example:443?security=tls";
+                Assert.AreEqual(1, await RefreshAsync(vless, trial));
+                var previous = settings.Server.Single(s => s.Group == subscription.Remark);
+                previous.ProtoExtra.CustomCoreId = sing.Id;
+                var pinned = vless + "&pcs=" + new string('a', 64);
+                Assert.AreEqual(0, await RefreshAsync(pinned, trial));
+                Assert.IsTrue(subscription.UpdateFailed);
+                Assert.IsFalse(string.IsNullOrEmpty(subscription.LastImportIssue));
+                Assert.AreSame(previous, settings.Server.Single(s => s.Group == subscription.Remark));
+
+                previous.ProtoExtra.CustomCoreId = CustomCoreHelper.BuiltInCoreId;
+                subscription.CustomCoreId = sing.Id;
+                Assert.AreEqual(1, await RefreshAsync(pinned, trial));
+                var updated = settings.Server.Single(s => s.Group == subscription.Remark);
+                Assert.AreEqual(previous.Id, updated.Id);
+                Assert.AreEqual(new string('a', 64), updated.CertSha);
+                Assert.AreEqual(string.Empty, subscription.LastImportIssue);
+            }
+            finally
+            {
+                settings.CustomCores.Remove(sing);
+            }
         }
         finally
         {

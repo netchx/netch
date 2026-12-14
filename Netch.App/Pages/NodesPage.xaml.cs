@@ -152,6 +152,7 @@ public sealed partial class NodesPage : Page
             TwoColumns(_categories, Body(topSection, listCard), new GridLength(165))));
         _nodes.ItemContainerStyle = Resource<Style>("NetchSelectableRow");
         _nodes.ItemsSource = _nodeRows;
+        _status.TextWrapping = TextWrapping.Wrap;
         _status.Visibility = Visibility.Collapsed;
         _status.RegisterPropertyChangedCallback(TextBlock.TextProperty,
             (_, _) => _status.Visibility = _status.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed);
@@ -538,6 +539,12 @@ public sealed partial class NodesPage : Page
                 : sub.LastUpdated is { } lastUpdated ? Format.LastUsed(lastUpdated.LocalDateTime) : T("Not updated", "尚未更新");
             var statusStyle = sub.UpdateFailed ? "NetchErrorText" : sub.LastUpdated.HasValue ? "NetchSuccessText" : null;
             var detailGlyph = sub.UpdateFailed ? Icons.Warning : sub.LastUpdated.HasValue ? Icons.CheckMark : null;
+            if (!sub.UpdateFailed && sub.LastImportIssue.Length > 0)
+            {
+                detail = T("Some nodes skipped", "部分节点已跳过");
+                statusStyle = "NetchWarningText";
+                detailGlyph = Icons.Warning;
+            }
             var count = nodes.Count(s => s.IsSub && NodeGroupHelper.GroupEquals(s.Group, sub.Remark));
             var item = Category(sub.Remark, detail, count.ToString(), statusStyle, detailGlyph);
             item.Tag = new NodeCategorySelection(NodeCategoryKind.Subscription, sub.Remark, sub);
@@ -727,8 +734,15 @@ public sealed partial class NodesPage : Page
                     MenuItem(T("Copy link", "复制链接"), Icons.Copy, () => Copy(sub.Link)),
                     new MenuFlyoutSeparator(),
                     MenuItem(T("Delete", "删除"), Icons.Delete, () => DeleteSubscriptionAsync(sub).Forget(), destructive: true)));
-            _subscription.Content = Card(Split(new StackPanel { Spacing = 1, Children = { Text(sub.Remark, 15, true), Caption(sub.Link), Caption(schedule) } },
-                Row(update, menu)), 10);
+            var detail = new StackPanel { Spacing = 1, Children = { Text(sub.Remark, 15, true), Caption(sub.Link), Caption(schedule) } };
+            if (sub.LastImportIssue.Length > 0)
+            {
+                var reason = Caption(sub.LastImportIssue);
+                reason.Style = Resource<Style>(sub.UpdateFailed ? "NetchErrorText" : "NetchWarningText");
+                reason.TextWrapping = TextWrapping.Wrap;
+                detail.Children.Add(reason);
+            }
+            _subscription.Content = Card(Split(detail, Row(update, menu)), 10);
         }
         else if (selection?.Kind == NodeCategoryKind.ImportedGroup && selection.GroupName is { } groupName)
         {
@@ -1111,11 +1125,11 @@ public sealed partial class NodesPage : Page
             else
                 text = await ClipboardTextAsync();
 
-            var (count, skipped, group) = await NodeEditor.ImportTextAsync(text, filePath, XamlRoot);
+            var (count, issue, group) = await NodeEditor.ImportTextAsync(text, filePath, XamlRoot);
             _status.Text = count == 0 ? T("No supported nodes found.", "未找到可导入的节点。")
                 : TF("Imported {0} nodes.", "已导入 {0} 个节点。", count);
-            if (skipped > 0)
-                _status.Text += " " + i18N.TranslateFormat("Skipped {0} invalid or unsupported nodes.", skipped);
+            if (issue.Length > 0)
+                _status.Text += " " + issue;
 
             if (count > 0)
             {

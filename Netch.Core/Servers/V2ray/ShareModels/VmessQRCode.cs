@@ -67,6 +67,7 @@ public class VmessQRCode
     /// <summary>
     ///     是否使用 TLS
     /// </summary>
+    [JsonConverter(typeof(FlexibleStringConverter))]
     public string tls { get; set; } = string.Empty;
 
     /// <summary>
@@ -89,6 +90,12 @@ public class VmessQRCode
     public string? ech { get; set; }
     public string? echForceQuery { get; set; }
     public string? pcs { get; set; }
+    public string? vcn { get; set; }
+    public string? packetEncoding { get; set; }
+
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? ed { get; set; }
+    public string? eh { get; set; }
 }
 
 internal sealed class FlexibleStringConverter : JsonConverter<string>

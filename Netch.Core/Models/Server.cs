@@ -60,6 +60,9 @@ public abstract class Server : ICloneable
     public bool? MuxEnabled { get; set; }
     public string Cert { get; set; }
     public string CertSha { get; set; }
+    [JsonIgnore(Condition = JsonIgnoreCondition.WhenWritingDefault)]
+    public bool EchEnabled { get; set; }
+    public string? EchQueryServerName { get; set; }
     public string EchConfigList { get; set; }
     public string EchForceQuery { get; set; }
 
@@ -180,6 +183,16 @@ public abstract class Server : ICloneable
 
 public record ProtocolExtraItem
 {
+    public bool? Udp { get; set; }
+    public bool? TcpFastOpen { get; set; }
+    public bool? MultiPathTcp { get; set; }
+    public string? PacketEncoding { get; set; }
+    public string? WsHeaders { get; set; }
+    public int? WsEarlyData { get; set; }
+    public string? WsEarlyDataHeader { get; set; }
+    public bool? WsUpgradeFastOpen { get; set; }
+    public NodeKcpOptions? Kcp { get; set; }
+
     // sing-box common
     public bool? Uot { get; set; }
     public string? CongestionControl { get; set; }

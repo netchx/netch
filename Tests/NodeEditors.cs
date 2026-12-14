@@ -248,13 +248,13 @@ public class NodeEditors
         var config = V2rayConfigUtils.GenerateClientConfig(saved, "127.0.0.1", 19081);
         WriteConfig("VLESS-Xray", JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions()));
 
-        saved.EchConfigList = "ech-fixture";
+        saved.EchConfigList = "AQIDBA==";
         saved.EchForceQuery = "full";
         saved = Save(saved);
-        Assert.AreEqual("ech-fixture", saved.EchConfigList);
+        Assert.AreEqual("AQIDBA==", saved.EchConfigList);
         Assert.AreEqual("full", saved.EchForceQuery);
         var tls = V2rayConfigUtils.GenerateClientConfig(saved, "127.0.0.1", 19081).outbounds[0].streamSettings.tlsSettings;
-        Assert.AreEqual("ech-fixture", tls.echConfigList);
+        Assert.AreEqual("AQIDBA==", tls.echConfigList);
         Assert.AreEqual("full", tls.echForceQuery);
 
         var socks = CreateDefault(EConfigType.SOCKS);
@@ -486,7 +486,7 @@ public class NodeEditors
         hy2.ProtoExtra.GeckoMaxPacketSize = "512";
         hy2.ProtoExtra.Ports = "443,8443-8445";
         hy2.ProtoExtra.HopInterval = "10";
-        hy2.CertSha = "legacy-sha";
+        hy2.CertSha = new string('b', 64);
         var savedHy2 = Save(hy2);
         Assert.AreEqual("10", savedHy2.ProtoExtra.HopInterval);
 
@@ -592,12 +592,12 @@ public class NodeEditors
             Password = Uuid,
             Network = "tcp",
             StreamSecurity = "tls",
-            CertSha = "abc",
+            CertSha = new string('a', 64),
             EchConfigList = "ech1",
             MuxEnabled = false
         };
         var savedLegacy = Save(vlessLegacy);
-        Assert.AreEqual("abc", savedLegacy.CertSha);
+        Assert.AreEqual(new string('a', 64), savedLegacy.CertSha);
         Assert.AreEqual("ech1", savedLegacy.EchConfigList);
     }
 

@@ -132,7 +132,7 @@ public static class CustomCoreHelper
         return GetAll().FirstOrDefault(c => string.Equals(c.Id, trimmed, StringComparison.OrdinalIgnoreCase));
     }
 
-    public static CustomCore? ResolveForServer(Server server)
+    public static CustomCore? ResolveForServer(Server server, Subscription? importing = null)
     {
         ArgumentNullException.ThrowIfNull(server);
         if (server.ConfigType == EConfigType.ExternalCli)
@@ -151,7 +151,7 @@ public static class CustomCoreHelper
 
         if (server.IsSub)
         {
-            var sub = (Global.Settings.Subscription ?? []).FirstOrDefault(s =>
+            var sub = importing ?? (Global.Settings.Subscription ?? []).FirstOrDefault(s =>
                 NodeGroupHelper.GroupEquals(server.Group, s.Remark));
             var subCoreId = sub?.CustomCoreId?.Trim();
             if (!string.IsNullOrEmpty(subCoreId))

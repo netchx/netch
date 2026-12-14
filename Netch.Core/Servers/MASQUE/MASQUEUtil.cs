@@ -50,7 +50,12 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
             server.ProtoExtra.MasquePath = pathQuery;
         else if (url.AbsolutePath.IsNotEmpty() && url.AbsolutePath != "/")
             server.ProtoExtra.MasquePath = Utils.Utils.UrlDecode(url.AbsolutePath);
-        server.ProtoExtra.MasqueHeaders = GetQueryDecoded(query, "headers");
+        var headers = GetQueryDecoded(query, "headers");
+        // Some links use Name=value. Preserve '=' and ':' in the value.
+        var separator = headers.IndexOfAny([':', '=']);
+        server.ProtoExtra.MasqueHeaders = separator > 0 && headers[separator] == '='
+            ? headers[..separator] + ": " + headers[(separator + 1)..]
+            : headers;
         return [server];
     }
 

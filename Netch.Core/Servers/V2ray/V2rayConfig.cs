@@ -523,6 +523,8 @@ public class AccountsItem4Ray
 public class Sockopt4Ray
 {
     public string? dialerProxy { get; set; }
+    public bool? tcpFastOpen { get; set; }
+    public bool? tcpMptcp { get; set; }
 }
 
 public class FragmentItem4Ray
