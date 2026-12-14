@@ -14,7 +14,14 @@ public abstract class Server : ICloneable
     [JsonIgnore]
     public int Delay { get; private set; } = DelayStatus.Untested;
 
-    internal void SetDelay(int delay) => Delay = delay;
+    [JsonIgnore]
+    public DelayTestMode? LastDelayMode { get; private set; }
+
+    internal int SetDelay(int delay, DelayTestMode? mode = null)
+    {
+        LastDelayMode = delay == DelayStatus.Untested ? null : mode;
+        return Delay = delay;
+    }
 
     /// <summary>
     ///     稳定标识，场景按它引用节点；订阅更新时由 <see cref="SubscriptionUtil" /> 沿用
@@ -124,17 +131,19 @@ public abstract class Server : ICloneable
     public async Task<int> PingAsync(CancellationToken ct)
     {
         if (ConfigType == EConfigType.ExternalCli)
-            return Delay = DelayStatus.Untested;
+            return SetDelay(DelayStatus.Untested);
+
+        var mode = Global.Settings.DelayTestMode == DelayTestMode.ICMPing ? DelayTestMode.ICMPing : DelayTestMode.TCPing;
 
         try
         {
             var timeout = Math.Clamp(Global.Settings.DelayTestTimeout, Constants.MinDelayTestTimeout, Constants.MaxDelayTestTimeout);
             var ips = await DnsUtils.LookupAllAsync(Address, dns: Global.Settings.OutboundDNS, timeout: Math.Min(timeout, 3000), ct: ct);
             if (ips.Length == 0)
-                return Delay = DelayStatus.DnsFailed;
+                return SetDelay(DelayStatus.DnsFailed, mode);
 
-            var useIcmp = Global.Settings.DelayTestMode == DelayTestMode.ICMPing;
-            return Delay = await DelayTestHelper.ProbeRawEndpointAsync(ips, Port, timeout, useIcmp, ct);
+            var delay = await DelayTestHelper.ProbeRawEndpointAsync(ips, Port, timeout, mode == DelayTestMode.ICMPing, ct);
+            return SetDelay(delay, mode);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -142,7 +151,7 @@ public abstract class Server : ICloneable
         }
         catch (Exception)
         {
-            return Delay = DelayStatus.Unreachable;
+            return SetDelay(DelayStatus.Unreachable, mode);
         }
     }
 

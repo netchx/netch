@@ -67,6 +67,8 @@ public static class DelayTestHelper
 
     public static int LastReachableCount { get; private set; }
 
+    public static DelayTestMode LastRunMode { get; private set; }
+
     public static bool LastRunCancelled { get; private set; }
 
     public static void Cancel() => CancelInternal();
@@ -187,11 +189,11 @@ public static class DelayTestHelper
             _isTesting = true;
         }
 
-        var previousDelays = new Dictionary<Server, int>(servers.Length);
+        var previousDelays = new Dictionary<Server, (int Delay, DelayTestMode? Mode)>(servers.Length);
         foreach (var s in servers)
         {
-            previousDelays[s] = s.Delay;
-            s.SetDelay(DelayStatus.Testing);
+            previousDelays[s] = (s.Delay, s.LastDelayMode);
+            s.SetDelay(DelayStatus.Testing, mode);
         }
 
         var total = servers.Length;
@@ -204,9 +206,11 @@ public static class DelayTestHelper
         AppEvents.RaiseNodeDelaysChanged();
         AppEvents.RaiseDelayTestProgress(true, 0, total);
 
-        void ReportResult(Server s, int delay)
+        void ReportResult(Server s, int delay) => RecordResult(s, delay, mode);
+
+        void RecordResult(Server s, int delay, DelayTestMode source)
         {
-            s.SetDelay(delay);
+            s.SetDelay(delay, source);
             var done = Interlocked.Increment(ref completed);
             CurrentCompleted = done;
             var now = Environment.TickCount64;
@@ -405,7 +409,13 @@ public static class DelayTestHelper
                             coreSem,
                             ReportResult,
                             token,
-                            missingCoreFallback: s => tcpRttFallback.TryGetValue(s, out var tcpMs) ? tcpMs : null);
+                            onMissingCore: (server, failure) =>
+                            {
+                                if (tcpRttFallback.TryGetValue(server, out var tcpMs))
+                                    RecordResult(server, tcpMs, DelayTestMode.TCPing);
+                                else
+                                    ReportResult(server, failure);
+                            });
                     }
                     break;
                 }
@@ -424,9 +434,10 @@ public static class DelayTestHelper
             foreach (var s in servers)
             {
                 if (s.Delay == DelayStatus.Testing && previousDelays.TryGetValue(s, out var prev))
-                    s.SetDelay(prev);
+                    s.SetDelay(prev.Delay, prev.Mode);
             }
 
+            LastRunMode = mode;
             LastRunCancelled = runCts.IsCancellationRequested;
             LastReachableCount = servers.Count(s => DelayStatus.IsValid(s.Delay));
             CurrentCompleted = Volatile.Read(ref completed);

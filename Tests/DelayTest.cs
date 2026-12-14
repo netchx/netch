@@ -155,6 +155,7 @@ public class DelayTest
 
         // Verify cancellation restores Testing nodes back to their previous delay.
         var previousDelay = s1.Delay;
+        Assert.AreEqual(DelayTestMode.TCPing, s1.LastDelayMode);
         using var cts = new CancellationTokenSource();
         void CancelOnStart(bool testing, int done, int total)
         {
@@ -165,7 +166,7 @@ public class DelayTest
         AppEvents.DelayTestProgressChanged += CancelOnStart;
         try
         {
-            await DelayTestHelper.PerformTestAsync([s1], waitFinish: true, ct: cts.Token);
+            await DelayTestHelper.PerformTestAsync([s1], waitFinish: true, ct: cts.Token, modeOverride: DelayTestMode.UrlTest);
         }
         finally
         {
@@ -174,6 +175,43 @@ public class DelayTest
 
         Assert.IsTrue(DelayTestHelper.LastRunCancelled);
         Assert.AreEqual(previousDelay, s1.Delay);
+        Assert.AreEqual(DelayTestMode.TCPing, s1.LastDelayMode);
+        Assert.AreEqual(DelayTestMode.UrlTest, DelayTestHelper.LastRunMode);
+    }
+
+    [TestMethod]
+    public async Task DefaultAndOneOffTestsKeepPerNodeMethodsAndIdentifyTcpFallback()
+    {
+        using var listener = new TcpListener(IPAddress.Loopback, 0);
+        listener.Start();
+        var node = new SocksServer("127.0.0.1", (ushort)((IPEndPoint)listener.LocalEndpoint).Port);
+        var other = new SocksServer("127.0.0.1", 1);
+        var settings = Netch.Global.Settings;
+        settings.DelayTestMode = DelayTestMode.UrlTest;
+        var resolver = CoreDelayTester.CoreExecutableResolver;
+        try
+        {
+            CoreDelayTester.CoreExecutableResolver = _ => Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+            await DelayTestHelper.PerformTestAsync([node, other], waitFinish: true);
+            Assert.AreEqual(DelayStatus.Unreachable, node.Delay);
+            Assert.AreEqual(DelayTestMode.UrlTest, node.LastDelayMode);
+
+            await DelayTestHelper.PerformTestAsync([node], waitFinish: true, modeOverride: DelayTestMode.Hybrid);
+            Assert.AreEqual(DelayTestMode.Hybrid, DelayTestHelper.LastRunMode);
+            Assert.IsTrue(DelayStatus.IsValid(node.Delay));
+            Assert.AreEqual(DelayTestMode.TCPing, node.LastDelayMode);
+            Assert.AreEqual(DelayTestMode.UrlTest, other.LastDelayMode);
+            Assert.AreEqual(DelayTestMode.UrlTest, settings.DelayTestMode);
+            Assert.IsFalse(JsonSerializer.Serialize(node).Contains(nameof(Server.LastDelayMode)));
+
+            await DelayTestHelper.PerformTestAsync([node], waitFinish: true);
+            Assert.AreEqual(DelayTestMode.UrlTest, node.LastDelayMode);
+            Assert.AreEqual(DelayStatus.Unreachable, node.Delay);
+        }
+        finally
+        {
+            CoreDelayTester.CoreExecutableResolver = resolver;
+        }
     }
 
     [TestMethod]

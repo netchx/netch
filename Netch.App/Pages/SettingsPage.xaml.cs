@@ -154,7 +154,7 @@ public sealed partial class SettingsPage : Page
         var lan = SettingToggle(settings.LocalAddress, b => b ? "0.0.0.0" : "127.0.0.1", address => settings.LocalAddress = address);
 
         static string ProbeSummary(Setting setting) =>
-            $"{ProbeModeLabel(setting.DelayTestMode)} · {setting.DelayTestTimeout} ms · {EndpointPresetHelper.FormatStunEndpoint(setting.STUN_Server, setting.STUN_Server_Port)}";
+            $"{Format.ProbeModeLabel(setting.DelayTestMode)} · {setting.DelayTestTimeout} ms · {EndpointPresetHelper.FormatStunEndpoint(setting.STUN_Server, setting.STUN_Server_Port)}";
         var probeSummary = SummaryText(ProbeSummary(settings));
         var webProxySummary = SummaryText(TF("Port {0}", "端口 {0}", settings.WebProxy.PacPort));
         var dnsSummary = SummaryText(settings.OutboundDNS, mono: true);
@@ -1538,15 +1538,6 @@ public sealed partial class SettingsPage : Page
         _settingsError.Margin = open ? new Thickness(0, 8, 0, 0) : new Thickness(0);
     }
 
-    private static string ProbeModeLabel(DelayTestMode mode) => mode switch
-    {
-        DelayTestMode.Hybrid => T("Smart hybrid", "智能混合"),
-        DelayTestMode.UrlTest => "URL-Test",
-        DelayTestMode.TCPing => "TCPing",
-        DelayTestMode.ICMPing => "ICMPing",
-        _ => T("Smart hybrid", "智能混合")
-    };
-
     private (UIElement Control, Func<string> GetValue, Func<List<string>> GetCustomItems, Func<string?> CommitPendingInput) CustomizableChoice(
         string label,
         IReadOnlyList<string> presets,
@@ -1804,7 +1795,7 @@ public sealed partial class SettingsPage : Page
         var s = Global.Settings;
         var stunPresets = Socks5ServerTestUtils.GetStunPresetEndpoints();
         var method = Choice(
-            T("Latency test", "测速方式"),
+            T("Default test method", "默认测速方式"),
             [
                 T("Smart hybrid (recommended)", "智能混合（推荐）"),
                 T("Real connection (URL-Test)", "真连接测速（URL-Test）"),
@@ -1812,7 +1803,7 @@ public sealed partial class SettingsPage : Page
                 "ICMPing"
             ],
             Enum.IsDefined(s.DelayTestMode) ? (int)s.DelayTestMode : 0);
-        method.Header = T("Latency test", "测速方式");
+        method.Header = T("Default test method", "默认测速方式");
         method.HorizontalAlignment = HorizontalAlignment.Stretch;
 
         static (bool Valid, string Normalized, string? Error) ValidateTestUrl(string raw)

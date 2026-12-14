@@ -1,3 +1,4 @@
+using Netch.Enums;
 using Netch.Models;
 using Netch.Models.Modes;
 using Netch.Utils;
@@ -88,6 +89,15 @@ public static class Format
     };
 
     public static string NodeName(Server server) => server.Remarks.IsNullOrWhiteSpace() ? $"{server.Address}:{server.Port}" : server.Remarks;
+
+    public static string ProbeModeLabel(DelayTestMode mode) => mode switch
+    {
+        DelayTestMode.Hybrid => Ui.T("Smart hybrid", "智能混合"),
+        DelayTestMode.UrlTest => "URL-Test",
+        DelayTestMode.TCPing => "TCPing",
+        DelayTestMode.ICMPing => "ICMPing",
+        _ => Ui.T("Smart hybrid", "智能混合")
+    };
 
     /// <summary>Server delay as shown next to a node: -1 is untested, -5 is testing, other negatives are failures.</summary>
     public static string Delay(int delay) => delay switch

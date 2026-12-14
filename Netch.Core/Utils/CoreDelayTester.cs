@@ -123,7 +123,7 @@ public static class CoreDelayTester
         SemaphoreSlim globalConcurrency,
         Action<Server, int> onResult,
         CancellationToken ct,
-        Func<Server, int?>? missingCoreFallback = null)
+        Action<Server, int>? onMissingCore = null)
     {
         if (targets.Count == 0)
             return;
@@ -140,7 +140,7 @@ public static class CoreDelayTester
                 steadySecondRequest,
                 globalConcurrency,
                 onResult,
-                missingCoreFallback,
+                onMissingCore ?? onResult,
                 ct));
 
         await Task.WhenAll(buckets);
@@ -155,13 +155,13 @@ public static class CoreDelayTester
         bool steadySecondRequest,
         SemaphoreSlim globalConcurrency,
         Action<Server, int> onResult,
-        Func<Server, int?>? missingCoreFallback,
+        Action<Server, int> onMissingCore,
         CancellationToken ct)
     {
         if (coreKind == CoreSelector.CoreKind.ExternalCli)
         {
             foreach (var (server, _) in items)
-                onResult(server, missingCoreFallback?.Invoke(server) ?? DelayStatus.Untested);
+                onMissingCore(server, DelayStatus.Untested);
             return;
         }
 
@@ -178,7 +178,7 @@ public static class CoreDelayTester
             {
                 Log.Warning("Delay test skipped for custom {Core}: {Reason}", coreKind, ex.Message);
                 foreach (var (server, _) in items)
-                    onResult(server, missingCoreFallback?.Invoke(server) ?? DelayStatus.Unreachable);
+                    onMissingCore(server, DelayStatus.Unreachable);
                 return;
             }
         }
@@ -191,7 +191,7 @@ public static class CoreDelayTester
         {
             Log.Warning("Delay test skipped for {Core}: executable not found at {Path}", coreKind, exePath);
             foreach (var (server, _) in items)
-                onResult(server, missingCoreFallback?.Invoke(server) ?? DelayStatus.Unreachable);
+                onMissingCore(server, DelayStatus.Unreachable);
             return;
         }
 
