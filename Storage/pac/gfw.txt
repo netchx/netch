@@ -133,6 +133,7 @@ agoogleaday.com
 agro.hk
 ai.dev
 ai.studio
+aicu.cc
 aidc.com.tw
 aihub.top
 aiosearch.com
@@ -607,6 +608,7 @@ business.page
 businessinsider.com
 businesstoday.com.tw
 busu.org
+buygpt.pro
 buzzorange.com
 buzzsprout.com
 bvpn.com
@@ -849,6 +851,7 @@ codeshare.io
 codeskulptor.org
 cofacts.tw
 coffeemanga.to
+cohere.com
 coinbase.com
 coinbene.com
 coinex.com
@@ -959,6 +962,7 @@ dalianmeng.org
 daliulian.org
 danbooru.donmai.us
 danke4china.net
+danmakus.com
 darmau.co
 darpa.mil
 darrenliuwei.com
@@ -3083,6 +3087,7 @@ putty.org
 pximg.net
 python.com.tw
 qbittorrent.org
+qgcmz.com
 qgirl.com.tw
 qi-gong.me
 qianbai.tw
@@ -3417,6 +3422,7 @@ southmongolia.org
 southnews.com.tw
 southpark.cc.com
 sowers.org.hk
+spacedesk.net
 spaceforce.mil
 spaces.hightail.com
 spacex.com
@@ -4089,6 +4095,7 @@ vultryhw.com
 w-pool.com
 w3s.link
 waffle1999.com
+waifulabs.com
 wainao.me
 walletconnect.com
 walletconnect.org
@@ -4325,6 +4332,7 @@ xn--ngstr-lra8j.com
 xn--noss43i.com
 xn--oiq.cc
 xn--p8j9a0d9c9a.xn--q9jyb4c
+xn--tiq30f9x7a5ym3tz.com
 xn--u2u927b.com
 xn--vuqv2cf7wzyig79c.com
 xnpool.com

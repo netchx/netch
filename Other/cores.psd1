@@ -1,9 +1,10 @@
 @{
     mihomo = @{
-        Url = 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.34/mihomo-windows-amd64-v1-v1.19.34.zip'
+        Url = 'https://github.com/MetaCubeX/mihomo/releases/download/v1.19.35/mihomo-windows-amd64-v1-v1.19.35.zip'
         Entry = 'mihomo-windows-amd64-v1.exe'
         File = 'mihomo.exe'
-        BinarySha256 = '513ec525d782e29e00dd92b25f25623b3811a9b2fc5c51d95e1190bcc7fa0d3c'
+        ArchiveSha256 = '41c6bb95874d4975a4438e7afbebbb148cfc3167bf81d421a7243ceb9a338962'
+        BinarySha256 = '91252a65f22b21fe9185872f38b58e793c994bd2a3749df2327612c827eef292'
     }
     pcap2socks = @{
         Url = 'https://github.com/zhxie/pcap2socks/releases/download/v0.6.2/pcap2socks-v0.6.2-windows-amd64.zip'
