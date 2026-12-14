@@ -48,6 +48,33 @@ public class ModeRuleUpgradeTests
     }
 
     [TestMethod]
+    public void RuleBlobsTreatOptionalFinalNewlineAsEquivalent()
+    {
+        using var fixture = new UpgradeFixture();
+        fixture.PutMode("eof.txt", "rule");
+        var withoutNewline = ModeRuleSource.ReadBlobs(fixture.Mode("eof.txt"));
+
+        fixture.PutMode("eof.txt", "rule\n");
+        var withNewline = ModeRuleSource.ReadBlobs(fixture.Mode("eof.txt"));
+        Assert.IsTrue(withoutNewline.Matches(withNewline.Raw));
+        Assert.IsTrue(withNewline.Matches(withoutNewline.Raw));
+
+        fixture.PutMode("eof.txt", "other");
+        var changed = ModeRuleSource.ReadBlobs(fixture.Mode("eof.txt"));
+        Assert.IsFalse(changed.Matches(withoutNewline.Raw));
+
+        fixture.PutMode("eof.txt", "rule\r\n");
+        var crlf = ModeRuleSource.ReadBlobs(fixture.Mode("eof.txt"));
+        Assert.IsTrue(crlf.Matches(withoutNewline.Raw));
+        Assert.IsTrue(withoutNewline.Matches(crlf.Raw));
+
+        fixture.PutMode("eof.txt", "rule\n\n");
+        var extraBlankLine = ModeRuleSource.ReadBlobs(fixture.Mode("eof.txt"));
+        Assert.IsFalse(extraBlankLine.Matches(withNewline.Raw));
+        Assert.IsFalse(withNewline.Matches(extraBlankLine.Raw));
+    }
+
+    [TestMethod]
     public async Task UpgradePreservesLocalRulesCollisionsReferencesAndIncludes()
     {
         using var fixture = new UpgradeFixture();

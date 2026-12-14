@@ -1206,5 +1206,8 @@
   "This User-Agent is already in the list.": "قيمة User-Agent هذه موجودة في القائمة بالفعل.",
   "The subscription contains no supported nodes. Try a different User-Agent.": "لا يحتوي الاشتراك على أي عقد مدعومة. جرّب قيمة أخرى لـ User-Agent.",
   "Check the subscription URL or try a different User-Agent.": "تحقق من رابط الاشتراك أو جرّب قيمة أخرى لـ User-Agent.",
-  "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "أدخل عنوان IP لخادم DNS مع منفذ اختياري ونقل UDP أو TCP أو TLS أو HTTPS، مثل tls://1.1.1.1:853."
+  "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "أدخل عنوان IP لخادم DNS مع منفذ اختياري ونقل UDP أو TCP أو TLS أو HTTPS، مثل tls://1.1.1.1:853.",
+  "File bytes differ": "تختلف بايتات الملف",
+  "No non-empty rule lines were added or removed, but the file bytes still differ (for example, blank lines, line order, duplicate entries, line endings, or a final newline). Conflicts default to keeping the local file; choose Use remote to sync it.": "لم تُضف أو تُحذف أي أسطر قواعد غير فارغة، لكن بايتات الملف لا تزال مختلفة (مثل الأسطر الفارغة أو ترتيب الأسطر أو الإدخالات المكررة أو نهايات الأسطر أو السطر الجديد الأخير). تحتفظ التعارضات بالملف المحلي افتراضيًا؛ اختر «استخدام البعيد» لمزامنته.",
+  "No non-empty rule lines were added or removed, but the file bytes still differ (for example, blank lines, line order, duplicate entries, line endings, or a final newline). Syncing will write the remote file.": "لم تُضف أو تُحذف أي أسطر قواعد غير فارغة، لكن بايتات الملف لا تزال مختلفة (مثل الأسطر الفارغة أو ترتيب الأسطر أو الإدخالات المكررة أو نهايات الأسطر أو السطر الجديد الأخير). ستكتب المزامنة الملف البعيد."
 }

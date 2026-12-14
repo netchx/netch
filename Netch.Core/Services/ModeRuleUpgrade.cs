@@ -135,8 +135,8 @@ public static class ModeRuleUpgrade
                 }
                 if (matchesBaseline && newId == canonicalId && nextManifest.Blobs.ContainsKey(newId))
                 {
-                    var (raw, normalized) = ModeRuleSource.ReadBlobs(Path.Combine(modeRoot, newId));
-                    nextManifest.Blobs[newId] = normalized ?? raw ?? ModeRuleSource.GitBlobId(bytes);
+                    var blobs = ModeRuleSource.ReadBlobs(Path.Combine(modeRoot, newId));
+                    nextManifest.Blobs[newId] = blobs.Normalized ?? blobs.Raw ?? ModeRuleSource.GitBlobId(bytes);
                 }
             }
 
@@ -222,8 +222,8 @@ public static class ModeRuleUpgrade
         if (manifest == null || !IsLegacyManifest(manifest) ||
             !manifest.Blobs.TryGetValue(Path.GetRelativePath(modeRoot, file), out var baseline))
             return null;
-        var (raw, normalized) = ModeRuleSource.ReadBlobs(file);
-        return baseline == raw || baseline == normalized ? normalized : null;
+        var blobs = ModeRuleSource.ReadBlobs(file);
+        return blobs.Matches(baseline) ? blobs.Normalized : null;
     }
 
     private static string FindTarget(string modeRoot, string canonicalId, byte[] bytes)

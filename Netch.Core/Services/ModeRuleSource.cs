@@ -4,6 +4,14 @@ using Netch.Models;
 
 namespace Netch.Services;
 
+public readonly record struct ModeRuleBlobs(string? Raw, string? Normalized)
+{
+    internal IReadOnlySet<string>? TextVariants { get; init; }
+
+    public bool Matches(string? blobId) => blobId != null &&
+        (Raw == blobId || Normalized == blobId || TextVariants?.Contains(blobId) == true);
+}
+
 public static class ModeRuleSource
 {
     public const string Repository = "netchx/netch";
@@ -30,18 +38,34 @@ public static class ModeRuleSource
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    public static (string? Raw, string? Normalized) ReadBlobs(string path)
+    public static ModeRuleBlobs ReadBlobs(string path)
     {
         if (!File.Exists(path))
-            return (null, null);
+            return default;
 
         var bytes = File.ReadAllBytes(path);
         var raw = GitBlobId(bytes);
         // Windows checkouts can expand LF to CRLF while GitHub keeps the LF blob.
-        if (!bytes.AsSpan().Contains((byte)'\r'))
-            return (raw, raw);
+        // 仅将 0/1 个终止换行视为等价，保留额外的尾空行。
         var lf = Encoding.Latin1.GetString(bytes).Replace("\r\n", "\n", StringComparison.Ordinal);
-        return (raw, GitBlobId(Encoding.Latin1.GetBytes(lf)));
+        var textVariants = new HashSet<string>(StringComparer.Ordinal) { lf };
+        if (lf.EndsWith('\n'))
+        {
+            if (!lf.EndsWith("\n\n", StringComparison.Ordinal))
+                textVariants.Add(lf[..^1]);
+        }
+        else
+        {
+            textVariants.Add(lf + "\n");
+        }
+
+        var variants = new HashSet<string>(StringComparer.Ordinal);
+        foreach (var text in textVariants)
+        {
+            variants.Add(GitBlobId(Encoding.Latin1.GetBytes(text)));
+            variants.Add(GitBlobId(Encoding.Latin1.GetBytes(text.Replace("\n", "\r\n", StringComparison.Ordinal))));
+        }
+        return new ModeRuleBlobs(raw, GitBlobId(Encoding.Latin1.GetBytes(lf))) { TextVariants = variants };
     }
 }
 

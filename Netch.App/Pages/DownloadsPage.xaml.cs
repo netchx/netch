@@ -538,8 +538,15 @@ public sealed partial class DownloadsPage : Page
                         _rulePreviews[rule] = Task.FromResult((added, removed));
                         SetPreview(added.Length, removed.Length);
                     }
-                    var diff = Input($"+{added.Length}  −{removed.Length}", string.Join(Environment.NewLine,
-                        removed.Select(line => "− " + line).Concat(added.Select(line => "+ " + line))), multiline: true);
+                    var diffText = string.Join(Environment.NewLine,
+                        removed.Select(line => "− " + line).Concat(added.Select(line => "+ " + line)));
+                    if (added.Length == 0 && removed.Length == 0 && rule.LocalSha != rule.Sha)
+                        diffText = rule.Kind == RuleChangeKind.Conflict
+                            ? T("No non-empty rule lines were added or removed, but the file bytes still differ (for example, blank lines, line order, duplicate entries, line endings, or a final newline). Conflicts default to keeping the local file; choose Use remote to sync it.",
+                                "没有非空规则行被新增或删除，但文件字节仍有差异（例如空白行、行顺序、重复项、行尾或末尾换行）。冲突默认保留本地；如需同步，请选择“使用远端”。")
+                            : T("No non-empty rule lines were added or removed, but the file bytes still differ (for example, blank lines, line order, duplicate entries, line endings, or a final newline). Syncing will write the remote file.",
+                                "没有非空规则行被新增或删除，但文件字节仍有差异（例如空白行、行顺序、重复项、行尾或末尾换行）。同步会写入远端文件。");
+                    var diff = Input($"+{added.Length}  −{removed.Length}", diffText, multiline: true);
                     diff.IsReadOnly = true;
                     await ShowAsync(XamlRoot, rule.Path, diff);
                 }
@@ -626,7 +633,9 @@ public sealed partial class DownloadsPage : Page
                     }
 
                     preview.Style = Resource<Style>(added > 0 ? "NetchSuccessText" : "NetchSecondaryText");
-                    preview.Text = added > 0 ? $"+{added}" : removed == 0 ? T("Rules unchanged", "规则未变") : "";
+                    preview.Text = added > 0 ? $"+{added}" : removed == 0
+                        ? rule.LocalSha == rule.Sha ? T("Rules unchanged", "规则未变") : T("File bytes differ", "文件字节不同")
+                        : "";
                     preview.Visibility = preview.Text.Length == 0 ? Visibility.Collapsed : Visibility.Visible;
                     removedPreview.Text = removed > 0 ? $"−{removed}" : "";
                     removedPreview.Visibility = removed > 0 ? Visibility.Visible : Visibility.Collapsed;

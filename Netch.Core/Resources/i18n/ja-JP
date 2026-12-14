@@ -970,5 +970,8 @@
     "This User-Agent is already in the list.": "この User-Agent はすでにリストにあります。",
     "The subscription contains no supported nodes. Try a different User-Agent.": "サブスクリプションに対応するノードがありません。別の User-Agent をお試しください。",
     "Check the subscription URL or try a different User-Agent.": "サブスクリプション URL を確認するか、別の User-Agent をお試しください。",
-    "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "DNS IP を入力してください。ポートと UDP、TCP、TLS、HTTPS のトランスポートを指定できます（例：tls://1.1.1.1:853）。"
+    "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "DNS IP を入力してください。ポートと UDP、TCP、TLS、HTTPS のトランスポートを指定できます（例：tls://1.1.1.1:853）。",
+    "File bytes differ": "ファイルのバイトが異なります",
+    "No non-empty rule lines were added or removed, but the file bytes still differ (for example, blank lines, line order, duplicate entries, line endings, or a final newline). Conflicts default to keeping the local file; choose Use remote to sync it.": "空でないルール行の追加や削除はありませんが、ファイルのバイトには差があります（空白行、行順序、重複項目、改行コード、末尾の改行など）。競合は既定でローカルファイルを保持します。同期するには「リモートを使用」を選択してください。",
+    "No non-empty rule lines were added or removed, but the file bytes still differ (for example, blank lines, line order, duplicate entries, line endings, or a final newline). Syncing will write the remote file.": "空でないルール行の追加や削除はありませんが、ファイルのバイトには差があります（空白行、行順序、重複項目、改行コード、末尾の改行など）。同期するとリモートファイルを書き込みます。"
 }

@@ -1132,18 +1132,18 @@ internal static partial class Downloads
             _manifest = new ModeRuleManifest { Source = SourceKey };
         foreach (var (path, sha) in files)
         {
-            var (raw, normalized) = LocalBlobs(path);
-            if (raw == sha || normalized == sha)
+            var localBlobs = LocalBlobs(path);
+            if (localBlobs.Matches(sha))
             {
                 _manifest.Blobs[path] = sha;
                 continue;
             }
 
             _manifest.Blobs.TryGetValue(path, out var baseline);
-            var local = baseline != null && baseline == normalized ? normalized : raw;
+            var local = baseline != null && localBlobs.Matches(baseline) ? baseline : localBlobs.Raw;
             var kind = Classify(local, sha, baseline);
             if (kind.HasValue)
-                next.Add(new RuleChange(path, sha, raw, kind.Value));
+                next.Add(new RuleChange(path, sha, localBlobs.Raw, kind.Value));
         }
         Rules = next;
         WriteJson(BaseRulesPath, _manifest);
@@ -1162,8 +1162,8 @@ internal static partial class Downloads
             return rule.Kind == RuleChangeKind.Conflict ? ModeOrigin.Modified : ModeOrigin.Update;
         if (_manifest.Source == SourceKey && _manifest.Blobs.TryGetValue(path, out var baseline))
         {
-            var (raw, normalized) = LocalBlobs(path);
-            return baseline == raw || baseline == normalized ? ModeOrigin.Bundled : ModeOrigin.Modified;
+            var localBlobs = LocalBlobs(path);
+            return localBlobs.Matches(baseline) ? ModeOrigin.Bundled : ModeOrigin.Modified;
         }
         return ModeOrigin.Custom;
     }
@@ -1174,7 +1174,7 @@ internal static partial class Downloads
         return File.Exists(fullPath) ? ModeRuleSource.GitBlobId(File.ReadAllBytes(fullPath)) : null;
     }
 
-    private static (string? Raw, string? Normalized) LocalBlobs(string path) =>
+    private static ModeRuleBlobs LocalBlobs(string path) =>
         ModeRuleSource.ReadBlobs(ModeService.Instance.GetFullPath(path));
 
     public static void SourceChanged()
