@@ -51,9 +51,30 @@ public sealed record DnsEndpoint(
     public static string Normalize(string? raw, string fallback) =>
         TryParse(raw, out var endpoint) ? endpoint.Normalized : fallback;
 
-    public static string? NormalizeOutbound(string? raw) =>
-        TryParseStrictIpAddress(raw, out var ip) ? ip.ToString() :
-        TryParse(raw, out var endpoint) ? endpoint.Normalized : null;
+    // Bootstrap DNS must be reachable without first resolving another hostname.
+    internal static DnsEndpoint? ParseOutbound(string? raw)
+    {
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var value = raw.Trim();
+        var tcp = value.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase);
+        if (tcp || value.StartsWith("udp://", StringComparison.OrdinalIgnoreCase))
+            value = value[6..];
+
+        if (value.Any(char.IsWhiteSpace) || !TryParseBareIp(value, out var endpoint))
+            return null;
+
+        return tcp
+            ? endpoint with { Transport = DnsTransport.Tcp, Normalized = $"tcp://{FormatHost(endpoint.Host)}:{endpoint.Port}" }
+            : endpoint;
+    }
+
+    public static string? NormalizeOutbound(string? raw)
+    {
+        var endpoint = ParseOutbound(raw);
+        return endpoint is { Transport: DnsTransport.Udp, Port: 53 } ? endpoint.Host : endpoint?.Normalized;
+    }
 
     public static bool TryParse(string? raw, [NotNullWhen(true)] out DnsEndpoint? endpoint)
     {

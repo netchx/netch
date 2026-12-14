@@ -2000,8 +2000,8 @@ public sealed partial class SettingsPage : Page
                 return (true, endpoint, null);
 
             return (false, string.Empty, T(
-                "Enter a valid DNS IP or endpoint. The port is optional.",
-                "请输入有效的 DNS IP 或地址，端口可省略。"));
+                "Enter a DNS IP with an optional port, such as 127.0.0.1:5353 or tcp://[::1]:5353.",
+                "请输入 DNS IP，可指定端口，例如 127.0.0.1:5353 或 tcp://[::1]:5353。"));
         }
 
         var chinaChoice = CustomizableChoice(

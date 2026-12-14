@@ -168,14 +168,15 @@ public class SettingsAndPresetsTests
         Assert.IsFalse(DnsEndpoint.TryParse("udp://1.1.1.1/dns-query", out _));
         Assert.IsFalse(DnsEndpoint.TryParse("quic://dns.adguard-dns.com", out _));
 
-        const string tlsResolver = "tls://dns.example.invalid";
-        var customTlsResolver = $"{tlsResolver}:{ushort.MaxValue}";
-        Assert.AreEqual(customTlsResolver, DnsEndpoint.NormalizeOutbound(customTlsResolver));
-        Assert.AreEqual($"{tlsResolver}:853", DnsEndpoint.NormalizeOutbound(tlsResolver));
+        Assert.AreEqual("tcp://[::1]:65535", DnsEndpoint.NormalizeOutbound("tcp://[::1]:65535"));
+        Assert.AreEqual("tcp://127.0.0.1:53", DnsEndpoint.NormalizeOutbound("tcp://127.0.0.1"));
         Assert.AreEqual("udp://[::1]:5353", DnsEndpoint.NormalizeOutbound("[::1]:5353"));
-        Assert.AreEqual("223.5.5.5", DnsEndpoint.NormalizeOutbound("223.5.5.5"));
-        Assert.IsNull(DnsEndpoint.NormalizeOutbound($"{tlsResolver}:0"));
-        Assert.IsNull(DnsEndpoint.NormalizeOutbound($"{tlsResolver}:{ushort.MaxValue + 1}"));
+        Assert.AreEqual("udp://127.0.0.1:5353", DnsEndpoint.NormalizeOutbound("127.0.0.1:5353"));
+        Assert.AreEqual("223.5.5.5", DnsEndpoint.NormalizeOutbound("udp://223.5.5.5:53"));
+        Assert.AreEqual("2606:4700:4700::1111", DnsEndpoint.NormalizeOutbound("2606:4700:4700::1111"));
+        foreach (var invalid in new[] { "127.0.0.1:0", "tcp://[::1]:65536", "udp://8888", "tcp://localhost",
+                     "tls://dns.example", "https://dns.example/dns-query" })
+            Assert.IsNull(DnsEndpoint.NormalizeOutbound(invalid), invalid);
 
         Assert.IsTrue(DnsEndpoint.TryParseStrictIpAddress("223.5.5.5", out var strictV4));
         Assert.AreEqual("223.5.5.5", strictV4!.ToString());
@@ -189,7 +190,7 @@ public class SettingsAndPresetsTests
     [TestMethod]
     public void CheckSettingMigratesAutoUpdateIntervalAndNormalizesCustomLists()
     {
-        var customTlsResolver = $"tls://dns.example.invalid:{ushort.MaxValue}";
+        const string customResolver = "tcp://127.0.0.1:5353";
         var enabledLegacy = new Setting
         {
             CheckUpdateWhenOpened = true,
@@ -202,7 +203,7 @@ public class SettingsAndPresetsTests
             },
             CustomStunServers = ["stun.fitauto.ru", "stun.custom.test:3478", "stun://bad", "stun.custom.test:5349"],
             CustomDelayTestUrls = ["http://www.gstatic.com/generate_204", "ftp://bad", "https://example.org/204"],
-            CustomOutboundDns = ["223.5.5.5", "9.9.9.9", "not-an-ip", "94.140.14.14", customTlsResolver]
+            CustomOutboundDns = ["223.5.5.5", "9.9.9.9", "not-an-ip", "94.140.14.14", customResolver]
         };
 
         Configuration.CheckSetting(enabledLegacy);
@@ -214,7 +215,7 @@ public class SettingsAndPresetsTests
         CollectionAssert.AreEqual(new[] { "https://doh.example.cn/dns-query" }, enabledLegacy.AioDNS.CustomChinaDns);
         CollectionAssert.AreEqual(new[] { "stun.custom.test", "stun.custom.test:5349" }, enabledLegacy.CustomStunServers);
         CollectionAssert.AreEqual(new[] { "https://example.org/204" }, enabledLegacy.CustomDelayTestUrls);
-        CollectionAssert.AreEqual(new[] { "94.140.14.14", customTlsResolver }, enabledLegacy.CustomOutboundDns);
+        CollectionAssert.AreEqual(new[] { "94.140.14.14", customResolver }, enabledLegacy.CustomOutboundDns);
 
         var disabledLegacy = new Setting
         {

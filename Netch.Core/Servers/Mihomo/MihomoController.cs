@@ -36,10 +36,8 @@ public sealed class MihomoController : Guard, IServerController
     {
         var address = this.LocalAddress();
         var port = this.Socks5LocalPort();
-        var upstream = await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS)
-            ?? await DnsUtils.LookupAsync(server.Address)
-            ?? throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
-        var config = MihomoConfig.Build(server, upstream.ToString(), address, port);
+        var upstream = await server.AutoResolveHostnameAsync();
+        var config = MihomoConfig.Build(server, upstream, address, port);
         var dataDirectory = Path.Combine(Global.NetchDir, "data");
         var configPath = Path.Combine(Global.NetchDir, Constants.TempConfig);
         Directory.CreateDirectory(dataDirectory);
@@ -70,7 +68,7 @@ public sealed class MihomoController : Guard, IServerController
             throw new MessageException(i18N.TranslateFormat("Mihomo failed to start. {0} See logging\\mihomo.log.", error.Message));
         }
 
-        return new SocksServer(localIp.ToString(), port, upstream.ToString());
+        return new SocksServer(localIp.ToString(), port, upstream);
     }
 
     protected override void OnStartFailed() { }

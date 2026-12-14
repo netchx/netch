@@ -39,9 +39,8 @@ public sealed class SingboxController : Guard, IServerController
         if (CoreSelector.UsesXhttp(server))
             throw new MessageException(i18N.Translate("XHTTP nodes require Xray."));
 
-        var address = await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS)
-            ?? throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
-        var config = BuildConfig(server, address.ToString());
+        var serverAddress = await server.AutoResolveHostnameAsync();
+        var config = BuildConfig(server, serverAddress);
         var configPath = Path.Combine(Global.NetchDir, Constants.TempConfig);
         Directory.CreateDirectory(Path.Combine(Global.NetchDir, "data"));
         await using (var fileStream = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read))
@@ -65,7 +64,7 @@ public sealed class SingboxController : Guard, IServerController
             throw new MessageException(i18N.TranslateFormat("{0} See logging\\sing-box.log.{1}", error.Message, hint));
         }
 
-        return new SocksServer(this.LocalAddress ?? Global.Settings.LocalAddress, this.Socks5LocalPort ?? Global.Settings.Socks5LocalPort, server.Address);
+        return new SocksServer(this.LocalAddress ?? Global.Settings.LocalAddress, this.Socks5LocalPort ?? Global.Settings.Socks5LocalPort, serverAddress);
     }
 
     protected override void OnStartFailed() { }
@@ -138,7 +137,6 @@ public sealed class SingboxController : Guard, IServerController
         ushort listenPort,
         string secret)
     {
-
         var endpoints = new List<Dictionary<string, object?>>();
         var outbounds = new List<Dictionary<string, object?>>();
         foreach (var (_, server, serverOutbounds) in entries)

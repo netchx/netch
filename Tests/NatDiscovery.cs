@@ -10,6 +10,7 @@ using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch;
+using Netch.Controllers;
 using Netch.Models;
 using Netch.Servers;
 using Netch.Services;
@@ -24,11 +25,13 @@ public class NatDiscovery
     {
         private readonly UdpClient _udp;
         private readonly string _hostname;
+        private readonly IPAddress _answer;
         private readonly Task _task;
         private int _queryCount;
 
-        public OutboundDnsStub(string hostname)
+        public OutboundDnsStub(string hostname, IPAddress answer = null)
         {
+            _answer = answer ?? IPAddress.Loopback;
             _hostname = hostname;
             _udp = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
             Port = ((IPEndPoint)_udp.Client.LocalEndPoint!).Port;
@@ -69,10 +72,10 @@ public class NatDiscovery
                         BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(end + 4, 2), 1);
                         BinaryPrimitives.WriteUInt32BigEndian(response.AsSpan(end + 6, 4), 60);
                         BinaryPrimitives.WriteUInt16BigEndian(response.AsSpan(end + 10, 2), 4);
-                        IPAddress.Loopback.GetAddressBytes().CopyTo(response, end + 12);
+                        _answer.GetAddressBytes().CopyTo(response, end + 12);
                     }
-                    await _udp.SendAsync(response, request.RemoteEndPoint, timeout.Token);
                     Interlocked.Increment(ref _queryCount);
+                    await _udp.SendAsync(response, request.RemoteEndPoint, timeout.Token);
                 }
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
@@ -308,6 +311,69 @@ public class NatDiscovery
         Assert.AreEqual(BindingTestResult.Success, client.State.BindingTestResult);
         Assert.AreEqual(MappingBehavior.EndpointIndependent, client.State.MappingBehavior);
         Assert.AreEqual(FilteringBehavior.AddressAndPortDependent, client.State.FilteringBehavior);
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task TunUsesDialedAddressAndKeepsDnsEndpointsIsolated()
+    {
+        const string host = "localhost";
+        var first = IPAddress.Parse("192.0.2.10");
+        var second = IPAddress.Parse("192.0.2.20");
+        await using var dns1 = new OutboundDnsStub(host, first);
+        await using var dns2 = new OutboundDnsStub(host, second);
+        var previous = Global.Settings;
+        DnsUtils.ClearCache();
+        try
+        {
+            Global.Settings = new Setting { OutboundDNS = $"127.0.0.1:{dns1.Port}" };
+            Assert.AreEqual(IPAddress.Loopback, await DnsUtils.LookupAsync(host, AddressFamily.InterNetwork));
+            var remote = new SocksServer(host, 1080);
+            var dialed = await remote.AutoResolveHostnameAsync();
+            Assert.AreEqual(first.ToString(), dialed);
+            Assert.AreEqual(first, await DnsUtils.LookupAsync(host, AddressFamily.InterNetwork, dns: dns1.Endpoint));
+            Assert.AreEqual(2, dns1.QueryCount);
+
+            Global.Settings.OutboundDNS = dns2.Endpoint;
+            var localCore = new SocksServer("127.0.0.1", 1081, dialed);
+            var pinned = await TUNController.ResolveProxyAsync(localCore);
+            Assert.AreEqual("127.0.0.1", pinned.ProxyAddress);
+            Assert.AreEqual(first, pinned.BypassAddress);
+            Assert.AreEqual(0, dns2.QueryCount);
+
+            var direct = await TUNController.ResolveProxyAsync(remote);
+            Assert.AreEqual(second.ToString(), direct.ProxyAddress);
+            Assert.AreEqual(second, direct.BypassAddress);
+            Assert.AreEqual(2, dns2.QueryCount);
+            Assert.AreEqual(IPAddress.Loopback, await DnsUtils.LookupAsync(host, AddressFamily.InterNetwork));
+        }
+        finally
+        {
+            Global.Settings = previous;
+            DnsUtils.ClearCache();
+        }
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task TunBootstrapsAioDnsUpstreamUsingOutboundDns()
+    {
+        const string host = "netch-bootstrap.invalid";
+        var expected = IPAddress.Parse("192.0.2.53");
+        await using var dns = new OutboundDnsStub(host, expected);
+        var previous = Global.Settings;
+        try
+        {
+            Global.Settings = new Setting { OutboundDNS = dns.Endpoint };
+            Assert.IsTrue(DnsEndpoint.TryParse($"https://{host}/dns-query", out var endpoint));
+            var addresses = await TUNController.ResolveEndpointIpsAsync(endpoint, false, "test");
+            Assert.AreEqual(expected, addresses.Single());
+        }
+        finally
+        {
+            Global.Settings = previous;
+            DnsUtils.ClearCache();
+        }
     }
 
     [TestMethod]

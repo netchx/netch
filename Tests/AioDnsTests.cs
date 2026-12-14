@@ -123,9 +123,7 @@ public class AioDnsTests
     }
 
     [TestMethod]
-    [DataRow("127.0.0.1")]
-    [DataRow("localhost")]
-    public async Task OutboundDnsQueriesExplicitTcpPort(string resolverHost)
+    public async Task OutboundDnsQueriesExplicitTcpPort()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
         listener.Start();
@@ -150,7 +148,7 @@ public class AioDnsTests
 
         var reply = ReplyAsync();
         var addresses = await DnsUtils.LookupAllAsync("custom-port.test", AddressFamily.InterNetwork,
-            dns: $"tcp://{resolverHost}:{port}", useCache: false, ct: timeout.Token);
+            dns: $"tcp://127.0.0.1:{port}", useCache: false, ct: timeout.Token);
         await reply;
         CollectionAssert.AreEqual(new[] { IPAddress.Parse("192.0.2.53") }, addresses);
     }

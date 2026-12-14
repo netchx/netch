@@ -39,14 +39,7 @@ public sealed class XrayController : Guard, IServerController
         var dataDirectory = Path.Combine(Global.NetchDir, "data");
         Directory.CreateDirectory(dataDirectory);
         var configPath = Path.Combine(Global.NetchDir, Constants.TempConfig);
-        string? serverAddress = null;
-        if (DnsEndpoint.TryParse(Global.Settings.OutboundDNS, out _))
-        {
-            var ip = await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS)
-                ?? throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
-            serverAddress = ip.ToString();
-        }
-
+        var serverAddress = await server.AutoResolveHostnameAsync();
         var config = V2rayConfigUtils.GenerateClientConfig(server, this.LocalAddress(), this.Socks5LocalPort(), serverAddress);
         await using (var fileStream = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read))
         {
@@ -54,6 +47,6 @@ public sealed class XrayController : Guard, IServerController
         }
 
         await StartGuardAsync($"run -c \"{configPath}\"");
-        return new SocksServer(this.LocalAddress(), this.Socks5LocalPort(), server.Address);
+        return new SocksServer(this.LocalAddress(), this.Socks5LocalPort(), serverAddress);
     }
 }

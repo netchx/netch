@@ -17,10 +17,4 @@
     <PackageReference Include="coverlet.collector" Version="10.1.1" />
   </ItemGroup>
 
-  <ItemGroup>
-    <Compile Remove="*/obj/**/*.cs" />
-    <EmbeddedResource Remove="*/obj/**" />
-    <None Remove="*/obj/**" />
-  </ItemGroup>
-
 </Project>

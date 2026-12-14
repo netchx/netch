@@ -317,8 +317,8 @@ public static class ServerExtension
 {
     public static async Task<string> AutoResolveHostnameAsync(this Server server, AddressFamily inet = AddressFamily.Unspecified)
     {
-        // ! MainController cached
-        return (await DnsUtils.LookupAsync(server.Address, inet, dns: Global.Settings.OutboundDNS))!.ToString();
+        var address = await DnsUtils.LookupAsync(server.Address, inet, dns: Global.Settings.OutboundDNS);
+        return address?.ToString() ?? throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
     }
 
     public static bool IsInGroup(this Server server)
