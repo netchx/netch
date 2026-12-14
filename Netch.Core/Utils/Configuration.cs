@@ -322,7 +322,7 @@ public static class Configuration
         }
     }
 
-    private static async Task WriteSettingsAsync(Setting settings)
+    internal static async Task WriteSettingsAsync(Setting settings)
     {
         Log.Verbose("Save Configuration");
         Directory.CreateDirectory(DataDirectoryFullName);

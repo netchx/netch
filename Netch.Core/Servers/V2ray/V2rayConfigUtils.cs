@@ -362,7 +362,11 @@ public static class V2rayConfigUtils
                 streamSettings.realitySettings = realitySettings;
             }
 
-            //streamSettings
+            // Preserve Xray's Host default when it can use the explicit TLS or REALITY name.
+            var useServerName = sni.IsNotEmpty() && (streamSettings.tlsSettings != null ||
+                (network == nameof(ETransport.xhttp) && streamSettings.realitySettings != null));
+            var httpHost = host.IsNotEmpty() ? host : useServerName ? null : fallbackDomain;
+
             switch (network)
             {
                 case nameof(ETransport.kcp):
@@ -413,14 +417,7 @@ public static class V2rayConfigUtils
                     WsSettings4Ray wsSettings = new();
                     wsSettings.headers = new Headers4Ray();
 
-                    if (!string.IsNullOrWhiteSpace(host))
-                    {
-                        wsSettings.host = host;
-                    }
-                    else if (fallbackDomain != null)
-                    {
-                        wsSettings.host = fallbackDomain;
-                    }
+                    wsSettings.host = httpHost;
                     if (!string.IsNullOrWhiteSpace(path))
                     {
                         wsSettings.path = path;
@@ -440,14 +437,7 @@ public static class V2rayConfigUtils
                     {
                         httpupgradeSettings.path = path;
                     }
-                    if (!string.IsNullOrWhiteSpace(host))
-                    {
-                        httpupgradeSettings.host = host;
-                    }
-                    else if (fallbackDomain != null)
-                    {
-                        httpupgradeSettings.host = fallbackDomain;
-                    }
+                    httpupgradeSettings.host = httpHost;
                     streamSettings.httpupgradeSettings = httpupgradeSettings;
 
                     break;
@@ -460,14 +450,7 @@ public static class V2rayConfigUtils
                     {
                         xhttpSettings.path = path;
                     }
-                    if (!string.IsNullOrWhiteSpace(host))
-                    {
-                        xhttpSettings.host = host;
-                    }
-                    else if (fallbackDomain != null)
-                    {
-                        xhttpSettings.host = fallbackDomain;
-                    }
+                    xhttpSettings.host = httpHost;
                     if (!string.IsNullOrWhiteSpace(server.HeaderType) && Constants.XhttpMode.Contains(server.HeaderType))
                     {
                         xhttpSettings.mode = server.HeaderType;

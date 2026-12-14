@@ -1,4 +1,5 @@
 using System;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -9,6 +10,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch.JsonConverter;
 using Netch.Models;
 using Netch.Servers;
+using Netch.Services;
 using Netch.Utils;
 
 namespace Tests;
@@ -148,7 +150,7 @@ public class ClashImport
         {
             async Task<int> RefreshAsync(string body, string expectedAgent, string proposed = null, Action whileDownloading = null)
             {
-                var update = SubscriptionUtil.UpdateServerAsync(subscription, proposedUserAgent: proposed);
+                var update = SubscriptionUtil.UpdateCoreAsync(subscription, proposedUserAgent: proposed);
                 var context = await listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(5));
                 var requestAgent = context.Request.UserAgent;
                 var accept = context.Request.Headers["Accept"];
@@ -227,7 +229,7 @@ public class ClashImport
         var concurrent = new Subscription { Remark = draft.Remark, Link = url, UserAgent = "Other/1.0" };
         async Task<int> ImportAsync(string content, Action whileDownloading = null)
         {
-            var update = SubscriptionUtil.UpdateServerAsync(draft, proposedUserAgent: "Wizard/1.0", addOnSuccess: true);
+            var update = SubscriptionUtil.UpdateCoreAsync(draft, proposedUserAgent: "Wizard/1.0", addOnSuccess: true);
             var context = await listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(5));
             Assert.IsFalse(settings.Subscription.Contains(draft));
             Assert.AreEqual("Wizard/1.0", context.Request.UserAgent);
@@ -254,6 +256,94 @@ public class ClashImport
             settings.Subscription.Remove(draft);
             settings.Subscription.Remove(concurrent);
             settings.Server.RemoveAll(s => s.Group == draft.Remark || s.Group == concurrent.Remark);
+        }
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task WizardPublishesSubscriptionOnlyAfterSaving(bool isNew)
+    {
+        using var port = new TcpListener(IPAddress.Loopback, 0);
+        port.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)port.LocalEndpoint).Port}/";
+        port.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(url);
+        listener.Start();
+
+        var previous = Netch.Global.Settings;
+        var settings = Netch.Global.Settings = new Setting();
+        var sub = new Subscription { Link = url, Remark = "test", UserAgent = "Old/1.0", TrafficRemaining = 42 };
+        var old = new SocksServer("old.example", 1080) { IsSub = true, Group = "test" };
+        if (!isNew)
+        {
+            settings.Subscription.Add(sub);
+            settings.Server.Add(old);
+        }
+
+        var successes = 0;
+        void OnNotify(string message, bool success)
+        {
+            if (success)
+                successes++;
+        }
+        void AssertUnchanged()
+        {
+            Assert.AreEqual(isNew ? 0 : 1, settings.Subscription.Count);
+            Assert.AreEqual(isNew ? 0 : 1, settings.Server.Count);
+            if (!isNew)
+            {
+                Assert.AreSame(sub, settings.Subscription.Single());
+                Assert.AreSame(old, settings.Server.Single());
+            }
+            Assert.AreEqual("Old/1.0", sub.UserAgent);
+            Assert.IsNull(sub.LastChecked);
+            Assert.IsNull(sub.LastUpdated);
+            Assert.IsFalse(sub.UpdateFailed);
+            Assert.AreEqual(42UL, sub.TrafficRemaining);
+            Assert.AreEqual(0, successes);
+        }
+        async Task<int> ImportAsync(bool fail)
+        {
+            var update = SubscriptionUtil.UpdateCoreAsync(sub, proposedUserAgent: "New/1.0", addOnSuccess: isNew,
+                prepareNew: _ =>
+                {
+                    Assert.IsTrue(isNew);
+                    sub.CustomCoreId = "chosen";
+                    return Task.CompletedTask;
+                },
+                persist: async draft =>
+                {
+                    await Task.Yield();
+                    AssertUnchanged();
+                    Assert.AreEqual("New/1.0", draft.Subscription.Single().UserAgent);
+                    Assert.AreEqual(isNew ? "chosen" : null, draft.Subscription.Single().CustomCoreId);
+                    Assert.AreEqual(2, draft.Server.Count);
+                    if (fail)
+                        throw new IOException("Cannot replace settings file");
+                });
+            var context = await listener.GetContextAsync().WaitAsync(TimeSpan.FromSeconds(5));
+            context.Response.Close(Encoding.UTF8.GetBytes(ProxyList), false);
+            return await update.WaitAsync(TimeSpan.FromSeconds(5));
+        }
+
+        AppEvents.NotificationRequested += OnNotify;
+        try
+        {
+            await Assert.ThrowsAsync<IOException>(() => ImportAsync(true));
+            AssertUnchanged();
+            Assert.AreEqual(2, await ImportAsync(false));
+            Assert.AreSame(sub, settings.Subscription.Single());
+            Assert.AreEqual("New/1.0", sub.UserAgent);
+            Assert.AreEqual(2, settings.Server.Count);
+            Assert.AreEqual(1, successes);
+        }
+        finally
+        {
+            AppEvents.NotificationRequested -= OnNotify;
+            Netch.Global.Settings = previous;
         }
     }
 

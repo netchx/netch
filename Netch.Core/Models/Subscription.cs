@@ -7,6 +7,8 @@ public class Subscription
     /// </summary>
     public bool Enable { get; set; } = true;
 
+    internal Subscription ShallowCopy() => (Subscription)MemberwiseClone();
+
     /// <summary>
     ///     链接
     /// </summary>

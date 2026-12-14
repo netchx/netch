@@ -12,15 +12,27 @@ public static class SubscriptionUtil
         return Task.WhenAll(Global.Settings.Subscription.Select(item => UpdateServerAsync(item, proxyServer)));
     }
 
-    public static async Task<int> UpdateServerAsync(Subscription item, string? proxyServer = null,
-        string? proposedUserAgent = null, bool addOnSuccess = false)
+    public static Task<int> UpdateServerAsync(Subscription item, string? proxyServer = null) =>
+        UpdateCoreAsync(item, proxyServer);
+
+    public static Task<int> ImportAsync(Subscription item, string? proposedUserAgent, bool addOnSuccess,
+        Func<IReadOnlyList<Server>, Task>? prepareNew = null) =>
+        UpdateCoreAsync(item, proposedUserAgent: proposedUserAgent, addOnSuccess: addOnSuccess,
+            prepareNew: prepareNew, persist: Configuration.WriteSettingsAsync);
+
+    internal static async Task<int> UpdateCoreAsync(Subscription item, string? proxyServer = null,
+        string? proposedUserAgent = null, bool addOnSuccess = false,
+        Func<IReadOnlyList<Server>, Task>? prepareNew = null, Func<Setting, Task>? persist = null)
     {
         var link = item.Link;
         var originalAgent = item.UserAgent;
-        using var update = await UpdateLock.EnterAsync();
+        // A new, unpublished draft may wait for the user's core selection. It does not
+        // compete with refreshes. The configuration lock still serializes URL and group checks.
+        using var update = addOnSuccess ? null : await UpdateLock.EnterAsync();
         var requestedAgent = proposedUserAgent ?? originalAgent;
         var userAgent = SubscriptionUserAgents.Resolve(requestedAgent, Global.Settings.SubscriptionUserAgent);
         var checkedAt = DateTimeOffset.UtcNow;
+        var downloading = true;
         bool IsCurrent() => item.Enable && item.Link == link && item.UserAgent == originalAgent &&
             userAgent == SubscriptionUserAgents.Resolve(requestedAgent, Global.Settings.SubscriptionUserAgent) &&
             (addOnSuccess ? !Global.Settings.Subscription.Any(s => s.Link == link) : Global.Settings.Subscription.Contains(item));
@@ -36,6 +48,10 @@ public static class SubscriptionUtil
             if (servers.Count == 0)
                 throw new InvalidDataException(i18N.Translate("The subscription contains no supported nodes. Try a different User-Agent."));
 
+            downloading = false;
+            if (addOnSuccess && prepareNew != null && IsCurrent())
+                await prepareNew(servers);
+
             var group = item.Remark;
             var groupName = NodeGroupHelper.NormalizeGroup(group);
             if (!addOnSuccess)
@@ -50,25 +66,48 @@ public static class SubscriptionUtil
             {
                 if (!IsCurrent() || item.Remark != group)
                     return 0;
+                var settings = Global.Settings;
                 if (addOnSuccess)
-                {
-                    groupName = item.Remark = NodeGroupHelper.MakeUniqueGroupName(group);
-                    Global.Settings.Subscription.Add(item);
-                }
-                else
-                    Global.Settings.Server.RemoveAll(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName));
+                    groupName = NodeGroupHelper.MakeUniqueGroupName(group);
                 foreach (var server in servers)
                 {
                     server.Group = groupName;
                     server.IsSub = true;
                 }
-                Global.Settings.Server.AddRange(servers);
-                item.UserAgent = requestedAgent;
-                item.LastChecked = checkedAt;
-                item.LastUpdated = DateTimeOffset.UtcNow;
-                item.UpdateFailed = false;
-                item.TrafficRemaining = remaining;
-                item.Expiration = expiration;
+
+                var updatedAt = DateTimeOffset.UtcNow;
+                void Apply(Setting target, Subscription subscription)
+                {
+                    if (addOnSuccess)
+                    {
+                        subscription.Remark = groupName;
+                        target.Subscription.Add(subscription);
+                    }
+                    else
+                        target.Server.RemoveAll(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName));
+                    target.Server.AddRange(servers);
+                    subscription.UserAgent = requestedAgent;
+                    subscription.LastChecked = checkedAt;
+                    subscription.LastUpdated = updatedAt;
+                    subscription.UpdateFailed = false;
+                    subscription.TrafficRemaining = remaining;
+                    subscription.Expiration = expiration;
+                }
+
+                // The wizard must not publish nodes or change the live subscription until the file is replaced.
+                if (persist != null)
+                {
+                    var draft = item.ShallowCopy();
+                    var snapshot = settings.ShallowCopy();
+                    snapshot.Subscription = settings.Subscription.Select(s => s == item ? draft : s).ToList();
+                    snapshot.Server = [.. settings.Server];
+                    Apply(snapshot, draft);
+                    await persist(snapshot);
+                    // A deletion from the Nodes page can be waiting for its own save.
+                    if (!IsCurrent() || item.Remark != group)
+                        return 0;
+                }
+                Apply(settings, item);
             }
 
             var message = i18N.TranslateFormat("Update {1} server(s) from {0}", item.Remark, servers.Count);
@@ -77,7 +116,7 @@ public static class SubscriptionUtil
             AppEvents.Notify(message);
             return servers.Count;
         }
-        catch (Exception e)
+        catch (Exception e) when (downloading || persist == null)
         {
             await using (await Configuration.BeginChangeAsync())
             {

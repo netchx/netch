@@ -67,6 +67,36 @@ public class CoreConfigAndValidation
     }
 
     [TestMethod]
+    [DataRow("xhttp", "tls", "edge.example", "", null)]
+    [DataRow("xhttp", "reality", "edge.example", "", null)]
+    [DataRow("xhttp", "tls", "edge.example", "override.example", "override.example")]
+    [DataRow("xhttp", "reality", "edge.example", "override.example", "override.example")]
+    [DataRow("xhttp", "none", "", "", "node.example")]
+    [DataRow("ws", "tls", "edge.example", "", null)]
+    [DataRow("httpupgrade", "tls", "edge.example", "", null)]
+    public void XrayKeepsTransportHostPrecedenceWhenDialingByIp(
+        string network, string security, string sni, string host, string expectedHost)
+    {
+        var node = new VLESSServer
+        {
+            Address = "node.example", Port = 443, Password = Uuid, Network = network,
+            StreamSecurity = security, Sni = sni, RequestHost = host, MuxEnabled = false
+        };
+        var outbound = V2rayConfigUtils.GenerateClientConfig(node, "127.0.0.1", 19081, "2001:db8::1").outbounds[0];
+        Assert.AreEqual("2001:db8::1", outbound.settings.vnext[0].address);
+        var stream = outbound.streamSettings;
+        if (security != "none")
+            Assert.AreEqual(sni, (stream.tlsSettings ?? stream.realitySettings).serverName);
+        // Omission lets Xray fall back to SNI. An explicit Host takes precedence.
+        Assert.AreEqual(expectedHost, network switch
+        {
+            "ws" => stream.wsSettings.host,
+            "httpupgrade" => stream.httpupgradeSettings.host,
+            _ => stream.xhttpSettings.host
+        });
+    }
+
+    [TestMethod]
     public void ServerValidatorAcceptsValidNodesForAllThirteenProtocols()
     {
         var pem = SelfSignedPem.Value;

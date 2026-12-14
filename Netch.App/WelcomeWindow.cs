@@ -776,8 +776,10 @@ internal sealed class WelcomeWindow : Window
         try
         {
             var subscription = existing ?? new Subscription { Link = uri.AbsoluteUri, Remark = uri.Host, UpdateIntervalHours = 6 };
-            var imported = await SubscriptionUtil.UpdateServerAsync(subscription,
-                proposedUserAgent: _subscriptionAgent?.Value, addOnSuccess: existing == null);
+            var imported = await SubscriptionUtil.ImportAsync(subscription, _subscriptionAgent?.Value,
+                addOnSuccess: existing == null, prepareNew: servers => _closed
+                    ? Task.CompletedTask
+                    : NodeEditor.PromptImportCustomCoresAsync(_root.XamlRoot, servers, subscription));
             if (imported == 0)
             {
                 if (!_closed)
@@ -791,11 +793,7 @@ internal sealed class WelcomeWindow : Window
             var subServers = Global.Settings.Server
                 .Where(s => s.IsSub && NodeGroupHelper.GroupEquals(s.Group, subscription.Remark))
                 .ToArray();
-            if (existing == null && !_closed)
-                await NodeEditor.PromptImportCustomCoresAsync(_root.XamlRoot, subServers, subscription);
-            await Configuration.SaveAsync(throwOnError: true);
             var summary = FormatProtocolSummary(subServers);
-            AppEvents.RaiseSubscriptionChanged();
             if (!_closed)
             {
                 SetStatus(StatusSeverity.Success, summary.Length > 0
