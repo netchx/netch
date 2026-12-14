@@ -123,7 +123,7 @@ internal static class SubscriptionTransport
     internal static bool RequiresNetchLink(Server server)
     {
         var extra = server.ProtoExtra;
-        return extra.Kcp != null || extra.WsHeaders.IsNotEmpty() || extra.WsUpgradeFastOpen == true ||
+        return extra.Kcp != null || extra.TuicUdpOverStreamVersion == 1 || extra.WsHeaders.IsNotEmpty() || extra.WsUpgradeFastOpen == true ||
             extra.WsEarlyData > 0 && (extra.WsEarlyDataHeader.IsNullOrEmpty() || server.Network != "ws") ||
             server.ConfigType is not (EConfigType.VLESS or EConfigType.Trojan) &&
             (extra.PacketEncoding.IsNotEmpty() || extra.WsEarlyData > 0 || extra.WsEarlyDataHeader.IsNotEmpty() ||
@@ -169,8 +169,28 @@ internal static class SubscriptionTransport
     private static string? UnsupportedField(Server server, CoreSelector.CoreKind kind)
     {
         var extra = server.ProtoExtra;
-        if (kind == CoreSelector.CoreKind.Mihomo && server.Network == "kcp" && server.ConfigType != EConfigType.VMess)
-            return "network";
+        if (extra.RealitySupportX25519Mlkem768 == true &&
+            (server.StreamSecurity != "reality" || kind is CoreSelector.CoreKind.Singbox or CoreSelector.CoreKind.Xray))
+            return "support-x25519mlkem768";
+        if (extra.TuicUdpOverStream == true && extra.TuicUdpRelayMode.IsNotEmpty())
+            return "udp-over-stream";
+        if (extra.TuicUdpOverStreamVersion is not (null or 1 or 2) ||
+            extra.TuicUdpOverStreamVersion == 1 && kind == CoreSelector.CoreKind.Singbox)
+            return "udp-over-stream-version";
+        if (server is WireGuardServer)
+        {
+            if (kind is CoreSelector.CoreKind.Singbox or CoreSelector.CoreKind.Xray && !string.IsNullOrWhiteSpace(extra.WgDns))
+                return "dns";
+            if (kind == CoreSelector.CoreKind.Mihomo && (Utils.String2List(extra.WgInterfaceAddress) ?? [])
+                .GroupBy(address => address.Contains(':')).Any(family => family.Count() > 1))
+                return "address";
+        }
+        if (kind == CoreSelector.CoreKind.Mihomo && server.Network == "kcp")
+        {
+            if (server.ConfigType != EConfigType.VMess) return "network";
+            if (server.HeaderType?.ToLowerInvariant() is not (null or "" or "none" or "noop" or "srtp" or "utp" or
+                "wechat" or "wechat-video" or "dtls" or "wireguard")) return "mkcp-opts.header";
+        }
         if (kind == CoreSelector.CoreKind.Mihomo && server is VLESSServer && extra.PacketEncoding == "none")
             return "packet-encoding";
         if (kind == CoreSelector.CoreKind.Singbox)

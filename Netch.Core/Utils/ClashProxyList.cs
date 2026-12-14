@@ -46,14 +46,10 @@ internal static class ClashProxyList
             return false;
         }
 
-        if (yaml.Documents.FirstOrDefault()?.RootNode is not YamlMappingNode root)
-            return false;
-
         try
         {
-            return GetRootField(root, "proxies") is { } list
-                ? list is YamlSequenceNode
-                : GetRootField(root, "proxy-providers") != null;
+            return yaml.Documents.Select(d => d.RootNode).OfType<YamlMappingNode>().Any(root =>
+                GetRootField(root, "proxies") is YamlSequenceNode || GetRootField(root, "proxy-providers") is YamlMappingNode);
         }
         catch (FormatException)
         {
@@ -85,49 +81,77 @@ internal static class ClashProxyList
             return [];
         }
 
-        if (yaml.Documents.FirstOrDefault()?.RootNode is not YamlMappingNode root)
-            return null;
-        YamlSequenceNode proxies;
+        var lists = new List<YamlSequenceNode>();
+        var recognized = false;
+        var hasProviders = false;
         try
         {
-            var list = GetRootField(root, "proxies");
-            if (list == null && GetRootField(root, "proxy-providers") == null)
-                return null;
-            if (list is not YamlSequenceNode sequence)
+            foreach (var root in yaml.Documents.Select(d => d.RootNode).OfType<YamlMappingNode>())
             {
-                issues.DocumentError(list == null ? "No inline nodes." : "Invalid YAML.", list?.Start.Line);
-                return [];
-            }
-            proxies = sequence;
-            if (proxies.Children.Count == 0)
-            {
-                issues.DocumentError("No nodes found.");
-                return [];
+                if (GetRootField(root, "proxies") is { } list)
+                {
+                    recognized = true;
+                    if (!IsYamlNull(list))
+                        lists.Add(list as YamlSequenceNode ?? throw Invalid("proxies", "Expected a proxy sequence."));
+                }
+                if (GetRootField(root, "proxy-providers") is not { } providers) continue;
+                recognized = true;
+                if (IsYamlNull(providers)) continue;
+                hasProviders = true;
+                if (providers is not YamlMappingNode map)
+                    throw Invalid("proxy-providers", "Expected a provider mapping.");
+                var index = 0;
+                foreach (var entry in Fields.ProviderEntries(map))
+                {
+                    index++;
+                    try
+                    {
+                        var provider = new Fields(entry, "proxy-providers");
+                        // Never fetch a remote URL or open a path from a subscription.
+                        if (!string.Equals(provider.Text("type"), "inline", StringComparison.OrdinalIgnoreCase)) continue;
+                        var payload = provider.TakeNode("payload") as YamlSequenceNode ??
+                            throw Missing("payload", "Expected an inline provider payload.");
+                        var overrides = provider.TakeNode("override");
+                        if (overrides != null && !IsYamlNull(overrides) && !new Fields(overrides, "override").IsEmpty ||
+                            provider.Text("filter") is { Length: > 0 } ||
+                            provider.Text("exclude-filter") is { Length: > 0 } || provider.Text("exclude-type") is { Length: > 0 })
+                            throw Unsupported("proxy-providers", "Provider filters or overrides cannot be preserved.");
+                        lists.Add(payload);
+                    }
+                    catch (FormatException e)
+                    {
+                        issues.Record("YAML provider", index, "inline", e);
+                    }
+                }
             }
         }
         catch (FormatException)
         {
-            issues.DocumentError("Invalid YAML.", root.Start.Line);
+            issues.DocumentError("Invalid YAML.");
             return [];
         }
 
+        if (!recognized) return null;
         var imported = new List<Server>();
-        for (var i = 0; i < proxies.Children.Count; i++)
+        var position = 0;
+        foreach (var proxy in lists.SelectMany(list => list.Children))
         {
+            position++;
             var protocol = "unknown";
             try
             {
-                var fields = new Fields(proxies.Children[i]);
+                var fields = new Fields(proxy);
                 var server = Parse(fields, ref protocol);
-                issues.ValidateFields(server, "YAML proxy", i + 1);
+                issues.ValidateFields(server, "YAML proxy", position);
                 imported.Add(server);
             }
             catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or OverflowException or JsonException)
             {
-                issues.Record("YAML proxy", i + 1, protocol, e);
+                issues.Record("YAML proxy", position, protocol, e);
             }
         }
-
+        if (position == 0 && issues.Skipped == 0)
+            issues.DocumentError(hasProviders ? "No inline nodes." : "No nodes found.");
         return imported;
     }
 
@@ -316,6 +340,19 @@ internal static class ClashProxyList
                     extra.TuicReduceRtt = true;
                 if (fields.Flag("disable-sni"))
                     extra.TuicDisableSni = true;
+                extra.TuicHeartbeatMs = fields.NonNegativeNumber("heartbeat-interval");
+                extra.TuicUdpOverStream = fields.FlagOptional("udp-over-stream");
+                var streamVersion = fields.Number("udp-over-stream-version");
+                if (extra.TuicUdpOverStream == true)
+                {
+                    // Mihomo defaults to the legacy protocol when the YAML omits this option.
+                    extra.TuicUdpOverStreamVersion = streamVersion switch
+                    {
+                        null or 0 or 1 => 1,
+                        2 => 2,
+                        _ => throw Unsupported("udp-over-stream-version", "Unsupported TUIC UDP over stream version.")
+                    };
+                }
                 extra.CongestionControl = fields.Text("congestion-controller") ?? "cubic";
                 ReadTls(fields, server, "sni", required: true);
                 if (server.Alpn.Length == 0)
@@ -324,8 +361,8 @@ internal static class ClashProxyList
             case AnyTLSServer:
                 server.Password = fields.Required("password");
                 ReadTls(fields, server, "sni", required: true);
-                extra.AnyTlsIdleSessionCheckIntervalSeconds = fields.NonNegativeNumber("idle-session-check-interval");
-                extra.AnyTlsIdleSessionTimeoutSeconds = fields.NonNegativeNumber("idle-session-timeout");
+                extra.AnyTlsIdleSessionCheckIntervalSeconds = AnyTLSUtil.ParseSeconds(fields.Text("idle-session-check-interval"), "idle-session-check-interval");
+                extra.AnyTlsIdleSessionTimeoutSeconds = AnyTLSUtil.ParseSeconds(fields.Text("idle-session-timeout"), "idle-session-timeout");
                 extra.AnyTlsMinIdleSession = fields.NonNegativeNumber("min-idle-session");
                 break;
             case NaiveServer:
@@ -417,6 +454,7 @@ internal static class ClashProxyList
             server.PublicKey = reality.Required("public-key");
             server.ShortId = reality.Text("short-id");
             server.SpiderX = reality.Text("spider-x");
+            server.ProtoExtra.RealitySupportX25519Mlkem768 = reality.FlagOptional("support-x25519mlkem768");
             reality.EnsureEmpty();
             server.StreamSecurity = "reality";
         }
@@ -751,10 +789,18 @@ internal static class ClashProxyList
             if (peersNode is not YamlSequenceNode seq || seq.Children.Count != 1)
                 throw Unsupported("peers", "Only a single WireGuard peer is supported.");
             peer = new Fields(seq.Children[0], "peers");
-            if (string.IsNullOrWhiteSpace(server.Address))
-                server.Address = peer.Required("server").Trim();
-            if (server.Port == 0)
-                server.Port = peer.Number("port") ?? 0;
+            if (peer.Text("server")?.Trim() is { Length: > 0 } host)
+            {
+                if (server.Address.Length != 0 && !server.Address.Equals(host, StringComparison.OrdinalIgnoreCase))
+                    throw Invalid("server", "Conflicting WireGuard peer addresses.");
+                server.Address = host;
+            }
+            if (peer.Number("port") is { } port)
+            {
+                if (server.Port != 0 && server.Port != port)
+                    throw Invalid("port", "Conflicting WireGuard peer ports.");
+                server.Port = port;
+            }
         }
 
         var ipv4 = fields.Text("ip");
@@ -765,25 +811,38 @@ internal static class ClashProxyList
             throw Invalid("ip", "Invalid WireGuard IPv4 interface address.");
         if (ipv6 != null && !IsInterfaceAddress(ipv6, AddressFamily.InterNetworkV6, 128))
             throw Invalid("ipv6", "Invalid WireGuard IPv6 interface address.");
-        var allowedIps = peer != null ? peer.List("allowed-ips") : fields.List("allowed-ips");
-        if (allowedIps.Length == 0 && peer != null)
-            allowedIps = fields.List("allowed-ips");
-        if (allowedIps.Any(ip => ip is not ("0.0.0.0/0" or "::/0")))
-            throw Unsupported("allowed-ips", "WireGuard split routes cannot be preserved.");
+        static string? SingleValue(string key, string? first, string? second)
+        {
+            if (first != null && second != null && first != second)
+                throw Invalid(key, "Conflicting WireGuard options.");
+            return first ?? second;
+        }
+        static string? Allowed(YamlNode? node) => node switch
+        {
+            null => null,
+            YamlSequenceNode list => string.Join(",", list.Select(Fields.Scalar)),
+            _ => Fields.Scalar(node)
+        };
+        extra.WgAllowedIPs = SingleValue("allowed-ips", Allowed(fields.TakeNode("allowed-ips")), Allowed(peer?.TakeNode("allowed-ips")));
+        if (peer != null && extra.WgAllowedIPs == null)
+            throw Missing("peers.allowed-ips", "An explicit WireGuard peer requires allowed IPs.");
+        extra.WgPersistentKeepalive = fields.Number("persistent-keepalive") ?? peer?.Number("persistent-keepalive");
+        var dns = fields.ListOrScalar("dns");
         if (fields.Flag("remote-dns-resolve"))
-            throw Unsupported("remote-dns-resolve", "Remote WireGuard DNS resolution is unsupported.");
-        var topPublicKey = fields.Text("public-key");
-        var topPsk = fields.Text("pre-shared-key");
-        var topReserved = fields.TakeNode("reserved");
+        {
+            if (dns.Length == 0)
+                throw Missing("dns", "Remote WireGuard resolution requires a DNS server.");
+            extra.WgDns = string.Join(",", dns);
+        }
 
         extra.WgInterfaceAddress = ipv4 == null || ipv6 == null ? ipv4 ?? ipv6 : $"{ipv4},{ipv6}";
         server.Password = fields.Required("private-key");
-        extra.WgPublicKey = peer?.Text("public-key") ?? topPublicKey ?? string.Empty;
+        extra.WgPublicKey = SingleValue("public-key", fields.Text("public-key"), peer?.Text("public-key"));
         if (string.IsNullOrWhiteSpace(extra.WgPublicKey))
             throw Missing("public-key", "Missing WireGuard peer public key.");
-        extra.WgPresharedKey = peer?.Text("pre-shared-key") ?? topPsk;
+        extra.WgPresharedKey = SingleValue("pre-shared-key", fields.Text("pre-shared-key"), peer?.Text("pre-shared-key"));
         extra.WgMtu = fields.Number("mtu");
-        var reservedNode = peer?.TakeNode("reserved") ?? topReserved;
+        var reservedNode = peer?.TakeNode("reserved") ?? fields.TakeNode("reserved");
         if (reservedNode is YamlSequenceNode reservedSeq)
         {
             var reserved = reservedSeq.Select(Fields.Scalar).ToArray();
@@ -832,6 +891,7 @@ internal static class ClashProxyList
         extra.AwgRandomTrailers = awg.FlagOptional("random-trailers");
         extra.AwgDisableCookies = awg.FlagOptional("disable-cookies");
         awg.EnsureEmpty();
+        WireGuardConfig.ResolveAwgVersion(extra);
 
         return new AmneziaWGServer
         {
@@ -906,6 +966,11 @@ internal static class ClashProxyList
         return root.Children.ContainsKey(new YamlScalarNode("<<")) ? new Fields(root, "root").TakeNode(key) : null;
     }
 
+    private static bool IsYamlNull(YamlNode node) =>
+        node is YamlScalarNode scalar && (scalar.Tag.IsEmpty
+            ? scalar.Style == ScalarStyle.Plain && scalar.Value is null or "" or "~" or "null" or "Null" or "NULL"
+            : scalar.Tag.Value == "tag:yaml.org,2002:null");
+
     private sealed class Fields
     {
         private readonly string _context;
@@ -926,9 +991,9 @@ internal static class ClashProxyList
             Dictionary<YamlMappingNode, Dictionary<string, YamlNode>?>? aliases = null)
         {
             // Mihomo matches option names case-insensitively and treats '_' as '-'.
-            // XHTTP extra is an arbitrary JSON object, including case-sensitive keys.
-            var json = _context == "xhttp-opts.extra";
-            var nodes = new Dictionary<string, YamlNode>(json ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
+            // Provider names and arbitrary keys in XHTTP extra are not option names.
+            var verbatim = _context is "xhttp-opts.extra" or "provider names";
+            var nodes = new Dictionary<string, YamlNode>(verbatim ? StringComparer.Ordinal : StringComparer.OrdinalIgnoreCase);
             YamlNode? merge = null;
             foreach (var (key, value) in mapping.Children)
             {
@@ -938,7 +1003,7 @@ internal static class ClashProxyList
                     continue;
                 }
                 var name = Scalar(key);
-                if (!json && _context is not ("headers" or "root"))
+                if (!verbatim && _context is not ("headers" or "root"))
                     name = name.Replace('_', '-');
                 if (_context == "option")
                 {
@@ -974,6 +1039,9 @@ internal static class ClashProxyList
 
         internal static IEnumerable<KeyValuePair<string, YamlNode>> JsonEntries(YamlMappingNode mapping) =>
             new Fields(mapping, "xhttp-opts.extra")._nodes;
+
+        internal static IEnumerable<YamlNode> ProviderEntries(YamlMappingNode mapping) =>
+            new Fields(mapping, "provider names")._nodes.Values;
 
         internal bool IsEmpty => _nodes.Count == 0;
         internal void EnsureEmpty()

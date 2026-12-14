@@ -223,7 +223,8 @@ public static class V2rayConfigUtils
                 {
                     address = $"[{address}]";
                 }
-                outbound.settings.address = Utils.Utils.String2List(wg.ProtoExtra.WgInterfaceAddress);
+                outbound.settings.address = Utils.Utils.String2List(wg.ProtoExtra.WgInterfaceAddress)
+                    ?.Select(WireGuardConfig.InterfacePrefix).ToList();
                 outbound.settings.secretKey = wg.Password;
                 outbound.settings.reserved = Utils.Utils.String2List(wg.ProtoExtra.WgReserved)?.Select(int.Parse).ToList();
                 outbound.settings.mtu = wg.ProtoExtra.WgMtu > 0 ? wg.ProtoExtra.WgMtu : Constants.TunMtus.First();
@@ -231,6 +232,9 @@ public static class V2rayConfigUtils
                     new WireguardPeer4Ray
                     {
                         publicKey = wg.ProtoExtra.WgPublicKey.IsNullOrEmpty() ? wg.PublicKey : wg.ProtoExtra.WgPublicKey,
+                        preSharedKey = wg.ProtoExtra.WgPresharedKey,
+                        allowedIPs = WireGuardConfig.AllowedIPs(wg.ProtoExtra.WgAllowedIPs),
+                        keepAlive = wg.ProtoExtra.WgPersistentKeepalive,
                         endpoint = address + ":" + server.Port.ToString()
                     }
                 ];
@@ -632,9 +636,9 @@ public static class V2rayConfigUtils
                     break;
             }
         }
-        catch (Exception ex)
+        catch (Exception ex) when (ex is FormatException or InvalidOperationException or ArgumentException or System.Text.Json.JsonException)
         {
-            Log.Error(ex.ToString());
+            throw new MessageException(i18N.Translate("Check the transport settings."));
         }
 
         return streamSettings;

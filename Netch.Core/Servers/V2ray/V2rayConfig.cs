@@ -156,6 +156,9 @@ public class WireguardPeer4Ray
 {
     public string endpoint { get; set; }
     public string publicKey { get; set; }
+    public string? preSharedKey { get; set; }
+    public string[]? allowedIPs { get; set; }
+    public int? keepAlive { get; set; }
 }
 
 public class VnextItem4Ray

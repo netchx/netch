@@ -42,9 +42,14 @@ public sealed class AnyTLSUtil : SingboxUtilBase, IServerUtil
         };
         var query = Utils.Utils.ParseQueryString(url.Query);
         ResolveTlsQuery(query, server);
-        server.ProtoExtra.AnyTlsIdleSessionCheckIntervalSeconds = ParseSeconds(GetFirstQueryValue(query, "idle-session-check-interval", "idle_session_check_interval"));
-        server.ProtoExtra.AnyTlsIdleSessionTimeoutSeconds = ParseSeconds(GetFirstQueryValue(query, "idle-session-timeout", "idle_session_timeout"));
-        server.ProtoExtra.AnyTlsMinIdleSession = ParseSeconds(GetFirstQueryValue(query, "min-idle-session", "min_idle_session"));
+        server.ProtoExtra.AnyTlsIdleSessionCheckIntervalSeconds = ParseSeconds(QueryAlias(query,
+            "idle-session-check-interval", "idle_session_check_interval", "idleSessionCheckInterval"), "idle-session-check-interval");
+        server.ProtoExtra.AnyTlsIdleSessionTimeoutSeconds = ParseSeconds(QueryAlias(query,
+            "idle-session-timeout", "idle_session_timeout", "idleSessionTimeout"), "idle-session-timeout");
+        var count = QueryAlias(query, "min-idle-session", "min_idle_session", "minIdleSession");
+        if (count.Length > 0)
+            server.ProtoExtra.AnyTlsMinIdleSession = int.TryParse(count.Trim(), NumberStyles.None, CultureInfo.InvariantCulture, out var value)
+                ? value : throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "min-idle-session", "Expected a nonnegative session count.");
         return [server];
     }
 
@@ -55,8 +60,5 @@ public sealed class AnyTLSUtil : SingboxUtilBase, IServerUtil
         && s.ProtoExtra.AnyTlsIdleSessionTimeoutSeconds is null or >= 0
         && s.ProtoExtra.AnyTlsMinIdleSession is null or >= 0;
 
-    private static int? ParseSeconds(string value) =>
-        int.TryParse(value.Trim().TrimEnd('s', 'S'), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed) && parsed >= 0
-            ? parsed
-            : null;
+    internal static int? ParseSeconds(string? value, string field) => ParseDuration(value, field, milliseconds: false);
 }

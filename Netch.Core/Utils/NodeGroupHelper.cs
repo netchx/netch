@@ -27,17 +27,7 @@ public static class NodeGroupHelper
         if (string.IsNullOrWhiteSpace(text))
             return false;
 
-        var content = text.TrimStart('\uFEFF');
-        try
-        {
-            content = ShareLink.URLSafeBase64Decode(content);
-        }
-        catch
-        {
-            // Keep raw text when input is not base64-encoded.
-        }
-
-        return ClashProxyList.IsClashYaml(content);
+        return ClashProxyList.IsClashYaml(ShareLink.UnwrapDocument(text));
     }
 
     public static IReadOnlyList<string> GetImportedGroups(IEnumerable<Server>? servers = null)

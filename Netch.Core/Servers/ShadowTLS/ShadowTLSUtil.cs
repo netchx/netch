@@ -95,12 +95,32 @@ public sealed class ShadowTLSUtil : ServerUtilBase, IServerUtil
 
             var eqIndex = FindUnescaped(segment, '=');
             if (eqIndex <= 0)
-                continue;
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "plugin-opts", "Expected a ShadowTLS key and value.");
 
-            var key = UnescapePluginValue(segment[..eqIndex]).Trim();
+            var name = UnescapePluginValue(segment[..eqIndex]).Trim().ToLowerInvariant();
+            var key = name switch
+            {
+                "host" or "sni" or "servername" => "sni",
+                "client-fingerprint" or "fp" => "fp",
+                "insecure" or "allowinsecure" or "allow_insecure" or "skip-cert-verify" => "skip-cert-verify",
+                "version" or "alpn" or "password" => name,
+                _ => throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "plugin-opts",
+                    "Cannot preserve this ShadowTLS option.")
+            };
             var value = UnescapePluginValue(segment[(eqIndex + 1)..]);
-            if (key.Length > 0)
-                options[key] = value;
+            if (key != "password")
+                value = value.Trim();
+            if (key == "skip-cert-verify")
+                value = ParseBoolFlag(value) switch
+                {
+                    true => "1",
+                    false => "0",
+                    _ => throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "plugin-opts.skip-cert-verify",
+                        "Invalid ShadowTLS certificate verification flag.")
+                };
+            if (options.TryGetValue(key, out var previous) && previous != value)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, $"plugin-opts.{key}", "Conflicting ShadowTLS options.");
+            options[key] = value;
         }
 
         return (true, options);
@@ -147,17 +167,26 @@ public sealed class ShadowTLSUtil : ServerUtilBase, IServerUtil
         if (pluginOptions.TryGetValue("password", out var handshakePassword) && !string.IsNullOrWhiteSpace(handshakePassword))
             server.ProtoExtra.ShadowTlsPassword = handshakePassword;
 
-        if (server.Sni.IsNullOrEmpty())
+        string MergeOption(string key, string current, StringComparison comparison = StringComparison.Ordinal)
         {
-            if (pluginOptions.TryGetValue("host", out var host) && !string.IsNullOrWhiteSpace(host))
-                server.Sni = host.Trim();
-            else if (pluginOptions.TryGetValue("sni", out var sni) && !string.IsNullOrWhiteSpace(sni))
-                server.Sni = sni.Trim();
+            if (!pluginOptions.TryGetValue(key, out var value) || value.Length == 0)
+                return current;
+            if (current.IsNotEmpty() && !string.Equals(current, value, comparison))
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, $"plugin-opts.{key}",
+                    "Conflicting ShadowTLS URI and plugin settings.");
+            return value;
         }
 
-        if (pluginOptions.TryGetValue("fast-open", out _) && query == null)
+        server.Sni = MergeOption("sni", server.Sni, StringComparison.OrdinalIgnoreCase);
+        server.Alpn = MergeOption("alpn", server.Alpn);
+        server.Fingerprint = MergeOption("fp", server.Fingerprint);
+        if (pluginOptions.TryGetValue("skip-cert-verify", out var insecure))
         {
-            // fast-open has no dedicated property; preserved safely by ignoring unknown optional plugin flags.
+            var skip = insecure == "1";
+            if (server.AllowInsecure.HasValue && server.AllowInsecure != skip)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "plugin-opts.skip-cert-verify",
+                    "Conflicting ShadowTLS certificate verification flags.");
+            server.AllowInsecure = skip;
         }
 
         return server;

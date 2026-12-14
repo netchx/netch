@@ -245,7 +245,8 @@ internal static class NodeEditor
         var favorite = agent.NewFavorite;
         var settings = Global.Settings;
         var subscription = existing ?? draft;
-        var before = (subscription.Remark, subscription.Link, subscription.UserAgent,
+        Action? restoreLink = null;
+        var before = (subscription.Remark, subscription.UserAgent,
             subscription.UpdateIntervalHours, subscription.Enable, subscription.CustomCoreId);
         try
         {
@@ -258,7 +259,7 @@ internal static class NodeEditor
                     // A wizard import can finish while this editor is open.
                     before.UserAgent = existing.UserAgent;
                     NodeGroupHelper.RenameGroup(existing.Remark, draft.Remark, isSubscription: true, out _);
-                    existing.Link = draft.Link;
+                    restoreLink = existing.ChangeLink(draft.Link);
                     if (draft.UserAgent != initialAgent)
                         existing.UserAgent = draft.UserAgent;
                     existing.UpdateIntervalHours = draft.UpdateIntervalHours;
@@ -274,7 +275,8 @@ internal static class NodeEditor
                 else
                 {
                     NodeGroupHelper.RenameGroup(existing.Remark, before.Remark, isSubscription: true, out _);
-                    (existing.Remark, existing.Link, existing.UserAgent, existing.UpdateIntervalHours,
+                    restoreLink?.Invoke();
+                    (existing.Remark, existing.UserAgent, existing.UpdateIntervalHours,
                         existing.Enable, existing.CustomCoreId) = before;
                 }
                 if (favorite != null)
@@ -493,6 +495,12 @@ internal static class NodeEditor
             Secret(T("Preshared key", "预共享密钥"), extra.WgPresharedKey, s => extra.WgPresharedKey = s);
             Field(T("Local IP / CIDR", "本地 IP / CIDR"), extra.WgInterfaceAddress, s => extra.WgInterfaceAddress = s);
             Field(T("Reserved bytes", "保留字节"), extra.WgReserved, s => extra.WgReserved = s);
+            if (extra.WgAllowedIPs != null)
+                Field(T("Allowed IPs", "允许的 IP 范围"), extra.WgAllowedIPs, s => extra.WgAllowedIPs = s);
+            if (extra.WgDns != null)
+                Field(T("Peer DNS", "节点 DNS"), extra.WgDns, s => extra.WgDns = s);
+            if (extra.WgPersistentKeepalive != null)
+                Number(T("Keepalive (seconds)", "保活间隔（秒）"), extra.WgPersistentKeepalive, n => extra.WgPersistentKeepalive = n, 0, 65535);
             Number("MTU", extra.WgMtu, n => extra.WgMtu = n, 1);
         }
 
@@ -643,7 +651,21 @@ internal static class NodeEditor
                 break;
             case EConfigType.TUIC:
                 Options(T("Congestion control", "拥塞控制"), extra.CongestionControl, s => extra.CongestionControl = s, "bbr", "cubic", "new_reno");
-                Options(T("UDP relay mode", "UDP 转发模式"), extra.TuicUdpRelayMode, s => extra.TuicUdpRelayMode = s, Constants.TuicUdpRelayModes.ToArray());
+                var relay = Options(T("UDP relay mode", "UDP 转发模式"), extra.TuicUdpRelayMode, s => extra.TuicUdpRelayMode = s, Constants.TuicUdpRelayModes.ToArray());
+                if (extra.TuicUdpOverStream.HasValue)
+                {
+                    var stream = Toggle("UDP over Stream", extra.TuicUdpOverStream, enabled =>
+                    {
+                        extra.TuicUdpOverStream = enabled;
+                        if (enabled == true) extra.TuicUdpRelayMode = null;
+                        else extra.TuicUdpOverStreamVersion = null;
+                    });
+                    Show(relay, stream.IsChecked != true);
+                    stream.Checked += (_, _) => Show(relay, false);
+                    stream.Unchecked += (_, _) => Show(relay, true);
+                }
+                if (extra.TuicHeartbeatMs.HasValue)
+                    Number(T("Heartbeat (ms)", "心跳间隔（毫秒）"), extra.TuicHeartbeatMs, n => extra.TuicHeartbeatMs = n);
                 Toggle(T("Reduce RTT", "0-RTT 握手"), extra.TuicReduceRtt, b => extra.TuicReduceRtt = b);
                 Toggle(T("Disable SNI", "禁用 SNI"), extra.TuicDisableSni, b => extra.TuicDisableSni = b);
                 break;
@@ -955,6 +977,7 @@ internal static class NodeEditor
             Grid? realityKeyRow = null;
             TextBox? spiderXBox = null;
             TextBox? mldsaBox = null;
+            CheckBox? hybrid = null;
             TextBox? echBox = null;
             ComboBox? echQueryBox = null;
             if (supportsReality)
@@ -965,6 +988,8 @@ internal static class NodeEditor
                 fields.Children.Add(realityKeyRow);
                 spiderXBox = Field("SpiderX", server.SpiderX, s => server.SpiderX = s);
                 mldsaBox = Field("ML-DSA-65", server.Mldsa65Verify, s => server.Mldsa65Verify = s);
+                if (extra.RealitySupportX25519Mlkem768.HasValue)
+                    hybrid = Toggle("X25519MLKEM768", extra.RealitySupportX25519Mlkem768, b => extra.RealitySupportX25519Mlkem768 = b);
                 echBox = Field("ECH", server.EchConfigList, s => server.EchConfigList = s);
                 echQueryBox = Options("ECH Force Query", server.EchForceQuery, s => server.EchForceQuery = s, Constants.EchForceQuerys.ToArray());
             }
@@ -994,6 +1019,7 @@ internal static class NodeEditor
                 if (realityKeyRow != null) Show(realityKeyRow, reality);
                 if (pubKeyBox != null) Show(pubKeyBox, reality);
                 if (shortIdBox != null) Show(shortIdBox, reality);
+                if (hybrid != null) Show(hybrid, reality);
                 if (spiderXBox != null) Show(spiderXBox, reality && (xhttp || !string.IsNullOrEmpty(server.SpiderX)));
                 if (mldsaBox != null) Show(mldsaBox, reality && (xhttp || !string.IsNullOrEmpty(server.Mldsa65Verify)));
                 if (dynamicEch != null) Show(dynamicEch, tlsOnly);

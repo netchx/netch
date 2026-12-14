@@ -461,6 +461,10 @@ public class NodeEditors
         vmess.Network = "kcp";
         vmess.HeaderType = "dns";
         vmess.RequestHost = "dns.example";
+        Assert.IsNotNull(Validate(vmess), "Mihomo falls back to no header for DNS camouflage.");
+        var xray = new CustomCore { Protocol = EConfigType.VMess, Mode = CustomCoreMode.XrayConfig };
+        Netch.Global.Settings.CustomCores.Add(xray);
+        vmess.ProtoExtra.CustomCoreId = xray.Id;
         Assert.AreEqual("dns.example", Save(vmess).RequestHost);
 
         var trojan = new TrojanServer

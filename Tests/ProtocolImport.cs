@@ -291,6 +291,7 @@ public class ProtocolImport
                   - server: wg.example
                     port: 51820
                     public-key: __KEY__
+                    allowed-ips: [10.0.0.0/8]
                     reserved: AQID
               - name: Naive Node
                 type: naive
@@ -343,6 +344,7 @@ public class ProtocolImport
         Assert.AreEqual("wg.example", servers[4].Address);
         Assert.AreEqual(51820, servers[4].Port);
         Assert.AreEqual("1,2,3", servers[4].ProtoExtra.WgReserved);
+        Assert.AreEqual("10.0.0.0/8", servers[4].ProtoExtra.WgAllowedIPs);
 
         Assert.AreEqual(true, servers[5].ProtoExtra.NaiveQuic);
         Assert.AreEqual("bbr", servers[5].ProtoExtra.CongestionControl);
@@ -356,6 +358,92 @@ public class ProtocolImport
     }
 
     [TestMethod]
+    public void WireGuardRejectsShortAddressesAndMissingExplicitPeerRoutes()
+    {
+        var link = $"wg://{WgKey}@wg.example:51820?peer_public_key={WgKey}&address=";
+        foreach (var address in new[] { "127.1", "10.2.1/32", "010.0.0.1/24", "10.0.0.1/032", "fe80::1%251/64" })
+            Assert.IsEmpty(ShareLink.ParseText(link + address));
+        Assert.HasCount(1, ShareLink.ParseText(link + "10.0.0.1/24,2001:db8::1/64"));
+
+        var yaml = $$"""
+            proxies:
+              - name: WG
+                type: wireguard
+                ip: 10.0.0.2/32
+                private-key: {{WgKey}}
+                peers:
+                  - server: wg.example
+                    port: 51820
+                    public-key: {{WgKey}}
+            """;
+        Assert.IsEmpty(ShareLink.ParseText(yaml, out var skipped));
+        Assert.AreEqual(1, skipped);
+        var node = ShareLink.ParseText(yaml.Replace("peers:", "allowed-ips: [10.0.0.0/8]\n    peers:")).Single();
+        Assert.AreEqual("10.0.0.0/8", node.ProtoExtra.WgAllowedIPs);
+    }
+
+    [TestMethod]
+    public void ShadowsocksPluginAliasesAndMuxConcurrencySurviveSharing()
+    {
+        const string prefix = "ss://aes-128-gcm:test@node.example:443/?plugin=";
+        static Server RoundTrip(string plugin, string options)
+        {
+            var node = ShareLink.ParseText(prefix + plugin + "&plugin-opts=" + Uri.EscapeDataString(options)).Single();
+            return ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+        }
+
+        var obfs = RoundTrip("obfs-local", "mode=tls;host=cdn.example");
+        Assert.AreEqual("obfs=tls;obfs-host=cdn.example", obfs.ProtoExtra.SsPluginOptions);
+        var proxy = JsonSerializer.SerializeToElement(MihomoConfig.BuildProxy(obfs, obfs.Address));
+        Assert.AreEqual("tls", proxy.GetProperty("plugin-opts").GetProperty("mode").GetString());
+        Assert.AreEqual("cdn.example", proxy.GetProperty("plugin-opts").GetProperty("host").GetString());
+        foreach (var mux in new[] { "0", "8" })
+        {
+            var ws = RoundTrip("v2ray-plugin", $"mode=websocket;mux={mux};tls");
+            StringAssert.Contains(ws.ProtoExtra.SsPluginOptions, $"mux={mux}");
+            var output = JsonSerializer.SerializeToElement(MihomoConfig.BuildProxy(ws, ws.Address));
+            Assert.AreEqual(mux != "0", output.GetProperty("plugin-opts").GetProperty("mux").GetBoolean());
+        }
+        foreach (var opts in new[] { "obfs=bogus", "mode=tls;obfs=http", "host=a;obfs-host=b", "obfs=http;unsupported=1" })
+            Assert.IsEmpty(ShareLink.ParseText(prefix + "obfs-local&plugin-opts=" + Uri.EscapeDataString(opts)));
+        Assert.IsEmpty(ShareLink.ParseText(prefix + "v2ray-plugin&plugin-opts=mux%3D-1"));
+    }
+
+    [TestMethod]
+    public void ShadowTlsPluginSettingsOverrideDefaultsAndRejectConflicts()
+    {
+        const string link = "ss://aes-128-gcm:test@node.example:443/?plugin=shadow-tls&plugin-opts=";
+        const string options = @"version=3;host=cdn.example;password=demo\;pass;skip-cert-verify=false;alpn=h2,http/1.1;client-fingerprint=chrome";
+        var uri = link + Uri.EscapeDataString(options);
+        var previous = Netch.Global.Settings;
+        try
+        {
+            Netch.Global.Settings = new Setting();
+            Netch.Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure = true;
+            var node = ShareLink.ParseText(uri + "&allowInsecure=0").Single();
+            var restored = ShareLink.ParseText(ShareLink.GetShareLink(ShareLink.ParseText(uri).Single())).Single();
+            foreach (var server in new[] { node, restored })
+            {
+                Assert.AreEqual(false, server.AllowInsecure);
+                Assert.AreEqual("demo;pass", server.ProtoExtra.ShadowTlsPassword);
+                Assert.AreEqual("cdn.example", server.Sni);
+                Assert.AreEqual("h2,http/1.1", server.Alpn);
+                var proxy = JsonSerializer.SerializeToElement(MihomoConfig.BuildProxy(server, server.Address));
+                Assert.AreEqual("chrome", proxy.GetProperty("client-fingerprint").GetString());
+                Assert.IsFalse(proxy.GetProperty("plugin-opts").TryGetProperty("skip-cert-verify", out _));
+            }
+            foreach (var conflict in new[] { "&insecure=1", "&sni=other.example", "&alpn=h3", "&fp=firefox",
+                         "%3Bsni%3Dother.example", "%3Binsecure%3Dtrue", "%3Bunsupported%3Dx" })
+                Assert.IsEmpty(ShareLink.ParseText(uri + conflict));
+            Assert.IsEmpty(ShareLink.ParseText(uri.Replace("false", "bad")));
+        }
+        finally
+        {
+            Netch.Global.Settings = previous;
+        }
+    }
+
+    [TestMethod]
     public void AllThirteenProtocolsRoundTripThroughShareLinks()
     {
         var ss16Key = Convert.ToBase64String(Enumerable.Range(1, 16).Select(n => (byte)n).ToArray());
@@ -366,14 +454,14 @@ public class ProtocolImport
             Network = "xhttp", HeaderType = "packet-up", RequestHost = "xh.example", Path = "/xhttp",
             Extra = """{"xPaddingBytes":"100-200"}""",
             StreamSecurity = "reality", Sni = "sni.example", Fingerprint = "chrome",
-            PublicKey = "pubkey123", ShortId = "abcd1234", SpiderX = "/sp", Mldsa65Verify = "mlkey",
-            ProtoExtra = { Flow = "xtls-rprx-vision-udp443", VlessEncryption = "mlkem768x25519plus.native.0rtt.sample" }
+            PublicKey = "6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ShortId = "abcd1234", SpiderX = "/sp", Mldsa65Verify = "mlkey",
+            ProtoExtra = { Flow = "xtls-rprx-vision-udp443", VlessEncryption = "mlkem768x25519plus.native.0rtt.6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
         };
         var vlRt = (VLESSServer)ShareLink.ParseText(ShareLink.GetShareLink(vlessReality)).Single();
         Assert.AreEqual("VL Reality", vlRt.Remarks);
         Assert.AreEqual(8443, vlRt.Port);
         Assert.AreEqual("xtls-rprx-vision-udp443", vlRt.ProtoExtra.Flow);
-        Assert.AreEqual("mlkem768x25519plus.native.0rtt.sample", vlRt.ProtoExtra.VlessEncryption);
+        Assert.AreEqual(vlessReality.ProtoExtra.VlessEncryption, vlRt.ProtoExtra.VlessEncryption);
         Assert.AreEqual("xhttp", vlRt.Network);
         Assert.AreEqual("packet-up", vlRt.HeaderType);
         Assert.AreEqual("xh.example", vlRt.RequestHost);
@@ -384,7 +472,7 @@ public class ProtocolImport
         Assert.AreEqual("reality", vlRt.StreamSecurity);
         Assert.AreEqual("sni.example", vlRt.Sni);
         Assert.AreEqual("chrome", vlRt.Fingerprint);
-        Assert.AreEqual("pubkey123", vlRt.PublicKey);
+        Assert.AreEqual(vlessReality.PublicKey, vlRt.PublicKey);
         Assert.AreEqual("abcd1234", vlRt.ShortId);
         Assert.AreEqual("/sp", vlRt.SpiderX);
         Assert.AreEqual("mlkey", vlRt.Mldsa65Verify);
@@ -396,7 +484,9 @@ public class ProtocolImport
             StreamSecurity = "tls", Sni = "sni.example", Alpn = "h2", Fingerprint = "firefox",
             AllowInsecure = true, EchConfigList = "AQIDBA==", EchForceQuery = "full"
         };
-        var grpcRt = (VLESSServer)ShareLink.ParseText(ShareLink.GetShareLink(vlessGrpc)).Single();
+        var grpcIssues = new NodeImportIssues();
+        var grpcCandidates = ShareLink.ParseCandidates(ShareLink.GetShareLink(vlessGrpc), grpcIssues);
+        var grpcRt = (VLESSServer)grpcCandidates.Single();
         Assert.AreEqual("grpc", grpcRt.Network);
         Assert.AreEqual("multi", grpcRt.HeaderType);
         Assert.AreEqual("auth.example", grpcRt.RequestHost);
@@ -405,6 +495,9 @@ public class ProtocolImport
         Assert.AreEqual(true, grpcRt.AllowInsecure);
         Assert.AreEqual("AQIDBA==", grpcRt.EchConfigList);
         Assert.AreEqual("full", grpcRt.EchForceQuery);
+        grpcIssues.FilterByCore(grpcCandidates);
+        Assert.IsEmpty(grpcCandidates);
+        Assert.AreEqual(1, grpcIssues.Skipped);
 
         var vmess = new VMessServer
         {
@@ -414,7 +507,9 @@ public class ProtocolImport
             AllowInsecure = false, EchConfigList = "AQIDBA==", EchForceQuery = "half", CertSha = CertSha256,
             ProtoExtra = { AlterId = 1, VmessSecurity = "aes-128-gcm" }
         };
-        var vmRt = (VMessServer)ShareLink.ParseText(ShareLink.GetShareLink(vmess)).Single();
+        var vmIssues = new NodeImportIssues();
+        var vmCandidates = ShareLink.ParseCandidates(ShareLink.GetShareLink(vmess), vmIssues);
+        var vmRt = (VMessServer)vmCandidates.Single();
         Assert.AreEqual(1, vmRt.ProtoExtra.AlterId);
         Assert.AreEqual("aes-128-gcm", vmRt.ProtoExtra.VmessSecurity);
         Assert.AreEqual("kcp", vmRt.Network);
@@ -425,6 +520,9 @@ public class ProtocolImport
         Assert.AreEqual("AQIDBA==", vmRt.EchConfigList);
         Assert.AreEqual("half", vmRt.EchForceQuery);
         Assert.AreEqual(CertSha256, vmRt.CertSha);
+        vmIssues.FilterByCore(vmCandidates);
+        Assert.IsEmpty(vmCandidates);
+        Assert.AreEqual(1, vmIssues.Skipped);
 
         var trojan = new TrojanServer
         {
@@ -725,7 +823,7 @@ public class ProtocolImport
                 tls: true
                 servername: sni.example
                 reality-opts:
-                  public-key: pubkey
+                  public-key: 6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA
                   short-id: abcd
                   spider-x: /custom
               - name: Conflicting SNI

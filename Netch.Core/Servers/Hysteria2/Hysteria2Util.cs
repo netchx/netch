@@ -184,7 +184,18 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         server.Password = Utils.Utils.UrlDecode(url.UserInfo);
 
         var query = Utils.Utils.ParseQueryString(url.Query);
+        if (GetFirstQueryValue(query, "realm", "realm-id", "realm_id", "realmId", "realm-url", "realm_url", "realmUrl",
+                "realm-name", "realm_name", "realmName", "realm-token", "realm_token", "realmToken",
+                "realm-opts", "realm_opts", "realmOpts").Length > 0)
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "realm",
+                "Hysteria2 Realm credentials cannot be used as a direct server password.");
         ResolveTlsQueryOnly(query, server);
+        if (query["hostname"] is { Length: > 0 } hostname)
+        {
+            if (server.Sni.IsNotEmpty() && !string.Equals(server.Sni, hostname, StringComparison.OrdinalIgnoreCase))
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "sni", "Conflicting SNI and hostname values.");
+            server.Sni = hostname;
+        }
         server.StreamSecurity = Constants.StreamSecurity;
 
         var mport = GetQueryDecoded(query, "mport");
@@ -211,14 +222,14 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         server.ProtoExtra.UpMbps = ReadMbps(GetFirstQueryValue(query, "upmbps", "up", "up_mbps"), "up");
         server.ProtoExtra.DownMbps = ReadMbps(GetFirstQueryValue(query, "downmbps", "down", "down_mbps"), "down");
 
-        var password = GetFirstQueryValue(query, "obfs-password", "obfs_password");
+        var password = QueryAlias(query, "obfs-password", "obfs_password", "obfsPassword");
         var obfs = GetQueryDecoded(query, "obfs");
         // Older share links supplied the Salamander password without an obfs type.
         if (obfs.IsNullOrEmpty() && password.IsNotEmpty())
             obfs = "salamander";
         ReadObfuscation(server.ProtoExtra, obfs, password,
-            GetFirstQueryValue(query, "obfs-min-packet-size", "obfs_min_packet_size"),
-            GetFirstQueryValue(query, "obfs-max-packet-size", "obfs_max_packet_size"));
+            QueryAlias(query, "obfs-min-packet-size", "obfs_min_packet_size", "minPacketSize"),
+            QueryAlias(query, "obfs-max-packet-size", "obfs_max_packet_size", "maxPacketSize"));
 
         return [server];
     }
@@ -227,6 +238,8 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         string? minPacketSize, string? maxPacketSize)
     {
         extra.Obfs = string.IsNullOrWhiteSpace(type) ? Constants.None : type.Trim().ToLowerInvariant();
+        if (extra.Obfs == "plain")
+            extra.Obfs = Constants.None;
         if (extra.Obfs is not (Constants.None or "salamander" or "gecko"))
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "obfs", "Unsupported Hysteria2 obfuscation.");
         if (extra.Obfs != Constants.None && string.IsNullOrWhiteSpace(password))

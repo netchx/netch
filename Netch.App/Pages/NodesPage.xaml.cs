@@ -69,7 +69,7 @@ public sealed partial class NodesPage : Page
         var import = new DropDownButton { Content = T("Import", "导入") };
         import.Flyout = Menu(
             (T("From clipboard", "从剪贴板"), () => ImportAsync(import, fromFile: false).Forget()),
-            (T("From Clash YAML file", "从 Clash YAML 文件"), () => ImportAsync(import, fromFile: true).Forget()));
+            (T("Import from file", "从文件导入"), () => ImportAsync(import, fromFile: true).Forget()));
         _updateAll = new DropDownButton { Content = IconContent(Icons.Refresh, T("Update subscriptions", "更新订阅")) };
         Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_updateAll, T("Update subscriptions", "更新订阅"));
         _updateAll.Flyout = Menu(
@@ -735,6 +735,18 @@ public sealed partial class NodesPage : Page
                     new MenuFlyoutSeparator(),
                     MenuItem(T("Delete", "删除"), Icons.Delete, () => DeleteSubscriptionAsync(sub).Forget(), destructive: true)));
             var detail = new StackPanel { Spacing = 1, Children = { Text(sub.Remark, 15, true), Caption(sub.Link), Caption(schedule) } };
+            if (Uri.TryCreate(sub.WebPageUrl, UriKind.Absolute, out var page) && page.Scheme is "http" or "https" && page.UserInfo.Length == 0)
+            {
+                var info = new HyperlinkButton
+                {
+                    Content = T("Subscription page", "订阅详情") + " · " + page.IdnHost,
+                    NavigateUri = page,
+                    Padding = new Thickness(0, 2, 0, 2),
+                    MinHeight = 0,
+                    FontSize = 13
+                };
+                detail.Children.Add(info);
+            }
             if (sub.LastImportIssue.Length > 0)
             {
                 var reason = Caption(sub.LastImportIssue);
@@ -1117,6 +1129,8 @@ public sealed partial class NodesPage : Page
                 picker.FileTypeFilter.Add(".yaml");
                 picker.FileTypeFilter.Add(".yml");
                 picker.FileTypeFilter.Add(".txt");
+                picker.FileTypeFilter.Add(".json");
+                picker.FileTypeFilter.Add(".conf");
                 if (await picker.PickSingleFileAsync() is not { } file)
                     return;
                 filePath = file.Path;

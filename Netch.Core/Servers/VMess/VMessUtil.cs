@@ -48,6 +48,9 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             insecure = item.AllowInsecure switch { true => "1", false => "0", _ => null },
             extra = item.Extra.IsNotEmpty() ? item.Extra : null,
             pbk = item.PublicKey.IsNotEmpty() ? item.PublicKey : null,
+            supportX25519Mlkem768 = item.ProtoExtra.RealitySupportX25519Mlkem768 switch { true => "1", false => "0", _ => null },
+            mtu = item.ProtoExtra.Kcp?.Mtu?.ToString(System.Globalization.CultureInfo.InvariantCulture),
+            tti = item.ProtoExtra.Kcp?.Tti?.ToString(System.Globalization.CultureInfo.InvariantCulture),
             sid = item.ShortId.IsNotEmpty() ? item.ShortId : null,
             spx = item.SpiderX.IsNotEmpty() ? item.SpiderX : null,
             pqv = item.Mldsa65Verify.IsNotEmpty() ? item.Mldsa65Verify : null,
@@ -136,6 +139,7 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "insecure", "Invalid certificate verification flag.");
         item.Extra = Utils.Utils.ToString(vmessQRCode.extra);
         item.PublicKey = Utils.Utils.ToString(vmessQRCode.pbk);
+        ReadRealityFlag(item, vmessQRCode.supportX25519Mlkem768);
         item.ShortId = Utils.Utils.ToString(vmessQRCode.sid);
         item.SpiderX = Utils.Utils.ToString(vmessQRCode.spx);
         item.Mldsa65Verify = Utils.Utils.ToString(vmessQRCode.pqv);
@@ -144,6 +148,7 @@ public class VMessUtil : ServerUtilBase, IServerUtil
         item.CertSha = Utils.Utils.ToString(vmessQRCode.pcs);
         ApplyCertificateName(item, vmessQRCode.vcn);
         SubscriptionTransport.ReadVmessOptions(item, vmessQRCode.packetEncoding, vmessQRCode.ed, vmessQRCode.eh);
+        ReadKcpQuery(item, vmessQRCode.mtu, vmessQRCode.tti, vmessQRCode.fm?.ToString());
 
         AddServerCommon(item);
         return item;

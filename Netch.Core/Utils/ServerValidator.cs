@@ -62,14 +62,22 @@ public static class ServerValidator
         if (string.IsNullOrWhiteSpace(value))
             return false;
 
-        var items = value.Split(',');
-        return items.All(address =>
+        return value.Split(',', StringSplitOptions.TrimEntries).All(address =>
         {
-            var trimmed = address.Trim();
-            return trimmed.Length > 0 &&
-                (IPAddress.TryParse(trimmed, out _) || RouteUtils.TryParseIPNetwork(trimmed, out _, out _));
+            var parts = address.Split('/', 2);
+            if (!IsWireGuardIp(parts[0], out var ip))
+                return false;
+            return parts.Length == 1 ||
+                byte.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var bits) &&
+                bits.ToString(CultureInfo.InvariantCulture) == parts[1] &&
+                bits <= (ip.AddressFamily == AddressFamily.InterNetwork ? 32 : 128);
         });
     }
+
+    // IPAddress accepts legacy shorthand and octal IPv4. The cores parse the original text as a literal.
+    private static bool IsWireGuardIp(string value, [System.Diagnostics.CodeAnalysis.NotNullWhen(true)] out IPAddress? ip) =>
+        IPAddress.TryParse(value, out ip) && !value.Contains('%') && !value.StartsWith('[') &&
+        (ip.AddressFamily != AddressFamily.InterNetwork || value == ip.ToString());
 
     public static bool IsValidWireGuardReserved(string? value)
     {
@@ -345,7 +353,9 @@ public static class ServerValidator
         }
     }
 
-    public static bool IsValidJsonObject(string? text)
+    public static bool IsValidJsonObject(string? text) => IsValidJsonObject(text, importing: false);
+
+    private static bool IsValidJsonObject(string? text, bool importing)
     {
         if (string.IsNullOrWhiteSpace(text))
             return true;
@@ -353,11 +363,40 @@ public static class ServerValidator
         try
         {
             using var document = JsonDocument.Parse(text);
-            return document.RootElement.ValueKind == JsonValueKind.Object;
+            if (document.RootElement.ValueKind != JsonValueKind.Object)
+                return false;
+            if (importing)
+                ValidateXhttpDependencies(document.RootElement);
+            return true;
         }
-        catch (JsonException)
+        catch (Exception e) when (e is JsonException or InvalidOperationException)
         {
             return false;
+        }
+    }
+
+    private static void ValidateXhttpDependencies(JsonElement value)
+    {
+        // Xray builds downloadSettings as a second stream, including its TLS certificates
+        // and socket options. An imported node must not reference local files or other proxies.
+        if (value.ValueKind == JsonValueKind.Array)
+        {
+            foreach (var child in value.EnumerateArray())
+                ValidateXhttpDependencies(child);
+        }
+        else if (value.ValueKind == JsonValueKind.Object)
+        {
+            foreach (var field in value.EnumerateObject())
+            {
+                var name = field.Name.ToLowerInvariant();
+                if (name == "headers") continue;
+                if (name is "certificatefile" or "keyfile" or "masterkeylog" or "dialerproxy" &&
+                    field.Value.ValueKind != JsonValueKind.Null &&
+                    (field.Value.ValueKind != JsonValueKind.String || !string.IsNullOrEmpty(field.Value.GetString())))
+                    throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "xhttp.extra." + name,
+                        "XHTTP references an external file or a proxy chain.");
+                ValidateXhttpDependencies(field.Value);
+            }
         }
     }
 
@@ -366,6 +405,39 @@ public static class ServerValidator
         var normalized = string.IsNullOrWhiteSpace(network) ? Constants.DefaultNetwork : network.Trim().ToLowerInvariant();
         return normalized is "tcp" or "raw" or "grpc" or "xhttp" ||
             (normalized is "http" or "h2" && type is EConfigType.VLESS or EConfigType.VMess);
+    }
+
+    private static bool IsRawKey(string value, int length) =>
+        value.Length == (length * 8 + 5) / 6 &&
+        value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') &&
+        System.Buffers.Text.Base64Url.IsValid(value, out var decoded) && decoded == length;
+
+    // The client accepts an optional sequence of length/gap triples followed by one or more
+    // raw URL-safe X25519 (32 bytes) or ML-KEM-768 (1184 bytes) public keys.
+    private static bool IsVlessEncryption(string value)
+    {
+        if (value == Constants.None) return true;
+        var parts = value.Split('.');
+        if (parts.Length < 4 || parts[0] != "mlkem768x25519plus" || parts[1] is not ("native" or "xorpub" or "random") ||
+            parts[2] is not ("0rtt" or "1rtt")) return false;
+        long maxLength = 0;
+        var hasKey = false;
+        for (var i = 3; i < parts.Length; i++)
+        {
+            var part = parts[i];
+            if (IsRawKey(part, 32) || IsRawKey(part, 1184))
+            {
+                hasKey = true;
+                continue;
+            }
+            if (hasKey || part.Length >= 20 || part.Split('-') is not [var chance, var low, var high] ||
+                !int.TryParse(chance, NumberStyles.None, CultureInfo.InvariantCulture, out var probability) ||
+                !int.TryParse(low, NumberStyles.None, CultureInfo.InvariantCulture, out var min) ||
+                !int.TryParse(high, NumberStyles.None, CultureInfo.InvariantCulture, out var max) ||
+                i == 3 && (probability < 100 || min < 35 || max < 35)) return false;
+            if ((i - 3) % 2 == 0) maxLength += Math.Max(min, max);
+        }
+        return hasKey && maxLength <= 65553;
     }
 
     public static string? Validate(Server server) => Validate(server, importing: false);
@@ -398,17 +470,22 @@ public static class ServerValidator
             case EConfigType.VLESS:
                 if (string.IsNullOrWhiteSpace(server.Password))
                     return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(extra.VlessEncryption))
-                {
-                    var enc = extra.VlessEncryption.Trim();
-                    if (enc != Constants.None && enc.Split('.') is not ["mlkem768x25519plus", _, _, _, ..])
-                        return "Invalid VLESS encryption setting.";
-                }
+                if (!string.IsNullOrWhiteSpace(extra.VlessEncryption) && !IsVlessEncryption(extra.VlessEncryption))
+                    return "Invalid VLESS encryption setting.";
+                if (extra.Flow is not (null or "" or "none" or "xtls-rprx-vision" or "xtls-rprx-vision-udp443"))
+                    return "Invalid VLESS flow.";
                 break;
 
             case EConfigType.VMess:
                 if (string.IsNullOrWhiteSpace(server.Password))
                     return "Check the required protocol fields.";
+                if (extra.VmessSecurity.IsNotEmpty())
+                {
+                    var cipher = extra.VmessSecurity.ToLowerInvariant();
+                    if (!Constants.VmessSecurities.Contains(cipher))
+                        return "Invalid VMess cipher.";
+                    if (importing) extra.VmessSecurity = cipher;
+                }
                 if (extra.AlterId is < 0 or > ushort.MaxValue)
                     return "Check the required protocol fields.";
                 break;
@@ -639,11 +716,15 @@ public static class ServerValidator
                 if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan &&
                     !SupportsReality(server.ConfigType, server.Network))
                     return "Choose a transport that supports REALITY or change the TLS security mode.";
+                if (!IsRawKey(server.PublicKey, 32))
+                    return "Invalid REALITY public key.";
             }
+            else if (server is VMessServer or TrojanServer && !string.IsNullOrEmpty(server.PublicKey))
+                return "A REALITY public key requires REALITY.";
 
-            if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan &&
+            if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan or EConfigType.Shadowsocks &&
                 server.GetNetwork() == nameof(ETransport.xhttp) &&
-                !IsValidJsonObject(server.Extra))
+                !IsValidJsonObject(server.Extra, importing))
                 return "XHTTP extra must be a valid JSON object.";
         }
 
@@ -663,6 +744,29 @@ public static class ServerValidator
         if (ValidateLegacyMux(server, core) is { } error)
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "mux", error);
         SubscriptionTransport.ValidateCore(server, core);
+        // Exercise the same in-memory builder as launch. Never start a core or resolve hosts on import.
+        try
+        {
+            switch (core)
+            {
+                case CoreSelector.CoreKind.Mihomo:
+                    MihomoConfig.BuildProxy(server, server.Address);
+                    break;
+                case CoreSelector.CoreKind.Singbox:
+                    SingboxController.BuildOutbounds(server);
+                    break;
+                case CoreSelector.CoreKind.Xray:
+                    V2rayConfigUtils.GenerateOutbound(server);
+                    break;
+            }
+        }
+        catch (Exception e) when (e is MessageException or InvalidOperationException or ArgumentException or
+                                 FormatException or JsonException or OverflowException or NotSupportedException)
+        {
+            // Builder messages can embed values from the link. Log only the failing stage and exception type.
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "outbound",
+                $"{core} could not build the outbound configuration ({e.GetType().Name}).");
+        }
     }
 
     public static string? ValidateLegacyMux(Server server) => ValidateLegacyMux(server, null);
@@ -692,7 +796,20 @@ public static class ServerValidator
             return "The WireGuard local interface address is invalid.";
         if (!IsValidWireGuardReserved(extra.WgReserved))
             return "WireGuard reserved must contain three values between 0 and 255.";
-        if (extra.WgMtu is <= 0)
+        try
+        {
+            WireGuardConfig.AllowedIPs(extra.WgAllowedIPs);
+        }
+        catch (SubscriptionParseException e)
+        {
+            return e.Message;
+        }
+        if (extra.WgPersistentKeepalive is < 0 or > ushort.MaxValue)
+            return "WireGuard keepalive must be between 0 and 65535 seconds.";
+        if (!string.IsNullOrWhiteSpace(extra.WgDns) && extra.WgDns.Split(',', StringSplitOptions.TrimEntries)
+                .Any(value => !IsWireGuardIp(value, out _)))
+            return "Invalid WireGuard DNS addresses.";
+        if (extra.WgMtu is <= 0 or > ushort.MaxValue)
             return "Check the required protocol fields.";
         return null;
     }

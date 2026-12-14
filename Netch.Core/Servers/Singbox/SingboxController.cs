@@ -1,6 +1,5 @@
 using System.Globalization;
 using System.Net;
-using System.Net.Sockets;
 using Netch.Enums;
 using Netch.Manager;
 using System.Text.Json;
@@ -339,7 +338,10 @@ public sealed class SingboxController : Guard, IServerController
                 outbound["uuid"] = server.Username;
                 outbound["password"] = server.Password;
                 outbound["congestion_control"] = extra.CongestionControl.IsNullOrEmpty() ? "bbr" : extra.CongestionControl;
-                if (extra.TuicUdpRelayMode.IsNotEmpty()) outbound["udp_relay_mode"] = extra.TuicUdpRelayMode;
+                if (extra.TuicHeartbeatMs is { } heartbeat)
+                    outbound["heartbeat"] = heartbeat.ToString(CultureInfo.InvariantCulture) + "ms";
+                if (extra.TuicUdpOverStream == true) outbound["udp_over_stream"] = true;
+                else if (extra.TuicUdpRelayMode.IsNotEmpty()) outbound["udp_relay_mode"] = extra.TuicUdpRelayMode;
                 if (extra.TuicReduceRtt == true) outbound["zero_rtt_handshake"] = true;
                 if (extra.TuicDisableSni == true && tls != null) tls["disable_sni"] = true;
                 break;
@@ -527,8 +529,10 @@ public sealed class SingboxController : Guard, IServerController
             ["port"] = server.Port,
             ["public_key"] = extra.WgPublicKey.IsNullOrEmpty() ? server.PublicKey : extra.WgPublicKey,
             ["pre_shared_key"] = extra.WgPresharedKey,
-            ["allowed_ips"] = new[] { "0.0.0.0/0", "::/0" }
+            ["allowed_ips"] = WireGuardConfig.AllowedIPs(extra.WgAllowedIPs) ?? ["0.0.0.0/0", "::/0"]
         };
+        if (extra.WgPersistentKeepalive is { } keepalive)
+            peer["persistent_keepalive_interval"] = keepalive;
         if (Utils.Utils.String2List(extra.WgReserved) is { Count: > 0 } reserved)
         {
             if (reserved.Count != 3 || reserved.Any(value => !byte.TryParse(value, out _)))
@@ -540,13 +544,7 @@ public sealed class SingboxController : Guard, IServerController
         {
             ["type"] = "wireguard",
             ["tag"] = tag,
-            ["address"] = addresses.Select(address =>
-            {
-                var value = address.Trim();
-                return IPAddress.TryParse(value, out var ip)
-                    ? $"{ip}/{(ip.AddressFamily == AddressFamily.InterNetwork ? 32 : 128)}"
-                    : value;
-            }).ToArray(),
+            ["address"] = addresses.Select(WireGuardConfig.InterfacePrefix).ToArray(),
             ["private_key"] = server.Password,
             ["mtu"] = extra.WgMtu is > 0 ? extra.WgMtu : 1280,
             ["peers"] = new[] { peer }

@@ -33,7 +33,7 @@ internal sealed class WelcomeWindow : Window
     private enum ImportSourceTab
     {
         Subscription,
-        ClashYaml,
+        File,
         Clipboard,
         Manual
     }
@@ -368,7 +368,7 @@ internal sealed class WelcomeWindow : Window
     {
         var tabs = Row(
             SourceTabButton(ImportSourceTab.Subscription, Icons.Link, T("Subscription URL", "订阅链接")),
-            SourceTabButton(ImportSourceTab.ClashYaml, Icons.OpenFile, T("Clash YAML file", "Clash YAML 文件")),
+            SourceTabButton(ImportSourceTab.File, Icons.OpenFile, T("Import from file", "从文件导入")),
             SourceTabButton(ImportSourceTab.Clipboard, Icons.Paste, T("Clipboard", "剪贴板")),
             SourceTabButton(ImportSourceTab.Manual, Icons.Add, T("Add manually", "手动添加")));
         tabs.Name = "ImportSourceTabs";
@@ -452,7 +452,7 @@ internal sealed class WelcomeWindow : Window
         _sourceContent.Content = _sourceTab switch
         {
             ImportSourceTab.Subscription => BuildSubscriptionTab(),
-            ImportSourceTab.ClashYaml => BuildClashYamlTab(),
+            ImportSourceTab.File => BuildFileTab(),
             ImportSourceTab.Clipboard => BuildClipboardTab(),
             _ => BuildManualTab()
         };
@@ -504,11 +504,11 @@ internal sealed class WelcomeWindow : Window
         return panel;
     }
 
-    private UIElement BuildClashYamlTab()
+    private UIElement BuildFileTab()
     {
-        var title = Text(T("Import from a local Clash file", "从本地文件导入 Clash 配置"), 14.5, strong: true);
-        var desc = Caption(T("Supports .yaml, .yml, and .txt files. Nodes are grouped by file name.",
-            "支持 .yaml / .yml / .txt，自动按文件名创建本地分组。"));
+        var title = Text(T("Import nodes from a file", "从文件导入节点"), 14.5, strong: true);
+        var desc = Caption(T("Choose a YAML, JSON, TXT or WireGuard .conf file. Nodes are grouped by file name.",
+            "支持 YAML、JSON、TXT 和 WireGuard .conf，按文件名分组。"));
         desc.TextWrapping = TextWrapping.Wrap;
 
         var info = Stack(title, desc);
@@ -525,8 +525,8 @@ internal sealed class WelcomeWindow : Window
     private UIElement BuildClipboardTab()
     {
         var title = Text(T("Read nodes from clipboard", "读取剪贴板中的节点"), 14.5, strong: true);
-        var desc = Caption(T("Detects share links, Base64 subscriptions, and Clash YAML.",
-            "自动识别分享链接、Base64 列表或 Clash YAML 片段。"));
+        var desc = Caption(T("Paste share links, Base64, YAML, JSON or WireGuard settings.",
+            "支持分享链接、Base64、YAML、JSON 和 WireGuard 配置。"));
         desc.TextWrapping = TextWrapping.Wrap;
 
         var info = Stack(title, desc);
@@ -618,6 +618,8 @@ internal sealed class WelcomeWindow : Window
         picker.FileTypeFilter.Add(".yaml");
         picker.FileTypeFilter.Add(".yml");
         picker.FileTypeFilter.Add(".txt");
+        picker.FileTypeFilter.Add(".json");
+        picker.FileTypeFilter.Add(".conf");
         if (await picker.PickSingleFileAsync() is not { } file)
             return null;
 

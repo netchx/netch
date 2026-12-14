@@ -314,6 +314,7 @@ public static class ServerEditorHelper
             server.StreamSecurity != Constants.StreamSecurityReality)
         {
             server.PublicKey = string.Empty;
+            extra.RealitySupportX25519Mlkem768 = null;
             server.ShortId = string.Empty;
             server.SpiderX = string.Empty;
             server.Mldsa65Verify = string.Empty;

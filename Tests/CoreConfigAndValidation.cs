@@ -108,8 +108,8 @@ public class CoreConfigAndValidation
             {
                 Address = "vless.example", Port = 443, Password = Uuid,
                 Network = "xhttp", HeaderType = "packet-up", StreamSecurity = "reality",
-                PublicKey = "pub", ShortId = "0123abcd", Extra = """{"xPaddingBytes":"100"}""",
-                ProtoExtra = { VlessEncryption = "mlkem768x25519plus.native.0rtt.sample" }
+                PublicKey = "6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ShortId = "0123abcd", Extra = """{"xPaddingBytes":"100"}""",
+                ProtoExtra = { VlessEncryption = "mlkem768x25519plus.native.0rtt.6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }
             },
             new VMessServer
             {
@@ -120,7 +120,7 @@ public class CoreConfigAndValidation
             new TrojanServer
             {
                 Address = "trojan.example", Port = 443, Password = "pw",
-                Network = "grpc", StreamSecurity = "reality", PublicKey = "pub"
+                Network = "grpc", StreamSecurity = "reality", PublicKey = "6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
             },
             new ShadowsocksServer
             {
@@ -258,7 +258,7 @@ public class CoreConfigAndValidation
         AssertInvalid(new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "ws", StreamSecurity = "reality", PublicKey = "pub" }, "REALITY");
         AssertInvalid(new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "xhttp", Extra = "[1,2]" }, "XHTTP extra");
         AssertInvalid(new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "xhttp", Extra = "{bad" }, "XHTTP extra");
-        Assert.IsNull(ServerValidator.Validate(new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "h2", StreamSecurity = "reality", PublicKey = "pub" }));
+        Assert.IsNull(ServerValidator.Validate(new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "h2", StreamSecurity = "reality", PublicKey = "6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA" }));
 
         AssertInvalid(new VMessServer { Address = "127.0.0.1", Port = 443 });
         AssertInvalid(new VMessServer { Address = "127.0.0.1", Port = 443, Password = Uuid, ProtoExtra = { AlterId = -1 } });
@@ -982,7 +982,7 @@ public class CoreConfigAndValidation
     {
         var basic = Netch.Global.Settings.V2RayConfig.CoreBasicItem;
         basic.DefFingerprint = "firefox";
-        var fromLink = ShareLink.ParseText($"vless://{Uuid}@node.example:443?security=reality&pbk=public").Single();
+        var fromLink = ShareLink.ParseText($"vless://{Uuid}@node.example:443?security=reality&pbk=6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA").Single();
         Assert.IsTrue(string.IsNullOrEmpty(fromLink.Fingerprint));
         Assert.IsFalse(ShareLink.GetShareLink(fromLink).Contains("fp=", StringComparison.Ordinal));
         foreach (var (setting, expected) in new[] { ("safari", "safari"), ("none", "chrome"), ("", "chrome") })

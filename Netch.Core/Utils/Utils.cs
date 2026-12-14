@@ -467,13 +467,27 @@ public static class Utils
             {
                 result.Add(key, val);
             }
-            else if (!string.Equals(previous, val, StringComparison.OrdinalIgnoreCase) &&
-                     key.ToLowerInvariant() is "security" or "tls" or "insecure" or "allowinsecure" or "allow_insecure"
-                         or "skip-cert-verify" or "pcs" or "hpkp" or "pinsha256" or "sni" or "servername" or "vcn"
-                         or "packetencoding" or "packetaddr" or "xudp" or "ed" or "eh" or "udp" or "tfo" or "mptcp")
+            else if (previous != val)
             {
-                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, key.ToLowerInvariant(),
-                    "Conflicting values for a share link parameter.");
+                // Apply the same comparison to every spelling without changing the key seen by protocol readers.
+                var field = key.Replace("-", "").Replace("_", "").ToLowerInvariant();
+                var conflict = field switch
+                {
+                    "fm" or "finalmask" or "plugin" or "pluginopts" or "pluginoptions" or "pbk" or "ech" or "encryption" or
+                    "obfspassword" or "realm" or "realmid" or "realmurl" or "realmname" or "realmtoken" or "realmopts" => true,
+                    "security" or "tls" or "insecure" or "allowinsecure" or "skipcertverify" or "pcs" or "hpkp" or
+                    "pinsha256" or "sni" or "servername" or "hostname" or "vcn" or "packetencoding" or "packetaddr" or
+                    "xudp" or "ed" or "eh" or "udp" or "tfo" or "mptcp" or "uot" or "udpovertcp" or "mtu" or "tti" or "supportx25519mlkem768" or
+                    "heartbeat" or "heartbeatinterval" or "minpacketsize" or "maxpacketsize" or "obfs" or
+                    "obfsminpacketsize" or "obfsmaxpacketsize" or "udpoverstream" or "udpoverstreamversion" or
+                    "udprelaymode" or "congestioncontrol" or "congestioncontroller" or "disablesni" or "reducertt" or
+                    "hopinterval" or "hopintervalmax" or "idlesessioncheckinterval" or "idlesessiontimeout" or
+                    "minidlesession" => !previous.Equals(val, StringComparison.OrdinalIgnoreCase),
+                    _ => false
+                };
+                if (conflict)
+                    throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field,
+                        "Conflicting values for a share link parameter.");
             }
         }
 

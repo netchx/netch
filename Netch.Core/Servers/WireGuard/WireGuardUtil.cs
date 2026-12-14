@@ -1,3 +1,5 @@
+using System.Collections.Specialized;
+using System.Globalization;
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
@@ -33,64 +35,59 @@ public class WireGuardUtil : ServerUtilBase, IServerUtil
             remark = "#" + Utils.Utils.UrlEncode(item.Remarks);
         }
 
-        var dicQuery = new Dictionary<string, string>();
-        if (!item.ProtoExtra.WgPublicKey.IsNullOrEmpty())
-        {
-            dicQuery.Add("publickey", Utils.Utils.UrlEncode(item.ProtoExtra.WgPublicKey));
-        }
-        if (!item.ProtoExtra.WgReserved.IsNullOrEmpty())
-        {
-            dicQuery.Add("reserved", Utils.Utils.UrlEncode(item.ProtoExtra.WgReserved));
-        }
-        if (!item.ProtoExtra.WgPresharedKey.IsNullOrEmpty())
-        {
-            dicQuery.Add("presharedkey", Utils.Utils.UrlEncode(item.ProtoExtra.WgPresharedKey));
-        }
-        if (!item.ProtoExtra.WgInterfaceAddress.IsNullOrEmpty())
-        {
-            dicQuery.Add("address", Utils.Utils.UrlEncode(item.ProtoExtra.WgInterfaceAddress));
-        }
-        dicQuery.Add("mtu", Utils.Utils.UrlEncode(item.ProtoExtra.WgMtu > 0 ? item.ProtoExtra.WgMtu.ToString() : "1280"));
-        return ToUri(EConfigType.WireGuard, item.Address, item.Port, item.Password, dicQuery, remark);
+        return ToUri(EConfigType.WireGuard, item.Address, item.Port, item.Password, ShareQuery(item), remark);
     }
 
-    public IEnumerable<Server> ParseUri(string str)
+    internal static Dictionary<string, string> ShareQuery(WireGuardServer server)
     {
-        var url = Utils.Utils.TryUri(str);
-        if (url == null || url.IdnHost.IsNullOrEmpty() || !ServerValidator.IsValidPort(url.Port))
+        var extra = server.ProtoExtra;
+        var result = new Dictionary<string, string>();
+        void Add(string key, string? value)
         {
-            return [];
+            if (!string.IsNullOrWhiteSpace(value))
+                result.Add(key, Utils.Utils.UrlEncode(value));
         }
-
-        var query = Utils.Utils.ParseQueryString(url.Query);
-        WireGuardServer item = AmneziaWGUtil.HasAwgQueryParams(query)
-            ? new AmneziaWGServer()
-            : new WireGuardServer();
-
-        item.Address = url.IdnHost;
-        item.Port = url.Port;
-        item.Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped);
-        item.Password = Utils.Utils.UrlDecode(url.UserInfo);
-
-        AmneziaWGUtil.PopulateWireGuardQuery(query, item);
-        if (item is AmneziaWGServer awg && !AmneziaWGUtil.TryPopulateAwgQuery(query, awg))
-        {
-            return [];
-        }
-
-        return [item];
+        Add("publickey", extra.WgPublicKey.IsNullOrEmpty() ? server.PublicKey : extra.WgPublicKey);
+        Add("reserved", extra.WgReserved);
+        Add("presharedkey", extra.WgPresharedKey);
+        Add("address", extra.WgInterfaceAddress);
+        Add("allowedips", extra.WgAllowedIPs);
+        Add("keepalive", extra.WgPersistentKeepalive?.ToString(CultureInfo.InvariantCulture));
+        Add("dns", extra.WgDns);
+        Add("mtu", extra.WgMtu > 0 ? extra.WgMtu.Value.ToString(CultureInfo.InvariantCulture) : "1280");
+        return result;
     }
 
-    public bool CheckServer(Server s)
+    public IEnumerable<Server> ParseUri(string str) => ParseLink(str, false);
+
+    internal static IEnumerable<Server> ParseLink(string text, bool amnezia)
     {
-        var extra = s.ProtoExtra;
-        var peerKey = string.IsNullOrWhiteSpace(extra.WgPublicKey) ? s.PublicKey : extra.WgPublicKey;
-        return s.Address.IsNotEmpty()
-            && ServerValidator.IsValidPort(s.Port)
-            && ServerValidator.IsValidWireGuardKey(s.Password)
-            && ServerValidator.IsValidWireGuardKey(peerKey)
-            && (string.IsNullOrWhiteSpace(extra.WgPresharedKey) || ServerValidator.IsValidWireGuardKey(extra.WgPresharedKey))
-            && ServerValidator.IsValidWireGuardAddresses(extra.WgInterfaceAddress)
-            && ServerValidator.IsValidWireGuardReserved(extra.WgReserved);
+        // A raw Base64 private key may contain '/' in the userinfo segment.
+        var start = text.IndexOf("://", StringComparison.Ordinal) + 3;
+        var end = text.IndexOfAny(['?', '#']);
+        var at = text.AsSpan(0, end < 0 ? text.Length : end).LastIndexOf('@');
+        if (at > start && text.AsSpan(start, at - start).Contains('/'))
+            text = text[..start] + text[start..at].Replace("/", "%2F", StringComparison.Ordinal) + text[at..];
+        var uri = Utils.Utils.TryUri(text);
+        if (uri == null || uri.IdnHost.IsNullOrEmpty() || !ServerValidator.IsValidPort(uri.Port))
+            return [];
+        var options = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
+        if (uri.UserInfo.Length != 0)
+            WireGuardConfig.AddOption(options, "privatekey", Utils.Utils.UrlDecode(uri.UserInfo));
+        foreach (var pair in uri.Query.TrimStart('?').Split('&', StringSplitOptions.RemoveEmptyEntries))
+        {
+            var parts = pair.Split('=', 2);
+            var key = WireGuardConfig.OptionName(Utils.Utils.UrlDecode(parts[0]));
+            var value = parts.Length == 2 ? Utils.Utils.UrlDecode(parts[1]) : string.Empty;
+            WireGuardConfig.AddOption(options, key, value);
+        }
+
+        var server = WireGuardConfig.CreateServer(uri, options, amnezia);
+        if (server == null)
+            return [];
+        server.Remarks = uri.GetComponents(UriComponents.Fragment, UriFormat.Unescaped);
+        return [server];
     }
+
+    public bool CheckServer(Server s) => s is WireGuardServer && ServerValidator.Validate(s) == null;
 }

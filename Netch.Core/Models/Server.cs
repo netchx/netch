@@ -187,6 +187,7 @@ public record ProtocolExtraItem
     public bool? TcpFastOpen { get; set; }
     public bool? MultiPathTcp { get; set; }
     public string? PacketEncoding { get; set; }
+    public bool? RealitySupportX25519Mlkem768 { get; set; }
     public string? WsHeaders { get; set; }
     public int? WsEarlyData { get; set; }
     public string? WsEarlyDataHeader { get; set; }
@@ -219,6 +220,9 @@ public record ProtocolExtraItem
     public string? WgInterfaceAddress { get; set; }
     public string? WgReserved { get; set; }
     public int? WgMtu { get; set; }
+    public string? WgAllowedIPs { get; set; }
+    public int? WgPersistentKeepalive { get; set; }
+    public string? WgDns { get; set; }
 
     // hysteria2
     /// <summary>
@@ -240,6 +244,9 @@ public record ProtocolExtraItem
     public string? TuicUdpRelayMode { get; set; }
     public bool? TuicReduceRtt { get; set; }
     public bool? TuicDisableSni { get; set; }
+    public int? TuicHeartbeatMs { get; set; }
+    public bool? TuicUdpOverStream { get; set; }
+    public int? TuicUdpOverStreamVersion { get; set; }
 
     // AnyTLS
     public int? AnyTlsIdleSessionCheckIntervalSeconds { get; set; }

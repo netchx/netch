@@ -84,6 +84,9 @@ public class VmessQRCode
 
     public string? extra { get; set; }
     public string? pbk { get; set; }
+    [JsonPropertyName("support-x25519mlkem768")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? supportX25519Mlkem768 { get; set; }
     public string? sid { get; set; }
     public string? spx { get; set; }
     public string? pqv { get; set; }
@@ -96,6 +99,11 @@ public class VmessQRCode
     [JsonConverter(typeof(FlexibleStringConverter))]
     public string? ed { get; set; }
     public string? eh { get; set; }
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? mtu { get; set; }
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? tti { get; set; }
+    public JsonElement? fm { get; set; }
 }
 
 internal sealed class FlexibleStringConverter : JsonConverter<string>

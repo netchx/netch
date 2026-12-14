@@ -171,6 +171,9 @@ public class SocksUtil : ServerUtilBase, IServerUtil
         }
 
         var query = Utils.Utils.ParseQueryString(parsedUrl.Query);
+        if (query["tls"] is { Length: > 0 } tls && ParseBoolFlag(tls) != false ||
+            query["security"] is { Length: > 0 } mode && !mode.Equals("none", StringComparison.OrdinalIgnoreCase))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "tls", "SOCKS over TLS cannot be preserved.");
         item.ProtoExtra.Uot = ParseBoolFlag(GetFirstQueryValue(query, "uot", "udp-over-tcp", "udp_over_tcp"));
 
         return item;

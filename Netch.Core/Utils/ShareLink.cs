@@ -41,39 +41,111 @@ public static class ShareLink
         return nodes;
     }
 
-    public static List<Server> ParseCandidates(string text, NodeImportIssues issues)
+    public static List<Server> ParseCandidates(string text, NodeImportIssues issues) =>
+        ParseCandidates(text, issues, null);
+
+    internal static List<Server> ParseCandidates(string text, NodeImportIssues issues, SubscriptionMetadata? metadata)
     {
-        text = text.TrimStart('\uFEFF');
-        try
+        text = UnwrapDocument(text, metadata);
+        var content = WithoutPreamble(text);
+        if (content.Length == 0 || content.StartsWith("<!DOCTYPE html", StringComparison.OrdinalIgnoreCase) ||
+            content.StartsWith("<html", StringComparison.OrdinalIgnoreCase))
         {
-            text = URLSafeBase64Decode(text).TrimStart('\uFEFF');
-        }
-        catch (FormatException)
-        {
-            // Plain text or YAML.
-        }
-
-        if (ClashProxyList.TryParse(text, issues) is { } clashServers)
-            return clashServers;
-
-        var content = text.AsSpan().TrimStart();
-        if (content.IsEmpty || content.StartsWith("<!DOCTYPE html", StringComparison.OrdinalIgnoreCase) ||
-            content.StartsWith("<html", StringComparison.OrdinalIgnoreCase) ||
-            content.StartsWith("{") && text.Contains("\"outbounds\"", StringComparison.Ordinal))
-        {
-            issues.DocumentError(content.IsEmpty ? "No nodes found." : "Unsupported subscription format.");
+            issues.DocumentError(content.Length == 0 ? "No nodes found." : "Unsupported subscription format.");
             return [];
         }
+
+        if (WireGuardConfig.TryParse(content, issues) is { } wireGuard)
+            return wireGuard;
+
+        if (content[0] is '{' or '[')
+        {
+            try
+            {
+                using var document = JsonDocument.Parse(content, new JsonDocumentOptions
+                {
+                    AllowTrailingCommas = true,
+                    CommentHandling = JsonCommentHandling.Skip
+                });
+                var root = document.RootElement;
+                if (root.ValueKind != JsonValueKind.Object ||
+                    !root.TryGetProperty("proxies", out _) && !root.TryGetProperty("proxy-providers", out _))
+                {
+                    var servers = Sip008Parser.TryParse(root, issues) ?? JsonProxyList.TryParse(root, issues);
+                    if (servers != null) return servers;
+                    issues.DocumentError("Unsupported subscription format.");
+                    return [];
+                }
+            }
+            catch (JsonException e)
+            {
+                // Flow-style YAML can also start with a brace.
+                if (!content.Contains("proxies", StringComparison.Ordinal) && !content.Contains("proxy-providers", StringComparison.Ordinal))
+                {
+                    issues.DocumentError("Invalid JSON.", e.LineNumber + 1);
+                    return [];
+                }
+            }
+            catch (InvalidOperationException)
+            {
+                // Invalid escaped UTF-16 in a document key or version can fail on access.
+                issues.DocumentError("Invalid JSON.");
+                return [];
+            }
+        }
+
+        // Keep the first YAML key at the same indentation as subsequent top-level keys.
+        var start = text.Length - content.Length;
+        while (start > 0 && text[start - 1] is ' ' or '\t') start--;
+        if (ClashProxyList.TryParse(text[start..], issues) is { } clashServers)
+            return clashServers;
 
         var list = new List<Server>();
         var lineNumber = 0;
         foreach (var line in text.GetLines(removeEmptyLines: false))
         {
             lineNumber++;
-            var trimmed = line.Trim();
-            if (trimmed.Length == 0)
+            var trimmed = line.Trim().TrimStart('\uFEFF');
+            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("//", StringComparison.Ordinal))
                 continue;
 
+            if (!trimmed.Contains("://", StringComparison.Ordinal) && TryDecodeLinks(trimmed) is { } decoded)
+            {
+                foreach (var link in decoded.GetLines())
+                    ParseLinks(link.Trim(), lineNumber);
+            }
+            else
+                ParseLinks(trimmed, lineNumber);
+        }
+        return list;
+
+        void ParseLinks(string value, int lineNumber)
+        {
+            if (value.StartsWith('#') || value.StartsWith("//", StringComparison.Ordinal)) return;
+            // Split even unsupported schemes so their credentials never become another node's remark or path.
+            var offset = 0;
+            var delimiter = value.IndexOf("://", StringComparison.Ordinal);
+            while (delimiter >= 0 && (delimiter = value.IndexOf("://", delimiter + 3, StringComparison.Ordinal)) >= 0)
+            {
+                var split = delimiter;
+                while (split > offset && !char.IsWhiteSpace(value[split - 1])) split--;
+                if (split <= offset || !Uri.CheckSchemeName(value[split..delimiter])) continue;
+                ParseLine(value[offset..split].TrimEnd(), lineNumber, true);
+                offset = split;
+            }
+            ParseLine(value[offset..], lineNumber, offset > 0);
+        }
+
+        void ParseLine(string trimmed, int lineNumber, bool multiple)
+        {
+            // Undo only HTML query separators, never URL-decode nested values or credentials twice.
+            var query = trimmed.IndexOf('?');
+            var fragment = trimmed.IndexOf('#');
+            if (query >= 0 && (fragment < 0 || query < fragment) && trimmed.Contains("&amp;", StringComparison.OrdinalIgnoreCase))
+            {
+                var end = fragment < 0 ? trimmed.Length : fragment;
+                trimmed = trimmed[..query] + trimmed[query..end].Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase) + trimmed[end..];
+            }
             var protocol = "unknown";
             var skippedBefore = issues.Skipped;
             try
@@ -93,9 +165,13 @@ public static class ShareLink
                     if (util == null)
                         throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedProtocol, "scheme", "Unknown URI scheme.");
                     protocol = util.TypeName;
-                    parsed = util is ShadowsocksUtil ss && trimmed.StartsWith("ssd://", StringComparison.OrdinalIgnoreCase)
-                        ? ss.ResolveSsd(trimmed, issues, lineNumber)
-                        : util.ParseUri(trimmed);
+                    parsed = util switch
+                    {
+                        ShadowsocksUtil ss when trimmed.StartsWith("ssd://", StringComparison.OrdinalIgnoreCase) =>
+                            ss.ResolveSsd(trimmed, issues, lineNumber),
+                        HttpUtil => HttpUtil.ParseUri(trimmed, subscription: metadata != null || multiple),
+                        _ => util.ParseUri(trimmed)
+                    };
                 }
 
                 var found = false;
@@ -124,8 +200,50 @@ public static class ShareLink
                 issues.Record("URI line", lineNumber, protocol, e);
             }
         }
+    }
 
-        return list;
+    private static string WithoutPreamble(string text)
+    {
+        var span = text.AsSpan().TrimStart();
+        while (span.StartsWith("#") || span.StartsWith("//"))
+        {
+            var end = span.IndexOfAny('\r', '\n');
+            if (end < 0) return string.Empty;
+            span = span[(end + 1)..].TrimStart();
+        }
+        return text[(text.Length - span.Length)..];
+    }
+
+    private static string? TryDecodeLinks(string line)
+    {
+        try
+        {
+            var decoded = URLSafeBase64Decode(line).TrimStart('\uFEFF');
+            var first = WithoutPreamble(decoded);
+            var scheme = first.IndexOf("://", StringComparison.Ordinal);
+            return scheme > 0 && Uri.CheckSchemeName(first[..scheme]) ? decoded : null;
+        }
+        catch (FormatException) { return null; }
+    }
+
+    internal static string UnwrapDocument(string text, SubscriptionMetadata? metadata = null)
+    {
+        text = text.TrimStart('\uFEFF');
+        metadata?.ReadComments(text);
+        var body = WithoutPreamble(text);
+        if (body.Length == 0 || body.Contains(':') || body[0] is '[' or '{' or '<') return text;
+
+        // Two individually encoded lines may also form one valid Base64 string.
+        var lines = body.GetLines().Take(2).ToArray();
+        if (lines.Length == 2 && TryDecodeLinks(lines[0]) != null && TryDecodeLinks(lines[1]) != null)
+            return text;
+        try
+        {
+            var decoded = URLSafeBase64Decode(body).TrimStart('\uFEFF');
+            metadata?.ReadComments(decoded);
+            return decoded;
+        }
+        catch (FormatException) { return text; }
     }
 
     public static string GetUriScheme(string text)

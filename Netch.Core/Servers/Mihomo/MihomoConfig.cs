@@ -129,7 +129,14 @@ internal static class MihomoConfig
                 if (!proxy.ContainsKey("alpn")) proxy["alpn"] = Array.Empty<string>();
                 proxy["uuid"] = server.Username;
                 proxy["password"] = server.Password;
-                proxy["udp-relay-mode"] = extra.TuicUdpRelayMode.IsNullOrEmpty() ? "native" : extra.TuicUdpRelayMode;
+                if (extra.TuicHeartbeatMs is { } heartbeat) proxy["heartbeat-interval"] = heartbeat;
+                if (extra.TuicUdpOverStream == true)
+                {
+                    proxy["udp-over-stream"] = true;
+                    proxy["udp-over-stream-version"] = extra.TuicUdpOverStreamVersion ?? 2;
+                }
+                else
+                    proxy["udp-relay-mode"] = extra.TuicUdpRelayMode.IsNullOrEmpty() ? "native" : extra.TuicUdpRelayMode;
                 if (extra.TuicReduceRtt == true) proxy["reduce-rtt"] = true;
                 if (extra.TuicDisableSni == true) proxy["disable-sni"] = true;
                 proxy["congestion-controller"] = extra.CongestionControl.IsNullOrEmpty() ? "bbr" : extra.CongestionControl;
@@ -306,7 +313,7 @@ internal static class MihomoConfig
                     ["path"] = server.Path.IsNotEmpty() ? server.Path : ShadowsocksUtil.DecodePluginPath(Option("path") ?? "/"),
                     ["tls"] = options.Contains("tls") || server.StreamSecurity == "tls",
                     ["skip-cert-verify"] = server.AllowInsecure ?? Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure,
-                    ["mux"] = int.TryParse(Option("mux"), out var mux) && mux > 0
+                    ["mux"] = ulong.TryParse(Option("mux"), out var mux) && mux > 0
                 };
                 break;
             default:
@@ -332,14 +339,30 @@ internal static class MihomoConfig
         }
 
         proxy["private-key"] = server.Password;
-        proxy["public-key"] = extra.WgPublicKey.IsNullOrEmpty() ? server.PublicKey : extra.WgPublicKey;
-        if (extra.WgPresharedKey.IsNotEmpty()) proxy["pre-shared-key"] = extra.WgPresharedKey;
+        // Mihomo installs per-peer AllowedIPs only from peers[]. A top-level list is ignored.
+        var peer = proxy;
+        if (WireGuardConfig.AllowedIPs(extra.WgAllowedIPs) is { } routes)
+        {
+            peer = new Dictionary<string, object?>
+            {
+                ["server"] = proxy["server"], ["port"] = proxy["port"], ["allowed-ips"] = routes
+            };
+            proxy["peers"] = new[] { peer };
+        }
+        peer["public-key"] = extra.WgPublicKey.IsNullOrEmpty() ? server.PublicKey : extra.WgPublicKey;
+        if (extra.WgPresharedKey.IsNotEmpty()) peer["pre-shared-key"] = extra.WgPresharedKey;
+        if (extra.WgPersistentKeepalive is { } keepalive) proxy["persistent-keepalive"] = keepalive;
+        if (!string.IsNullOrWhiteSpace(extra.WgDns))
+        {
+            proxy["remote-dns-resolve"] = true;
+            proxy["dns"] = extra.WgDns.Split(',', StringSplitOptions.TrimEntries);
+        }
         proxy["mtu"] = extra.WgMtu is > 0 ? extra.WgMtu : 1280;
         if (Utils.Utils.String2List(extra.WgReserved) is { Count: > 0 } reserved)
         {
             if (reserved.Count != 3 || reserved.Any(value => !byte.TryParse(value, out _)))
                 throw new MessageException(i18N.Translate("WireGuard reserved must contain three values between 0 and 255."));
-            proxy["reserved"] = reserved.Select(int.Parse).ToArray();
+            peer["reserved"] = reserved.Select(int.Parse).ToArray();
         }
 
         if (server is AmneziaWGServer)
@@ -432,11 +455,14 @@ internal static class MihomoConfig
             if (server is not (VMessServer or VLESSServer or TrojanServer) || server.PublicKey.IsNullOrWhiteSpace() ||
                 server.SpiderX.IsNotEmpty() && server.SpiderX != "/" || server.Mldsa65Verify.IsNotEmpty())
                 throw new MessageException(i18N.Translate("Mihomo cannot preserve this REALITY configuration."));
-            proxy["reality-opts"] = new Dictionary<string, string>
+            var options = new Dictionary<string, object>
             {
                 ["public-key"] = server.PublicKey,
                 ["short-id"] = server.ShortId ?? ""
             };
+            if (server.ProtoExtra.RealitySupportX25519Mlkem768 is { } hybrid)
+                options["support-x25519mlkem768"] = hybrid;
+            proxy["reality-opts"] = options;
             fingerprint = ServerHelper.GetRealityFingerprint(server);
         }
         else

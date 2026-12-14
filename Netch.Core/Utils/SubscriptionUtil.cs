@@ -46,7 +46,8 @@ public static class SubscriptionUtil
             using var client = WebUtil.CreateHttpClient(userAgent: userAgent, proxyServer: proxyServer);
             using var response = await client.GetAsync(link);
             response.EnsureSuccessStatusCode();
-            var servers = ShareLink.ParseCandidates(await response.Content.ReadAsStringAsync(), issues);
+            var metadata = new SubscriptionMetadata(response);
+            var servers = ShareLink.ParseCandidates(await response.Content.ReadAsStringAsync(), issues, metadata);
             if (servers.Count == 0)
                 throw new InvalidDataException(issues.Summary.Length > 0 ? issues.Summary :
                     i18N.Translate("The subscription contains no supported nodes. Try a different User-Agent."));
@@ -62,7 +63,7 @@ public static class SubscriptionUtil
                 InheritIds(previous, servers);
             }
 
-            var (remaining, expiration) = ReadSubscriptionInfo(response);
+            var (remaining, expiration) = ReadSubscriptionInfo(metadata.UserInfo);
             // Recheck after matching node IDs. Serialize the commit with subscription and default UA edits.
             await using (await Configuration.BeginChangeAsync())
             {
@@ -70,7 +71,11 @@ public static class SubscriptionUtil
                     return 0;
                 var settings = Global.Settings;
                 if (addOnSuccess)
-                    groupName = NodeGroupHelper.MakeUniqueGroupName(group);
+                {
+                    var automaticName = string.IsNullOrWhiteSpace(group) ||
+                        string.Equals(group, new Uri(link).Host, StringComparison.OrdinalIgnoreCase);
+                    groupName = NodeGroupHelper.MakeUniqueGroupName(automaticName ? metadata.Title ?? group : group);
+                }
                 foreach (var server in servers)
                 {
                     server.Group = groupName;
@@ -88,6 +93,8 @@ public static class SubscriptionUtil
                     if (addOnSuccess)
                     {
                         subscription.Remark = groupName;
+                        if (subscription.UpdateIntervalHours == 6 && metadata.IntervalHours is { } suggested)
+                            subscription.UpdateIntervalHours = suggested;
                         target.Subscription.Add(subscription);
                     }
                     else
@@ -100,6 +107,7 @@ public static class SubscriptionUtil
                     subscription.LastImportIssue = issues.Summary;
                     subscription.TrafficRemaining = remaining;
                     subscription.Expiration = expiration;
+                    subscription.WebPageUrl = metadata.WebPageUrl;
                 }
 
                 // The wizard must not publish nodes or change the live subscription until the file is replaced.
@@ -147,12 +155,12 @@ public static class SubscriptionUtil
         }
     }
 
-    private static (ulong? Remaining, DateTimeOffset? Expiration) ReadSubscriptionInfo(HttpResponseMessage response)
+    private static (ulong? Remaining, DateTimeOffset? Expiration) ReadSubscriptionInfo(string? userInfo)
     {
-        if (!response.Headers.TryGetValues("subscription-userinfo", out var values))
+        if (string.IsNullOrWhiteSpace(userInfo))
             return default;
 
-        var info = values.SelectMany(value => value.Split(';'))
+        var info = userInfo.Split(';')
             .Select(part => part.Split('=', 2, StringSplitOptions.TrimEntries))
             .Where(part => part.Length == 2).ToLookup(part => part[0], part => part[1], StringComparer.OrdinalIgnoreCase);
         ulong? remaining = null;

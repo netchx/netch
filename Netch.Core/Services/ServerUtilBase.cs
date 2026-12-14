@@ -2,8 +2,10 @@
 using Netch.Models;
 using Netch.Utils;
 using System.Collections.Specialized;
+using System.Globalization;
 using System.Text.Encodings.Web;
 using System.Text.Json;
+using System.Text.Json.Nodes;
 using System.Text.Json.Serialization;
 
 namespace Netch.Services;
@@ -42,6 +44,8 @@ public class ServerUtilBase
         {
             dicQuery.Add("pbk", Utils.Utils.UrlEncode(item.PublicKey));
         }
+        if (item.ProtoExtra.RealitySupportX25519Mlkem768 is { } hybrid)
+            dicQuery["support-x25519mlkem768"] = hybrid ? "true" : "false";
         if (item.ShortId.IsNotEmpty())
         {
             dicQuery.Add("sid", Utils.Utils.UrlEncode(item.ShortId));
@@ -100,6 +104,10 @@ public class ServerUtilBase
 
             case nameof(ETransport.kcp):
                 dicQuery.Add("headerType", item.HeaderType.IsNotEmpty() ? item.HeaderType : Constants.None);
+                if (transport.Kcp?.Mtu is { } mtu)
+                    dicQuery["mtu"] = mtu.ToString(CultureInfo.InvariantCulture);
+                if (transport.Kcp?.Tti is { } tti)
+                    dicQuery["tti"] = tti.ToString(CultureInfo.InvariantCulture);
                 if (item.RequestHost.IsNotEmpty())
                 {
                     dicQuery.Add("host", Utils.Utils.UrlEncode(item.RequestHost));
@@ -253,7 +261,13 @@ public class ServerUtilBase
         item.ShortId = GetQueryDecoded(query, "sid");
         item.SpiderX = GetQueryDecoded(query, "spx");
         item.Mldsa65Verify = GetQueryDecoded(query, "pqv");
+        ReadRealityFlag(item, QueryAlias(query, "support-x25519mlkem768", "support_x25519mlkem768", "supportX25519Mlkem768"));
         item.EchConfigList = GetQueryDecoded(query, "ech");
+        if (item.ConfigType is EConfigType.Hysteria2 or EConfigType.TUIC && item.EchConfigList is "0" or "1")
+        {
+            item.EchEnabled = item.EchConfigList == "1";
+            item.EchConfigList = string.Empty;
+        }
         item.EchForceQuery = GetFirstQueryValue(query, "echForceQuery", "ech_force_query");
         item.CertSha = GetQueryDecoded(query, "pcs");
         var pinKey = item.ConfigType switch
@@ -298,6 +312,66 @@ public class ServerUtilBase
         if (trimmed == "0" || trimmed.Equals("false", StringComparison.OrdinalIgnoreCase))
             return false;
         return null;
+    }
+
+    protected static void ReadRealityFlag(Server item, string? value)
+    {
+        if (!string.IsNullOrEmpty(value))
+            item.ProtoExtra.RealitySupportX25519Mlkem768 = ParseBoolFlag(value)
+                ?? throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "support-x25519mlkem768", "Expected a boolean.");
+        if (item.StreamSecurity != Constants.StreamSecurityReality &&
+            (item.PublicKey.IsNotEmpty() || item.ProtoExtra.RealitySupportX25519Mlkem768 == true))
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "security", "REALITY parameters require REALITY security.");
+    }
+
+    protected static string QueryAlias(NameValueCollection query, params string[] keys)
+    {
+        var value = string.Empty;
+        foreach (var key in keys)
+        {
+            if (query[key] is not { Length: > 0 } candidate)
+                continue;
+            if (value.Length > 0 && candidate != value)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, keys[0], "Conflicting values for equivalent parameters.");
+            value = candidate;
+        }
+        return value;
+    }
+
+    protected static int? ParseDuration(string? value, string field, bool milliseconds)
+    {
+        if (string.IsNullOrWhiteSpace(value))
+            return null;
+        var text = value.AsSpan().Trim();
+        if (int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var number))
+            return number;
+
+        // TUIC stores milliseconds, AnyTLS stores seconds. Never silently round a duration down.
+        static SubscriptionParseException Invalid(string field) =>
+            new(SubscriptionIssueKind.InvalidValue, field, "Expected a nonnegative duration in the supported range and precision.");
+        decimal total = 0;
+        while (!text.IsEmpty)
+        {
+            var index = 0;
+            while (index < text.Length && (char.IsAsciiDigit(text[index]) || text[index] == '.'))
+                index++;
+            if (index == text.Length || !decimal.TryParse(text[..index], NumberStyles.AllowDecimalPoint,
+                    CultureInfo.InvariantCulture, out var amount) || amount > int.MaxValue * 1000L)
+                throw Invalid(field);
+            text = text[index..];
+            var multiplier = text.StartsWith("ms", StringComparison.OrdinalIgnoreCase) ? 1 : char.ToLowerInvariant(text[0]) switch
+            {
+                's' => 1000,
+                'm' => 60000,
+                'h' => 3600000,
+                _ => throw Invalid(field)
+            };
+            total += amount * multiplier;
+            text = text[(multiplier == 1 ? 2 : 1)..];
+        }
+        if (!milliseconds)
+            total /= 1000;
+        return total <= int.MaxValue && total == decimal.Truncate(total) ? (int)total : throw Invalid(field);
     }
 
     protected static int ResolveUriQuery<T>(NameValueCollection query, ref T item) where T : Server
@@ -385,12 +459,59 @@ public class ServerUtilBase
                 break;
         }
 
+        ReadKcpQuery(item, query["mtu"], query["tti"], QueryAlias(query, "fm", "finalmask"));
         ApplyCertificateName(item, query["vcn"], query["peer"]);
         AddServerCommon(item);
         return 0;
     }
 
-    protected static void ApplyCertificateName(Server item, string? value, string? peer = null)
+    internal static void ReadKcpQuery(Server server, string? mtu, string? tti, string? finalMask)
+    {
+        static int? Number(string? text, string field) => string.IsNullOrEmpty(text) ? null :
+            int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                ? number : throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field, "Expected a nonnegative mKCP value.");
+        if (server.Network == "kcp" && (!string.IsNullOrEmpty(mtu) || !string.IsNullOrEmpty(tti)))
+            server.ProtoExtra.Kcp = new NodeKcpOptions { Mtu = Number(mtu, "mtu"), Tti = Number(tti, "tti") };
+
+        if (string.IsNullOrWhiteSpace(finalMask))
+            return;
+
+        // Keep only Xray masks that the existing mKCP header and seed can represent exactly.
+        static SubscriptionParseException Unsupported() => new(SubscriptionIssueKind.UnsupportedOption, "fm",
+            "The selected transport cannot preserve this final mask.");
+        if (JsonUtils.ParseJson(finalMask) is not JsonObject mask)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "fm", "Expected a JSON final mask object.");
+        if (mask.Count == 0)
+            return;
+        if (server.Network != "kcp" || mask.Count != 1 || mask["udp"] is not JsonArray udp || udp.Count is < 1 or > 2)
+            throw Unsupported();
+        var header = Constants.None;
+        if (udp.Count == 2)
+        {
+            if (udp[0] is not JsonObject { Count: 1 } first)
+                throw Unsupported();
+            header = Constants.KcpHeaderMaskMap.FirstOrDefault(pair => pair.Value == first["type"]?.ToString()).Key;
+            if (header.IsNullOrEmpty() || header == "dns")
+                throw Unsupported();
+        }
+        if (udp[^1] is not JsonObject last)
+            throw Unsupported();
+        var seed = last["type"]?.ToString() switch
+        {
+            "mkcp-original" when last.Count == 1 => string.Empty,
+            "mkcp-aes128gcm" when last.Count == 2 && last["settings"] is JsonObject { Count: 1 } settings &&
+                settings["password"] is JsonValue password && password.TryGetValue<string>(out var key) &&
+                !string.IsNullOrEmpty(key) => key,
+            _ => throw Unsupported()
+        };
+        if (server.Path.IsNotEmpty() && server.Path != seed ||
+            server.HeaderType is not (null or "" or Constants.None) && server.HeaderType != header)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "fm", "Conflicting mKCP header or seed.");
+        server.HeaderType = header;
+        server.Path = seed;
+    }
+
+    internal static void ApplyCertificateName(Server item, string? value, string? peer = null)
     {
         if (string.IsNullOrEmpty(value))
             return;

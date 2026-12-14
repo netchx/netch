@@ -29,6 +29,13 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
     {
         var url = Utils.Utils.TryUri(text);
         if (url == null || url.IdnHost.IsNullOrEmpty()) return [];
+        var query = Utils.Utils.ParseQueryString(url.Query);
+        // WARP MASQUE uses the user-info slot for key material, not HTTP authentication.
+        if (query.AllKeys.Any(key => key?.Replace("-", "").Replace("_", "").ToLowerInvariant() is
+            "publickey" or "privatekey" or "secretkey" or "endpointpublickey" or "peer" or "address" or
+            "dns" or "remotedns" or "warp" or "pin" or "pinnedpeerpublickeysha256") ||
+            url.UserInfo.Length > 0 && !url.UserInfo.Contains(':'))
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "masque", "Key-based MASQUE endpoints are not supported.");
         var server = new MASQUEServer()
         {
             Address = url.IdnHost,
@@ -43,7 +50,6 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
             server.Username = user;
             server.Password = pass;
         }
-        var query = Utils.Utils.ParseQueryString(url.Query);
         ResolveTlsQuery(query, server);
         var pathQuery = GetQueryDecoded(query, "path");
         if (pathQuery.IsNotEmpty())

@@ -25,7 +25,7 @@ public sealed class SubscriptionTlsTests
         Assert.AreEqual("tls.example", proxy["servername"]);
         Assert.AreEqual("tls", ShareLink.ParseText(Vless + "tls=1").Single().StreamSecurity);
 
-        var reality = ShareLink.ParseText(Vless + "security=ReALiTY&pbk=key&sid=abcd").Single();
+        var reality = ShareLink.ParseText(Vless + "security=ReALiTY&pbk=6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA&sid=abcd").Single();
         Assert.AreEqual("reality", reality.StreamSecurity);
         Assert.IsTrue(MihomoConfig.BuildProxy(reality, reality.Address).ContainsKey("reality-opts"));
 
