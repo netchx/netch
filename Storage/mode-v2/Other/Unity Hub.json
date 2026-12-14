@@ -13,8 +13,10 @@
   "filterIntranet": true,
   "bypass": [],
   "handle": [
-    "Unity Hub.exe",
-    "Unity.exe"
+    "(^|[\\\\/])Unity Hub\\.exe$",
+    "(^|[\\\\/])Unity\\.exe$",
+    "(^|[\\\\/])Unity\\.Licensing\\.Client\\.exe$",
+    "(^|[\\\\/])UnityPackageManager\\.exe$"
   ],
   "bypassIPs": [],
   "handleIPs": [],
