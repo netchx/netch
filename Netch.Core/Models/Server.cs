@@ -290,10 +290,21 @@ public record ProtocolExtraItem
     public int? TrustTunnelMaxStreams { get; set; }
 
     // Mieru
+    public string? MieruProfile { get; set; }
+    public int? MieruMtu { get; set; }
     public string? MieruTransport { get; set; }
     public string? MieruPortRange { get; set; }
-    public string? MieruMultiplexing { get; set; }
-    public string? MieruHandshakeMode { get; set; }
+    // Protobuf enum zero and an omitted option both mean to use the Mieru default.
+    public string? MieruMultiplexing
+    {
+        get;
+        set => field = string.Equals(value?.Trim(), "MULTIPLEXING_DEFAULT", StringComparison.OrdinalIgnoreCase) ? null : value;
+    }
+    public string? MieruHandshakeMode
+    {
+        get;
+        set => field = string.Equals(value?.Trim(), "HANDSHAKE_DEFAULT", StringComparison.OrdinalIgnoreCase) ? null : value;
+    }
     public string? MieruTrafficPattern { get; set; }
 
     // ShadowQUIC

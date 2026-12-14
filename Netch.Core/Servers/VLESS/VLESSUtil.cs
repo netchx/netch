@@ -21,31 +21,7 @@ public class VLESSUtil : ServerUtilBase, IServerUtil
 
     public Type ServerType { get; } = typeof(VLESSServer);
 
-    public string GetShareLink(Server s)
-    {
-
-        var item = (VLESSServer)s;
-
-        if (item == null)
-        {
-            return null;
-        }
-
-        var remark = string.Empty;
-        if (item.Remarks.IsNotEmpty())
-        {
-            remark = "#" + Utils.Utils.UrlEncode(item.Remarks);
-        }
-        var dicQuery = new Dictionary<string, string>();
-        dicQuery.Add("encryption", !item.ProtoExtra.VlessEncryption.IsNullOrWhiteSpace() ? item.ProtoExtra.VlessEncryption : Constants.None);
-        if (!item.ProtoExtra.Flow.IsNullOrWhiteSpace())
-        {
-            dicQuery.Add("flow", item.ProtoExtra.Flow);
-        }
-        ToUriQuery(item, Constants.None, ref dicQuery);
-
-        return ToUri(EConfigType.VLESS, item.Address, item.Port, item.Password, dicQuery, remark);
-    }
+    public string GetShareLink(Server s) => V2RayShareLink(s);
 
     public IEnumerable<Server> ParseUri(string str)
     {
@@ -67,7 +43,7 @@ public class VLESSUtil : ServerUtilBase, IServerUtil
         var query = Utils.Utils.ParseQueryString(url.Query);
         item.ProtoExtra.VlessEncryption = GetQueryValue(query, "encryption", Constants.None);
         item.ProtoExtra.Flow = GetQueryValue(query, "flow");
-        ResolveUriQuery(query, ref item);
+        ResolveUriQuery(query, item);
         return [item];
     }
 

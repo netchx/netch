@@ -65,9 +65,13 @@ internal static class MihomoConfig
         ["store-fake-ip"] = false
     };
 
-    internal static Dictionary<string, object?> BuildProxy(Server server, string upstream, string name = "upstream")
+    internal static Dictionary<string, object?> BuildProxy(Server server, string upstream, string name = "upstream") =>
+        BuildProxyForSubscription(server, upstream, null, name);
+
+    internal static Dictionary<string, object?> BuildProxyForSubscription(Server server, string upstream,
+        Subscription? importing, string name = "upstream")
     {
-        SubscriptionTransport.EnsureCoreSupport(server, CoreSelector.CoreKind.Mihomo);
+        TransportCompatibility.EnsureSupported(server, CoreSelector.CoreKind.Mihomo);
         var extra = server.ProtoExtra;
         var proxy = new Dictionary<string, object?>
         {
@@ -91,7 +95,7 @@ internal static class MihomoConfig
                 if (server.Password.IsNotEmpty()) proxy["password"] = server.Password;
                 if (server is HttpServer)
                 {
-                    var headers = SingboxController.BuildHeaders(extra.HttpHeaders);
+                    var headers = ProxyHeaders.Parse(extra.HttpHeaders);
                     if (headers.Count > 0)
                         proxy["headers"] = headers.ToDictionary(header => header.Key, header => header.Value.Single());
                     ConfigureTls(proxy, server, "sni");
@@ -103,12 +107,15 @@ internal static class MihomoConfig
                 ConfigureShadowsocks(proxy, server);
                 break;
             case ShadowsocksRServer ssr:
+                var bundled = CustomCoreHelper.ResolveForServer(ssr, importing) == null;
+                if (bundled && !ShadowsocksRUtil.SupportsBuiltIn(ssr))
+                    throw new MessageException(i18N.Translate(ShadowsocksRUtil.UnsupportedByMihomo));
                 proxy["type"] = "ssr";
-                proxy["cipher"] = ssr.EncryptMethod;
+                proxy["cipher"] = bundled ? ssr.EncryptMethod.ToLowerInvariant() : ssr.EncryptMethod;
                 proxy["password"] = ssr.Password;
-                proxy["protocol"] = ssr.Protocol;
+                proxy["protocol"] = bundled ? ssr.Protocol.ToLowerInvariant() : ssr.Protocol;
                 proxy["protocol-param"] = ssr.ProtocolParam ?? "";
-                proxy["obfs"] = ssr.OBFS;
+                proxy["obfs"] = bundled ? ssr.OBFS.ToLowerInvariant() : ssr.OBFS;
                 proxy["obfs-param"] = ssr.OBFSParam ?? "";
                 break;
             case VLESSServer:
@@ -331,7 +338,7 @@ internal static class MihomoConfig
                     ["mux"] = ulong.TryParse(Option("mux"), out var mux) && mux > 0
                 };
                 if (extra.SsPluginHeaders.IsNotEmpty())
-                    pluginOptions["headers"] = SubscriptionTransport.ParseWebSocketHeaders(
+                    pluginOptions["headers"] = ProxyHeaders.ParseWebSocket(
                         extra.SsPluginHeaders, null, "plugin-opts.headers", allowHost: true);
                 proxy["plugin-opts"] = pluginOptions;
                 break;

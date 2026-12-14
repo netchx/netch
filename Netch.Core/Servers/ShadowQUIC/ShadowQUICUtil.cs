@@ -1,4 +1,3 @@
-using System.Globalization;
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
@@ -21,42 +20,24 @@ public sealed class ShadowQUICUtil : SingboxUtilBase, IServerUtil
             return string.Empty;
 
         var extra = server.ProtoExtra;
-        var query = new Dictionary<string, string>();
-        if (server.Sni.IsNotEmpty())
-            query["sni"] = Utils.Utils.UrlEncode(server.Sni);
-        if (server.Alpn.IsNotEmpty())
-            query["alpn"] = Utils.Utils.UrlEncode(server.Alpn);
-        if (extra.ShadowQuicVersions.IsNotEmpty())
-            query["quic-versions"] = Utils.Utils.UrlEncode(extra.ShadowQuicVersions);
-        if (extra.ShadowQuicUdpOverStream == true)
-            query["udp-over-stream"] = "1";
-        if (extra.ShadowQuicZeroRtt == true)
-            query["zero-rtt"] = "1";
-        if (extra.ShadowQuicKeepAliveInterval is > 0)
-            query["keep-alive-interval"] = extra.ShadowQuicKeepAliveInterval.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.CongestionControl.IsNotEmpty())
-            query["congestion-controller"] = Utils.Utils.UrlEncode(extra.CongestionControl);
-        if (extra.BbrProfile.IsNotEmpty())
-            query["bbr-profile"] = Utils.Utils.UrlEncode(extra.BbrProfile);
-        if (extra.UpMbps is > 0)
-            query["up"] = extra.UpMbps.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.DownMbps is > 0)
-            query["down"] = extra.DownMbps.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.ShadowQuicCwnd is > 0)
-            query["cwnd"] = extra.ShadowQuicCwnd.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.ShadowQuicMaxDatagramFrameSize is > 0)
-            query["max-datagram-frame-size"] = extra.ShadowQuicMaxDatagramFrameSize.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.ShadowQuicMaxOpenStreams is > 0)
-            query["max-open-streams"] = extra.ShadowQuicMaxOpenStreams.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.ShadowQuicRecvWindowConn is > 0)
-            query["recv-window-conn"] = extra.ShadowQuicRecvWindowConn.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.ShadowQuicRecvWindow is > 0)
-            query["recv-window"] = extra.ShadowQuicRecvWindow.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.ShadowQuicDisableMtuDiscovery == true)
-            query["disable-mtu-discovery"] = "1";
-
-        var userInfo = $"{Utils.Utils.UrlEncode(server.Username ?? string.Empty)}:{Utils.Utils.UrlEncode(server.Password ?? string.Empty)}";
-        return ToShareUri(EConfigType.ShadowQUIC, server, userInfo, query);
+        var query = new ShareUriBuilder(server);
+        query.Add("sni", server.Sni);
+        query.Add("alpn", server.Alpn);
+        query.Add("quic-versions", extra.ShadowQuicVersions);
+        if (extra.ShadowQuicUdpOverStream == true) query.Add("udp-over-stream", "1");
+        if (extra.ShadowQuicZeroRtt == true) query.Add("zero-rtt", "1");
+        query.AddNumber("keep-alive-interval", extra.ShadowQuicKeepAliveInterval, minimum: 1);
+        query.Add("congestion-controller", extra.CongestionControl);
+        query.Add("bbr-profile", extra.BbrProfile);
+        query.AddNumber("up", extra.UpMbps, minimum: 1);
+        query.AddNumber("down", extra.DownMbps, minimum: 1);
+        query.AddNumber("cwnd", extra.ShadowQuicCwnd, minimum: 1);
+        query.AddNumber("max-datagram-frame-size", extra.ShadowQuicMaxDatagramFrameSize, minimum: 1);
+        query.AddNumber("max-open-streams", extra.ShadowQuicMaxOpenStreams, minimum: 1);
+        query.AddNumber("recv-window-conn", extra.ShadowQuicRecvWindowConn, minimum: 1);
+        query.AddNumber("recv-window", extra.ShadowQuicRecvWindow, minimum: 1);
+        if (extra.ShadowQuicDisableMtuDiscovery == true) query.Add("disable-mtu-discovery", "1");
+        return query.BuildWithCredentials();
     }
 
     public IEnumerable<Server> ParseUri(string text)
@@ -69,7 +50,7 @@ public sealed class ShadowQUICUtil : SingboxUtilBase, IServerUtil
         if (!hasSeparator || user.IsNullOrEmpty() || pass.IsNullOrEmpty())
             return [];
 
-        var query = Utils.Utils.ParseQueryString(url.Query);
+        var query = ParseTransportQuery(url.Query);
         var server = new ShadowQUICServer
         {
             Address = url.IdnHost,
@@ -77,72 +58,38 @@ public sealed class ShadowQUICUtil : SingboxUtilBase, IServerUtil
             Username = user,
             Password = pass,
             Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped),
-            Sni = GetFirstQueryValue(query, "sni", "servername"),
-            Alpn = GetQueryDecoded(query, "alpn")
+            Sni = ReadServerName(query),
+            Alpn = GetQueryValue(query, "alpn")
         };
 
         var extra = server.ProtoExtra;
-        var versionsRaw = GetFirstQueryValue(query, "quic-versions", "quic_versions");
-        extra.ShadowQuicVersions = versionsRaw.IsNotEmpty()
-            ? string.Join(",", versionsRaw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries).Select(v => v.ToLowerInvariant()))
-            : string.Empty;
-        extra.ShadowQuicUdpOverStream = ParseBoolFlag(GetFirstQueryValue(query, "udp-over-stream", "udp_over_stream"));
-        extra.ShadowQuicZeroRtt = ParseBoolFlag(GetFirstQueryValue(query, "zero-rtt", "zero_rtt"));
-        if (!TryParseOptionalInt(GetFirstQueryValue(query, "keep-alive-interval", "keep_alive_interval"), out var keepAliveInterval))
+        extra.ShadowQuicVersions = QueryOption(query, "quic-versions", raw =>
+            string.Join(",", raw.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Select(v => v.ToLowerInvariant()))) ?? string.Empty;
+        extra.ShadowQuicUdpOverStream = QueryFlag(query, "udp-over-stream");
+        extra.ShadowQuicZeroRtt = QueryFlag(query, "zero-rtt");
+        extra.CongestionControl = QueryMode(query, "congestion-controller");
+        extra.BbrProfile = QueryMode(query, "bbr-profile");
+        if (!TryQueryBandwidth(query, "up", out var up) || !TryQueryBandwidth(query, "down", out var down) ||
+            !TryQueryNumber(query, "keep-alive-interval", out var keepAlive) ||
+            !TryQueryNumber(query, "cwnd", out var cwnd) ||
+            !TryQueryNumber(query, "max-datagram-frame-size", out var maxDatagramFrameSize) ||
+            !TryQueryNumber(query, "max-open-streams", out var maxOpenStreams) ||
+            !TryQueryNumber(query, "recv-window-conn", out var recvWindowConn) ||
+            !TryQueryNumber(query, "recv-window", out var recvWindow))
             return [];
-        extra.ShadowQuicKeepAliveInterval = keepAliveInterval;
-        var cc = GetFirstQueryValue(query, "congestion-controller", "congestion_controller", "congestion_control", "congestion-control");
-        extra.CongestionControl = cc.IsNotEmpty() ? cc.Trim().ToLowerInvariant() : string.Empty;
-        var bbr = GetFirstQueryValue(query, "bbr-profile", "bbr_profile");
-        extra.BbrProfile = bbr.IsNotEmpty() ? bbr.Trim().ToLowerInvariant() : string.Empty;
-
-        var upRaw = GetFirstQueryValue(query, "up", "upmbps", "up_mbps");
-        var downRaw = GetFirstQueryValue(query, "down", "downmbps", "down_mbps");
-        var upMbps = Hysteria2Util.TryParseMbps(upRaw);
-        var downMbps = Hysteria2Util.TryParseMbps(downRaw);
-        if ((!string.IsNullOrWhiteSpace(upRaw) && !upMbps.HasValue) ||
-            (!string.IsNullOrWhiteSpace(downRaw) && !downMbps.HasValue))
-        {
-            return [];
-        }
-        extra.UpMbps = upMbps;
-        extra.DownMbps = downMbps;
-
-        if (!TryParseOptionalInt(GetQueryDecoded(query, "cwnd"), out var cwnd) ||
-            !TryParseOptionalInt(GetFirstQueryValue(query, "max-datagram-frame-size", "max_datagram_frame_size"), out var maxDatagramFrameSize) ||
-            !TryParseOptionalInt(GetFirstQueryValue(query, "max-open-streams", "max_open_streams"), out var maxOpenStreams) ||
-            !TryParseOptionalInt(GetFirstQueryValue(query, "recv-window-conn", "recv_window_conn"), out var recvWindowConn) ||
-            !TryParseOptionalInt(GetFirstQueryValue(query, "recv-window", "recv_window"), out var recvWindow))
-        {
-            return [];
-        }
+        extra.UpMbps = up;
+        extra.DownMbps = down;
+        extra.ShadowQuicKeepAliveInterval = keepAlive;
         extra.ShadowQuicCwnd = cwnd;
         extra.ShadowQuicMaxDatagramFrameSize = maxDatagramFrameSize;
         extra.ShadowQuicMaxOpenStreams = maxOpenStreams;
         extra.ShadowQuicRecvWindowConn = recvWindowConn;
         extra.ShadowQuicRecvWindow = recvWindow;
-        extra.ShadowQuicDisableMtuDiscovery = ParseBoolFlag(GetFirstQueryValue(query, "disable-mtu-discovery", "disable_mtu_discovery"));
+        extra.ShadowQuicDisableMtuDiscovery = QueryFlag(query, "disable-mtu-discovery");
 
         return [server];
     }
 
     public bool CheckServer(Server s) => s is ShadowQUICServer && ServerValidator.Validate(s) == null;
-
-    private static bool TryParseOptionalInt(string? value, out int? result)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            result = null;
-            return true;
-        }
-
-        if (int.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-        {
-            result = parsed;
-            return true;
-        }
-
-        result = null;
-        return false;
-    }
 }

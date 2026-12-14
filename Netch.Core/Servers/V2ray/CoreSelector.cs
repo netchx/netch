@@ -137,7 +137,7 @@ public static class CoreSelector
         {
             TrojanServer => (network is "http" or "h2") || (security is null or "" or "none"),
             VMessServer => (network is "http" or "h2") && (security is null or "" or "none"),
-            HttpServer => SingboxController.BuildHeaders(server.ProtoExtra.HttpHeaders).Values.Any(values => values.Count > 1)
+            HttpServer => ProxyHeaders.Parse(server.ProtoExtra.HttpHeaders).Values.Any(values => values.Count > 1)
                 || server.GetAlpn() is { Count: > 0 } || server.Fingerprint.IsNotEmpty() && server.Fingerprint != "none",
             Hysteria2Server => server.CertSha.IsNullOrWhiteSpace() && (server.ProtoExtra.HopIntervalMax.IsNotEmpty()
                 || server.ProtoExtra.BbrProfile.IsNotEmpty()

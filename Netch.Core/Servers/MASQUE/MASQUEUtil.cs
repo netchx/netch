@@ -17,12 +17,9 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
     public string GetShareLink(Server s)
     {
         var query = TlsQuery(s);
-        if (s.ProtoExtra.MasquePath.IsNotEmpty()) query["path"] = Utils.Utils.UrlEncode(s.ProtoExtra.MasquePath);
-        if (s.ProtoExtra.MasqueHeaders.IsNotEmpty()) query["headers"] = Utils.Utils.UrlEncode(s.ProtoExtra.MasqueHeaders);
-        var userInfo = s.Username.IsNotEmpty() || s.Password.IsNotEmpty()
-            ? $"{Utils.Utils.UrlEncode(s.Username ?? string.Empty)}:{Utils.Utils.UrlEncode(s.Password ?? string.Empty)}"
-            : string.Empty;
-        return ToShareUri(EConfigType.MASQUE, s, userInfo, query);
+        query.Add("path", s.ProtoExtra.MasquePath);
+        query.Add("headers", ProxyHeaders.ExpandLegacyLines(s.ProtoExtra.MasqueHeaders));
+        return query.BuildWithCredentials();
     }
 
     public IEnumerable<Server> ParseUri(string text)
@@ -51,17 +48,17 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
             server.Password = pass;
         }
         ResolveTlsQuery(query, server);
-        var pathQuery = GetQueryDecoded(query, "path");
+        var pathQuery = GetQueryValue(query, "path");
         if (pathQuery.IsNotEmpty())
             server.ProtoExtra.MasquePath = pathQuery;
         else if (url.AbsolutePath.IsNotEmpty() && url.AbsolutePath != "/")
             server.ProtoExtra.MasquePath = Utils.Utils.UrlDecode(url.AbsolutePath);
-        var headers = GetQueryDecoded(query, "headers");
+        var headers = GetQueryValue(query, "headers");
         // Some links use Name=value. Preserve '=' and ':' in the value.
         var separator = headers.IndexOfAny([':', '=']);
-        server.ProtoExtra.MasqueHeaders = separator > 0 && headers[separator] == '='
+        server.ProtoExtra.MasqueHeaders = ProxyHeaders.PreserveLines(separator > 0 && headers[separator] == '='
             ? headers[..separator] + ": " + headers[(separator + 1)..]
-            : headers;
+            : headers);
         return [server];
     }
 

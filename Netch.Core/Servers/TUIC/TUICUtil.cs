@@ -18,14 +18,14 @@ public sealed class TUICUtil : SingboxUtilBase, IServerUtil
     public string GetShareLink(Server s)
     {
         var query = TlsQuery(s);
-        if (query.TryGetValue("insecure", out var insecure)) query["allow_insecure"] = insecure;
-        if (s.ProtoExtra.CongestionControl.IsNotEmpty()) query["congestion_control"] = Utils.Utils.UrlEncode(s.ProtoExtra.CongestionControl);
-        if (s.ProtoExtra.TuicUdpRelayMode.IsNotEmpty()) query["udp_relay_mode"] = Utils.Utils.UrlEncode(s.ProtoExtra.TuicUdpRelayMode);
-        if (s.ProtoExtra.TuicReduceRtt == true) query["reduce_rtt"] = "1";
-        if (s.ProtoExtra.TuicDisableSni == true) query["disable_sni"] = "1";
-        if (s.ProtoExtra.TuicHeartbeatMs is { } heartbeat) query["heartbeat"] = heartbeat.ToString(CultureInfo.InvariantCulture) + "ms";
-        if (s.ProtoExtra.TuicUdpOverStream == true) query["udp_over_stream"] = "true";
-        return ToShareUri(EConfigType.TUIC, s, $"{Utils.Utils.UrlEncode(s.Username)}:{Utils.Utils.UrlEncode(s.Password)}", query);
+        var extra = s.ProtoExtra;
+        query.Add("congestion_control", extra.CongestionControl);
+        query.Add("udp_relay_mode", extra.TuicUdpRelayMode);
+        if (extra.TuicReduceRtt == true) query.Add("reduce_rtt", "1");
+        if (extra.TuicDisableSni == true) query.Add("disable_sni", "1");
+        if (extra.TuicHeartbeatMs is { } heartbeat) query.Add("heartbeat", heartbeat.ToString(CultureInfo.InvariantCulture) + "ms");
+        if (extra.TuicUdpOverStream == true) query.Add("udp_over_stream", "true");
+        return query.BuildWithCredentials();
     }
 
     public IEnumerable<Server> ParseUri(string text)

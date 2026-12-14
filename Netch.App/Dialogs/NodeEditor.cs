@@ -25,6 +25,20 @@ internal static class NodeEditor
         return result.Count;
     }
 
+    internal static async Task<(string Text, string? FilePath)?> ReadImportInputAsync(Window owner, bool fromFile)
+    {
+        if (!fromFile)
+            return (await ClipboardTextAsync(), null);
+
+        var picker = new FileOpenPicker(owner.AppWindow.Id);
+        foreach (var extension in new[] { ".yaml", ".yml", ".txt", ".json", ".conf" })
+            picker.FileTypeFilter.Add(extension);
+        if (await picker.PickSingleFileAsync() is not { } file)
+            return null;
+
+        return (await File.ReadAllTextAsync(file.Path), file.Path);
+    }
+
     internal static async Task<(int Count, string Issue, string Group)> ImportTextAsync(string text, string? filePath = null, XamlRoot? root = null)
     {
         var issues = new NodeImportIssues();
@@ -508,7 +522,7 @@ internal static class NodeEditor
         switch (server)
         {
             case ShadowsocksRServer ssr:
-                Options(T("Encryption", "加密"), ssr.EncryptMethod, s => ssr.EncryptMethod = s, Constants.SsrEncryptMethods.ToArray());
+                EditableOptions(T("Encryption", "加密"), ssr.EncryptMethod, s => ssr.EncryptMethod = s, addToFields: true, Constants.SsrEncryptMethods.ToArray());
                 var ssrProtocol = EditableOptions(T("Protocol", "协议"), ssr.Protocol, s => ssr.Protocol = s, addToFields: false, Constants.SsrProtocols.ToArray());
                 var ssrProtocolParam = Field(T("Protocol parameter", "协议参数"), ssr.ProtocolParam, s => ssr.ProtocolParam = s, addToFields: false);
                 fields.Children.Add(TwoColumns(ssrProtocol, ssrProtocolParam, new GridLength(1, GridUnitType.Star), 10));
@@ -652,7 +666,8 @@ internal static class NodeEditor
                 Toggle("UDP over TCP", extra.Uot, b => extra.Uot = b);
                 break;
             case EConfigType.HTTP:
-                Field(T("HTTP headers", "HTTP 请求头"), extra.HttpHeaders, s => extra.HttpHeaders = s, multiline: true);
+                Field(T("HTTP headers", "HTTP 请求头"), ProxyHeaders.ExpandLegacyLines(extra.HttpHeaders),
+                    s => extra.HttpHeaders = s, multiline: true);
                 break;
             case EConfigType.TUIC:
                 Options(T("Congestion control", "拥塞控制"), extra.CongestionControl, s => extra.CongestionControl = s, "bbr", "cubic", "new_reno");
@@ -742,7 +757,8 @@ internal static class NodeEditor
                 break;
             case EConfigType.MASQUE:
                 Field(T("URI template", "URI 模板"), extra.MasquePath, s => extra.MasquePath = s);
-                Field(T("HTTP headers", "HTTP 请求头"), extra.MasqueHeaders, s => extra.MasqueHeaders = s, multiline: true);
+                Field(T("HTTP headers", "HTTP 请求头"), ProxyHeaders.ExpandLegacyLines(extra.MasqueHeaders),
+                    s => extra.MasqueHeaders = s, multiline: true);
                 break;
             case EConfigType.ShadowTLS:
                 Options(T("Encryption", "加密"), extra.SsMethod, s => extra.SsMethod = s, Constants.SsCiphers.ToArray());
@@ -811,6 +827,10 @@ internal static class NodeEditor
                 RefreshTrustTunnel();
                 break;
             case EConfigType.Mieru:
+                var mieruProfile = Field(T("Profile name", "配置名称"), extra.MieruProfile, s => extra.MieruProfile = s, addToFields: false);
+                var mieruMtu = Number(T("MTU", "最大传输单元"), extra.MieruMtu is 0 ? null : extra.MieruMtu,
+                    n => extra.MieruMtu = n, 1280, 1500, addToFields: false);
+                fields.Children.Add(TwoColumns(mieruProfile, mieruMtu, new GridLength(1, GridUnitType.Star), 10));
                 var mieruTransport = OptionsCore(T("Transport", "传输"),
                     string.IsNullOrWhiteSpace(extra.MieruTransport) ? "TCP" : extra.MieruTransport.Trim().ToUpperInvariant(),
                     s => extra.MieruTransport = s, addToFields: false, Constants.MieruTransports.ToArray());
@@ -935,7 +955,7 @@ internal static class NodeEditor
             RefreshTransport();
         }
 
-        if (protocol is not (EConfigType.WireGuard or EConfigType.AmneziaWG or EConfigType.ShadowsocksR or EConfigType.SOCKS or EConfigType.Shadowsocks or EConfigType.SSH or EConfigType.Mieru or EConfigType.ShadowQUIC or EConfigType.ExternalCli))
+        if (ServerEditorHelper.HasTlsEditor(protocol))
         {
             var initialSecurity = server.StreamSecurity == Constants.StreamSecurityReality
                 ? Constants.StreamSecurityReality

@@ -6,7 +6,6 @@ using Microsoft.UI.Xaml.Data;
 using Microsoft.UI.Xaml.Input;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
-using Microsoft.Windows.Storage.Pickers;
 using Netch.App.Dialogs;
 using Netch.App.Helpers;
 using Netch.App.Services;
@@ -71,7 +70,7 @@ public sealed partial class NodesPage : Page
             (T("From clipboard", "从剪贴板"), () => ImportAsync(import, fromFile: false).Forget()),
             (T("Import from file", "从文件导入"), () => ImportAsync(import, fromFile: true).Forget()));
         _updateAll = new DropDownButton { Content = IconContent(Icons.Refresh, T("Update subscriptions", "更新订阅")) };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(_updateAll, T("Update subscriptions", "更新订阅"));
+        AutomationProperties.SetName(_updateAll, T("Update subscriptions", "更新订阅"));
         _updateAll.Flyout = Menu(
             (T("Update all (direct)", "直连更新全部订阅"), () => UpdateSubscriptionsAsync(null, useProxy: false).Forget()),
             (T("Update all via proxy", "通过代理更新全部订阅"), () => UpdateSubscriptionsAsync(null, useProxy: true).Forget()));
@@ -82,7 +81,7 @@ public sealed partial class NodesPage : Page
         _selectAllBtn = Button(T("Select all", "全选"), () => _nodes.SelectAll());
         _clearSelectionBtn = Button(T("Clear selection", "取消选择"), ClearSelection);
         _batchTestBtn = Button(TF("Test selected ({0})", "测速所选 ({0})", 0),
-            () => StartDelayTest(SelectedServers().Where(IsTestableServer).ToArray()));
+            () => StartDelayTest(TestableServers(SelectedServers())));
         _batchCoreBtn = new DropDownButton { Content = T("Set core", "指定核心") };
         _batchCopyBtn = Button(TF("Copy share links ({0})", "复制分享链接 ({0})", 0), () => CopyShareLinks(SelectedServers()));
         _batchDeleteBtn = AsyncButton(TF("Delete selected ({0})", "删除所选 ({0})", 0), () => DeleteServersAsync(SelectedServers()), refreshEnabled: UpdateBatchBar);
@@ -235,30 +234,21 @@ public sealed partial class NodesPage : Page
         UpdateDelayTestButtons();
         UpdateBatchBar();
 
-        if (!updateStatus)
+        if (!updateStatus || !isTesting && (DelayTestHelper.IsTesting || !_sawDelayTesting))
             return;
 
-        if (!isTesting && DelayTestHelper.IsTesting)
-            return;
-
-        if (isTesting)
+        _sawDelayTesting = isTesting;
+        var message = isTesting switch
         {
-            _sawDelayTesting = true;
-            var method = Format.ProbeModeLabel(DelayTestHelper.ActiveMode ?? DelayTestHelper.LastRunMode);
-            _status.Text = method + " · " + (total > 0
-                ? TF("Testing latency… {0} / {1}", "正在测速… {0} / {1}", completed, total)
-                : T("Testing latency…", "正在测速…"));
-        }
-        else if (_sawDelayTesting)
-        {
-            _sawDelayTesting = false;
-            var prefix = Format.ProbeModeLabel(DelayTestHelper.LastRunMode) + " · ";
-            if (DelayTestHelper.LastRunCancelled)
-                _status.Text = prefix + T("Latency test cancelled.", "测速已取消。");
-            else if (total > 0)
-                _status.Text = prefix + TF("Tested {0} nodes ({1} reachable).", "已完成 {0} 个节点测速（{1} 个可用）。",
-                    total, DelayTestHelper.LastReachableCount);
-        }
+            true when total > 0 => TF("Testing latency… {0} / {1}", "正在测速… {0} / {1}", completed, total),
+            true => T("Testing latency…", "正在测速…"),
+            false when DelayTestHelper.LastRunCancelled => T("Latency test cancelled.", "测速已取消。"),
+            false when total > 0 => TF("Tested {0} nodes ({1} reachable).", "已完成 {0} 个节点测速（{1} 个可用）。",
+                total, DelayTestHelper.LastReachableCount),
+            _ => null
+        };
+        if (message != null)
+            _status.Text = Format.ProbeModeLabel(DelayTestHelper.ActiveMode ?? DelayTestHelper.LastRunMode) + " · " + message;
     }
 
     private StackPanel CreateDelayTestButtons()
@@ -290,8 +280,8 @@ public sealed partial class NodesPage : Page
 
     private StackPanel BuildDelayTestMenu(Flyout flyout)
     {
-        var visibleCount = _delayLabels.Keys.Count(IsTestableServer);
-        var allCount = Global.Settings.Server.Count(IsTestableServer);
+        var visibleCount = _delayLabels.Keys.Count(DelayTestHelper.CanTest);
+        var allCount = Global.Settings.Server.Count(DelayTestHelper.CanTest);
         var scope = new RadioButtons
         {
             MaxColumns = 2,
@@ -313,7 +303,7 @@ public sealed partial class NodesPage : Page
             var item = Button(label, () =>
             {
                 flyout.Hide();
-                StartDelayTest(scope.SelectedIndex == 1 ? TestableAllServers() : TestableDisplayedServers(), mode);
+                StartDelayTest(scope.SelectedIndex == 1 ? TestableServers(Global.Settings.Server) : TestableDisplayedServers(), mode);
             });
             item.Style = Resource<Style>("NetchWizardTab");
             item.HorizontalAlignment = HorizontalAlignment.Stretch;
@@ -351,22 +341,19 @@ public sealed partial class NodesPage : Page
                 TF("Test the current list with {0}", "使用{0}测试当前列表", method));
         }
 
-        _testBtn.IsEnabled = running || _delayLabels.Keys.Any(IsTestableServer);
+        _testBtn.IsEnabled = running || _delayLabels.Keys.Any(DelayTestHelper.CanTest);
         _testOptions.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         if (running && _testOptions.Flyout is { IsOpen: true } flyout)
             flyout.Hide();
         if (!running)
-            _testOptions.IsEnabled = Global.Settings.Server.Any(IsTestableServer);
+            _testOptions.IsEnabled = Global.Settings.Server.Any(DelayTestHelper.CanTest);
     }
 
-    private static bool IsTestableServer(Server server) =>
-        server.ConfigType != EConfigType.ExternalCli;
+    private static Server[] TestableServers(IEnumerable<Server> servers) =>
+        servers.Where(DelayTestHelper.CanTest).ToArray();
 
     private Server[] TestableDisplayedServers() =>
-        _nodeRows.Select(item => item.Tag).OfType<Server>().Where(IsTestableServer).ToArray();
-
-    private static Server[] TestableAllServers() =>
-        Global.Settings.Server.Where(IsTestableServer).ToArray();
+        TestableServers(_nodeRows.Select(item => item.Tag).OfType<Server>());
 
     private void StartDelayTest(Server[] targets, DelayTestMode? mode = null)
     {
@@ -617,7 +604,7 @@ public sealed partial class NodesPage : Page
         {
             menu.Items.Clear();
             var groupTargets = GetImportedGroupServers(groupName);
-            menu.Items.Add(DelayTestMenuItem(groupTargets.Where(IsTestableServer).ToArray()));
+            menu.Items.Add(DelayTestMenuItem(TestableServers(groupTargets)));
             if (TryBuildCoreAssignSubMenu(groupTargets, out var coreSub))
                 menu.Items.Add(coreSub);
             menu.Items.Add(MenuItem(T("Rename group", "重命名分组"), Icons.Rename, () => RenameGroupAsync(groupName, isSubscription: false).Forget()));
@@ -816,8 +803,7 @@ public sealed partial class NodesPage : Page
         _batchDeleteBtn.Content = TF("Delete selected ({0})", "删除所选 ({0})", count);
         _batchDeleteBtn.IsEnabled = count > 0;
 
-        var selected = SelectedServers();
-        var eligible = selected.Where(IsTestableServer).ToArray();
+        var eligible = TestableServers(SelectedServers());
         SetButtonContent(_batchTestBtn, TF("Test selected ({0})", "测速所选 ({0})", eligible.Length));
         _batchTestBtn.IsEnabled = eligible.Length > 0 && !DelayTestHelper.IsTesting;
         _batchCopyBtn.IsEnabled = eligible.Length > 0;
@@ -988,7 +974,7 @@ public sealed partial class NodesPage : Page
             var selected = SelectedServers();
             if (item.IsSelected && selected.Length > 1)
             {
-                var eligible = selected.Where(IsTestableServer).ToArray();
+                var eligible = TestableServers(selected);
                 if (eligible.Length > 0)
                     menu.Items.Add(DelayTestMenuItem(eligible, selected: true));
                 if (TryBuildCoreAssignSubMenu(selected, out var batchCoreSub))
@@ -1005,7 +991,7 @@ public sealed partial class NodesPage : Page
                 return;
             }
 
-            var canShareOrTest = IsTestableServer(target);
+            var canShareOrTest = DelayTestHelper.CanTest(target);
             if (canShareOrTest)
                 menu.Items.Add(DelayTestMenuItem([target]));
             menu.Items.Add(MenuItem(T("Edit", "编辑"), "\uE70F", () => EditNodeAsync(target).Forget()));
@@ -1121,25 +1107,9 @@ public sealed partial class NodesPage : Page
         import.IsEnabled = false;
         try
         {
-            string text;
-            string? filePath = null;
-            if (fromFile)
-            {
-                var picker = new FileOpenPicker(App.MainWindow!.AppWindow.Id);
-                picker.FileTypeFilter.Add(".yaml");
-                picker.FileTypeFilter.Add(".yml");
-                picker.FileTypeFilter.Add(".txt");
-                picker.FileTypeFilter.Add(".json");
-                picker.FileTypeFilter.Add(".conf");
-                if (await picker.PickSingleFileAsync() is not { } file)
-                    return;
-                filePath = file.Path;
-                text = await File.ReadAllTextAsync(filePath);
-            }
-            else
-                text = await ClipboardTextAsync();
-
-            var (count, issue, group) = await NodeEditor.ImportTextAsync(text, filePath, XamlRoot);
+            if (await NodeEditor.ReadImportInputAsync(App.MainWindow!, fromFile) is not { } input)
+                return;
+            var (count, issue, group) = await NodeEditor.ImportTextAsync(input.Text, input.FilePath, XamlRoot);
             _status.Text = count == 0 ? T("No supported nodes found.", "未找到可导入的节点。")
                 : TF("Imported {0} nodes.", "已导入 {0} 个节点。", count);
             if (issue.Length > 0)

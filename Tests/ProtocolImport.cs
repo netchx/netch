@@ -133,7 +133,7 @@ public class ProtocolImport
         Assert.AreEqual(443, masque.Port);
         Assert.AreEqual("/custom/template", masque.ProtoExtra.MasquePath);
         Assert.AreEqual("X-Key: a=b", masque.ProtoExtra.MasqueHeaders);
-        Assert.AreEqual("a=b", SingboxController.BuildHeaders(masque.ProtoExtra.MasqueHeaders)["X-Key"].Single());
+        Assert.AreEqual("a=b", ProxyHeaders.Parse(masque.ProtoExtra.MasqueHeaders)["X-Key"].Single());
         Assert.AreEqual("safari", masque.Fingerprint);
         Assert.IsFalse(ShareLink.GetShareLink(masque).Contains(":@"));
 
@@ -1310,7 +1310,7 @@ public class ProtocolImport
         Assert.AreEqual(1, subSkipped);
 
         // 3. Mieru single port & port-range + profile fallback + Base64 traffic-pattern
-        var patternB64 = Convert.ToBase64String([1, 2, 3, 4]);
+        var patternB64 = Convert.ToBase64String([8, 128, 62]); // TrafficPattern.seed = 7936
         var mieruUri = $"mierus://m-user:m-pass@mieru.example?port=2010-2020&protocol=udp&profile=Mieru%20Node&multiplexing=MULTIPLEXING_HIGH&handshake-mode=HANDSHAKE_NO_WAIT&traffic-pattern={Uri.EscapeDataString(patternB64)}";
         var mieru = (MieruServer)ShareLink.ParseText(mieruUri, out var mieruSkipped).Single();
         Assert.AreEqual(0, mieruSkipped);

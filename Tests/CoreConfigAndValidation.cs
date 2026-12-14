@@ -82,8 +82,9 @@ public class CoreConfigAndValidation
             Address = "node.example", Port = 443, Password = Uuid, Network = network,
             StreamSecurity = security, Sni = sni, RequestHost = host, MuxEnabled = false
         };
-        var outbound = V2rayConfigUtils.GenerateClientConfig(node, "127.0.0.1", 19081, "2001:db8::1").outbounds[0];
-        Assert.AreEqual("2001:db8::1", outbound.settings.vnext[0].address);
+        var dialAddress = security == "none" ? "fd00::1" : "2001:db8::1";
+        var outbound = V2rayConfigUtils.GenerateClientConfig(node, "127.0.0.1", 19081, dialAddress).outbounds[0];
+        Assert.AreEqual(dialAddress, outbound.settings.vnext[0].address);
         var stream = outbound.streamSettings;
         if (security != "none")
             Assert.AreEqual(sni, (stream.tlsSettings ?? stream.realitySettings).serverName);
@@ -203,7 +204,7 @@ public class CoreConfigAndValidation
             new MieruServer
             {
                 Address = "mieru.example", Port = 2010, Username = "u", Password = "p",
-                ProtoExtra = { MieruTransport = "UDP", MieruPortRange = "2010-2020", MieruMultiplexing = "MULTIPLEXING_LOW", MieruHandshakeMode = "HANDSHAKE_NO_WAIT", MieruTrafficPattern = Ss16Key }
+                ProtoExtra = { MieruTransport = "UDP", MieruPortRange = "2010-2020", MieruMultiplexing = "MULTIPLEXING_LOW", MieruHandshakeMode = "HANDSHAKE_NO_WAIT", MieruTrafficPattern = "CAE=" }
             },
             new ShadowQUICServer
             {
@@ -586,7 +587,7 @@ public class CoreConfigAndValidation
         var xrayTlsCert = V2rayConfigUtils.GenerateClientConfig(new VLESSServer
         {
             Address = "tls.example", Port = 443, Password = Uuid,
-            Network = "h2", RequestHost = "h1.example,h2.example", Path = "/h2",
+            Network = "xhttp", RequestHost = "h1.example", Path = "/example",
             StreamSecurity = "tls", Cert = pem, EchConfigList = "ech1", EchForceQuery = "full"
         }, "127.0.0.1", 19081);
         var xrTls = xrayTlsCert.outbounds[0].streamSettings.tlsSettings;
@@ -594,7 +595,7 @@ public class CoreConfigAndValidation
         Assert.AreEqual(false, xrTls.allowInsecure);
         Assert.AreEqual("ech1", xrTls.echConfigList);
         Assert.AreEqual("full", xrTls.echForceQuery);
-        CollectionAssert.AreEqual(new[] { "h1.example", "h2.example" }, xrayTlsCert.outbounds[0].streamSettings.httpSettings.host);
+        Assert.AreEqual("h1.example", xrayTlsCert.outbounds[0].streamSettings.xhttpSettings.host);
 
         var xrayTcp = V2rayConfigUtils.GenerateClientConfig(new VMessServer
         {

@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Netch.Enums;
 using Netch.Models;
 using Netch.Servers;
 
@@ -30,24 +31,13 @@ internal static class Sip008Parser
         var nodes = new List<Server>();
         var index = 0;
         foreach (var item in array.EnumerateArray())
-        {
-            index++;
-            try
-            {
-                var node = ReadServer(item);
-                issues.ValidateFields(node, "SIP008 server", index);
-                nodes.Add(node);
-            }
-            catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or OverflowException or JsonException)
-            {
-                issues.Record("SIP008 server", index, "Shadowsocks", e);
-            }
-        }
+            issues.ReadEntry(item, nodes, "SIP008 server", ++index, ReadServer);
         return nodes;
     }
 
-    internal static ShadowsocksServer ReadServer(JsonElement item)
+    internal static ShadowsocksServer ReadServer(JsonElement item, ref EntryOrigin origin)
     {
+        origin = new EntryOrigin("SIP008 server", nameof(EConfigType.Shadowsocks));
         if (item.ValueKind != JsonValueKind.Object || item.TryGetProperty("type", out _) || item.TryGetProperty("protocol", out _))
             throw new SubscriptionParseException(SubscriptionIssueKind.InvalidFormat, "servers", "Expected a SIP008 server.");
         if (!item.TryGetProperty("server_port", out var port) || !ushort.TryParse(port.ToString(), out var number) || number == 0)

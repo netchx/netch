@@ -96,33 +96,13 @@ internal static class SubscriptionTransport
             if (retained.Length != parts.Length)
                 path = path[..start] + (retained.Length == 0 ? "" : "?" + string.Join("&", retained));
         }
-        if (size < 0 || !string.IsNullOrEmpty(header) && !IsHeaderName(header))
+        if (size < 0 || !string.IsNullOrEmpty(header) && !ProxyHeaders.IsValidName(header))
             throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "ws-opts", "Invalid WebSocket early data size or header.");
         return (path, size ?? 0, header);
     }
 
-    internal static bool IsHeaderName(string text) =>
-        text.Length > 0 && text.All(c => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c));
-
     internal static Dictionary<string, string> WebSocketHeaders(Server server, string? host) =>
-        ParseWebSocketHeaders(server.ProtoExtra.WsHeaders, host, "ws-opts.headers");
-
-    internal static Dictionary<string, string> ParseWebSocketHeaders(string? raw, string? host, string field, bool allowHost = false)
-    {
-        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-        if (!string.IsNullOrEmpty(host))
-            headers["Host"] = host;
-        // A cookie can contain semicolons, so split header lines only on newlines.
-        foreach (var line in (raw ?? "").GetLines())
-        {
-            var colon = line.IndexOf(':');
-            if (colon <= 0 || !IsHeaderName(line[..colon]) || line.Any(c => char.IsControl(c) && c != '\t') ||
-                !allowHost && line[..colon].Equals("Host", StringComparison.OrdinalIgnoreCase) ||
-                !headers.TryAdd(line[..colon], line[(colon + 1)..].Trim()))
-                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field, "Invalid or duplicate WebSocket header.");
-        }
-        return headers;
-    }
+        ProxyHeaders.ParseWebSocket(server.ProtoExtra.WsHeaders, host, "ws-opts.headers");
 
     internal static bool RequiresNetchLink(Server server)
     {
@@ -155,7 +135,7 @@ internal static class SubscriptionTransport
             if (modeName != "websocket")
                 throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "plugin-opts.headers",
                     "WebSocket plugin headers require v2ray-plugin in WebSocket mode.");
-            ParseWebSocketHeaders(extra.SsPluginHeaders, null, "plugin-opts.headers", allowHost: true);
+            ProxyHeaders.ParseWebSocket(extra.SsPluginHeaders, null, "plugin-opts.headers", allowHost: true);
         }
         var tcpHttp = IsTcpHttp(server);
         if (tcpHttp ? ReadTcpHttp(server) == null : HasTcpHttpOptions(extra))
@@ -194,12 +174,6 @@ internal static class SubscriptionTransport
             throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "mkcp-opts", "Invalid mKCP timing, packet size or capacity.");
     }
 
-    internal static void ValidateCore(Server server, CoreSelector.CoreKind core)
-    {
-        if (UnsupportedField(server, core) is { } field)
-            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, field, "Selected core cannot preserve the specified transport option.");
-    }
-
     internal static bool IsTcpHttp(Server server) => server is VMessServer &&
         server.GetNetwork() == "tcp" && server.HeaderType == Constants.TcpHeaderHttp;
 
@@ -209,7 +183,7 @@ internal static class SubscriptionTransport
     {
         var extra = server.ProtoExtra;
         if (string.IsNullOrWhiteSpace(server.Address)) return null;
-        if (extra.TcpHttpMethod is { Length: > 0 } method && !IsHeaderName(method))
+        if (extra.TcpHttpMethod is { Length: > 0 } method && !ProxyHeaders.IsValidName(method))
             return null;
 
         // Keep each configured path as one value, even if it contains commas.
@@ -227,20 +201,14 @@ internal static class SubscriptionTransport
         var headers = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase) { ["Host"] = hosts };
         foreach (var line in (extra.TcpHttpHeaders ?? "").GetLines())
         {
-            var colon = line.IndexOf(':');
-            if (colon <= 0 || !IsHeaderName(line[..colon]) ||
-                line[..colon].Equals("Host", StringComparison.OrdinalIgnoreCase) ||
-                line.Any(c => char.IsControl(c) && c != '\t'))
+            if (!ProxyHeaders.TryReadTransportLine(line, allowHost: false, out var name, out var value))
                 return null;
-            var name = line[..colon];
-            if (!headers.TryGetValue(name, out var values))
-                headers[name] = values = [];
-            values.Add(line[(colon + 1)..].Trim());
+            ProxyHeaders.Add(headers, name, value);
         }
         return new TcpHttpRequest(extra.TcpHttpMethod.IsNullOrEmpty() ? "GET" : extra.TcpHttpMethod, paths, headers);
     }
 
-    private static bool HasTcpHttpOptions(ProtocolExtraItem extra) =>
+    internal static bool HasTcpHttpOptions(ProtocolExtraItem extra) =>
         extra.TcpHttpMethod.IsNotEmpty() || extra.TcpHttpExtraPaths.IsNotEmpty() || extra.TcpHttpHeaders.IsNotEmpty();
 
     internal static string? PluginMode(string? options)
@@ -253,94 +221,5 @@ internal static class SubscriptionTransport
             mode = option[5..];
         }
         return mode switch { null => "websocket", "websocket" or "quic" => mode, _ => null };
-    }
-
-    internal static void EnsureCoreSupport(Server server, CoreSelector.CoreKind kind)
-    {
-        if (UnsupportedField(server, kind) != null)
-            throw new MessageException(i18N.Translate("The selected core cannot preserve the node's transport settings."));
-    }
-
-    private static string? UnsupportedField(Server server, CoreSelector.CoreKind kind)
-    {
-        var extra = server.ProtoExtra;
-        if (kind == CoreSelector.CoreKind.Mihomo && server.Network == "grpc" &&
-            (server.HeaderType == Constants.GrpcMultiMode || server.RequestHost.IsNotEmpty())) return "grpc-opts";
-        if (CoreSelector.UsesXhttp(server))
-        {
-            if (kind == CoreSelector.CoreKind.Singbox) return "network";
-            if (server.Extra.IsNotEmpty())
-            {
-                var options = XhttpOptions.Read(server.Extra);
-                if (kind == CoreSelector.CoreKind.Mihomo && options.Mihomo == null ||
-                    kind == CoreSelector.CoreKind.Xray && !options.Xray)
-                    return "xhttp-opts.extra";
-            }
-        }
-        if (kind != CoreSelector.CoreKind.Mihomo)
-        {
-            if (extra.GrpcUserAgent.IsNotEmpty()) return "grpc-opts.grpc-user-agent";
-            if (extra.SsPluginHeaders.IsNotEmpty()) return "plugin-opts.headers";
-            if (kind == CoreSelector.CoreKind.Singbox && IsTcpHttp(server) ||
-                kind == CoreSelector.CoreKind.ExternalCli && HasTcpHttpOptions(extra)) return "http-opts";
-        }
-        if (extra.Uot == true && (kind == CoreSelector.CoreKind.Xray ||
-            kind == CoreSelector.CoreKind.Mihomo && server is SocksServer))
-            return "udp-over-tcp";
-        if (extra.RealitySupportX25519Mlkem768 == true &&
-            (server.StreamSecurity != "reality" || kind is CoreSelector.CoreKind.Singbox or CoreSelector.CoreKind.Xray))
-            return "support-x25519mlkem768";
-        if (extra.TuicUdpOverStream == true && extra.TuicUdpRelayMode.IsNotEmpty())
-            return "udp-over-stream";
-        if (extra.TuicUdpOverStreamVersion is not (null or 1 or 2) ||
-            extra.TuicUdpOverStreamVersion == 1 && kind == CoreSelector.CoreKind.Singbox)
-            return "udp-over-stream-version";
-        if (server is WireGuardServer)
-        {
-            if (kind is CoreSelector.CoreKind.Singbox or CoreSelector.CoreKind.Xray && !string.IsNullOrWhiteSpace(extra.WgDns))
-                return "dns";
-            if (kind == CoreSelector.CoreKind.Mihomo && (Utils.String2List(extra.WgInterfaceAddress) ?? [])
-                .GroupBy(address => address.Contains(':')).Any(family => family.Count() > 1))
-                return "address";
-        }
-        if (kind == CoreSelector.CoreKind.Mihomo && server.Network == "kcp")
-        {
-            if (server.ConfigType != EConfigType.VMess) return "network";
-            if (server.HeaderType?.ToLowerInvariant() is not (null or "" or "none" or "noop" or "srtp" or "utp" or
-                "wechat" or "wechat-video" or "dtls" or "wireguard")) return "mkcp-opts.header";
-        }
-        if (kind == CoreSelector.CoreKind.Mihomo && server is VLESSServer && extra.PacketEncoding == "none")
-            return "packet-encoding";
-        if (kind == CoreSelector.CoreKind.Singbox)
-        {
-            if (extra.Kcp != null || server.Network == "kcp") return "mkcp-opts";
-            if (server is VMessServer or TrojanServer && server.Network == "quic")
-            {
-                if (server.StreamSecurity != "tls") return "tls";
-                if (server.RequestHost is not (null or "" or "none") || server.HeaderType is not (null or "" or "none") ||
-                    server.Path.IsNotEmpty()) return "quic-opts";
-            }
-            if (extra.WsUpgradeFastOpen == true || server.Network == "httpupgrade" &&
-                (extra.WsEarlyData > 0 || extra.WsEarlyDataHeader.IsNotEmpty()))
-                return "v2ray-http-upgrade-fast-open";
-            if (server is VLESSServer && extra.PacketEncoding == "none")
-            {
-                if (extra.VlessEncryption is not (null or "" or "none")) return "encryption";
-                if (server.Network is "xhttp" or "splithttp") return "packet-encoding";
-                if (server.Network == "grpc" && (server.RequestHost.IsNotEmpty() || server.HeaderType == Constants.GrpcMultiMode))
-                    return "grpc-opts";
-                if (server.Network is "tcp" or "raw" && server.HeaderType is not (null or "" or "none")) return "headerType";
-                if (server.StreamSecurity == "reality" && (server.SpiderX is not (null or "" or "/") || server.Mldsa65Verify.IsNotEmpty()))
-                    return "reality-opts";
-            }
-        }
-        if (kind == CoreSelector.CoreKind.Xray)
-        {
-            if (extra.PacketEncoding.IsNotEmpty()) return "packet-encoding";
-            if (extra.Kcp is { ReadBufferSize: not null } or { WriteBufferSize: not null }) return "mkcp-opts";
-            if (extra.WsHeaders.IsNotEmpty() || extra.WsUpgradeFastOpen == true || extra.WsEarlyData > 0 ||
-                extra.WsEarlyDataHeader.IsNotEmpty()) return "ws-opts";
-        }
-        return null;
     }
 }

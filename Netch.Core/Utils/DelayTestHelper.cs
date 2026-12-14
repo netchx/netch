@@ -9,6 +9,9 @@ namespace Netch.Utils;
 
 public static class DelayTestHelper
 {
+    private const int ProbeConcurrency = 16;
+    private const int PreScreenConcurrency = 24;
+
     private static readonly Timer Timer;
 
     private static readonly SemaphoreSlim Lock = new(1, 1);
@@ -51,6 +54,11 @@ public static class DelayTestHelper
     }
 
     public static bool IsTesting => _isTesting;
+
+    public static bool CanTest(Server server) => server.ConfigType != EConfigType.ExternalCli;
+
+    public static Uri? ParseTestUrl(string? url) =>
+        Uri.TryCreate(url, UriKind.Absolute, out var uri) && uri.Scheme is "http" or "https" ? uri : null;
 
     public static DelayTestMode? ActiveMode
     {
@@ -113,57 +121,38 @@ public static class DelayTestHelper
         return PerformCoreAsync(servers, waitFinish, fromTimer: false, ct, modeOverride);
     }
 
+    private static bool IsCurrentRequest(bool fromTimer, long generation) =>
+        fromTimer ? Enabled : generation == Volatile.Read(ref _manualGeneration);
+
     private static async Task PerformCoreAsync(Server[]? explicitTargets, bool waitFinish, bool fromTimer, CancellationToken ct, DelayTestMode? modeOverride)
     {
-        long myGen = 0;
+        var generation = fromTimer ? 0 : Interlocked.Increment(ref _manualGeneration);
         long expectedCancelGen;
-        bool acquired;
-
-        if (fromTimer)
+        if (waitFinish && !fromTimer)
         {
-            lock (StateLock)
-                expectedCancelGen = _cancelGeneration;
-            acquired = await Lock.WaitAsync(0, ct);
-            if (!acquired)
-                return;
+            expectedCancelGen = CancelInternal();
+            await Lock.WaitAsync(ct);
         }
         else
         {
-            myGen = Interlocked.Increment(ref _manualGeneration);
-            if (!waitFinish)
-            {
-                lock (StateLock)
-                    expectedCancelGen = _cancelGeneration;
-                acquired = await Lock.WaitAsync(0, ct);
-                if (!acquired)
-                    return;
-            }
-            else
-            {
-                expectedCancelGen = CancelInternal();
-                await Lock.WaitAsync(ct);
-                acquired = true;
-            }
+            lock (StateLock)
+                expectedCancelGen = _cancelGeneration;
+            if (!await Lock.WaitAsync(0, ct))
+                return;
         }
 
         try
         {
-            if (fromTimer && !Enabled)
-                return;
-
-            if (!fromTimer && myGen != Volatile.Read(ref _manualGeneration))
+            if (!IsCurrentRequest(fromTimer, generation))
                 return;
 
             var servers = (explicitTargets ?? Global.Settings.Server.ToArray()).Distinct().ToArray();
-            if (servers.Length == 0)
-                return;
-
-            await RunTestsAsync(servers, fromTimer, myGen, expectedCancelGen, modeOverride, ct);
+            if (servers.Length > 0)
+                await RunTestsAsync(servers, fromTimer, generation, expectedCancelGen, modeOverride, ct);
         }
         finally
         {
-            if (acquired)
-                Lock.Release();
+            Lock.Release();
         }
     }
 
@@ -174,7 +163,7 @@ public static class DelayTestHelper
         using var runCts = CancellationTokenSource.CreateLinkedTokenSource(ct);
         lock (StateLock)
         {
-            if ((fromTimer && !Enabled) || (!fromTimer && myGen != Volatile.Read(ref _manualGeneration)))
+            if (!IsCurrentRequest(fromTimer, myGen))
                 return;
 
             if (_cancelGeneration != expectedCancelGen || ct.IsCancellationRequested)
@@ -189,12 +178,9 @@ public static class DelayTestHelper
             _isTesting = true;
         }
 
-        var previousDelays = new Dictionary<Server, (int Delay, DelayTestMode? Mode)>(servers.Length);
-        foreach (var s in servers)
-        {
-            previousDelays[s] = (s.Delay, s.LastDelayMode);
-            s.SetDelay(DelayStatus.Testing, mode);
-        }
+        var previousDelays = servers.Select(s => (s.Delay, s.LastDelayMode)).ToArray();
+        foreach (var server in servers)
+            server.SetDelay(DelayStatus.Testing, mode);
 
         var total = servers.Length;
         var completed = 0;
@@ -206,220 +192,61 @@ public static class DelayTestHelper
         AppEvents.RaiseNodeDelaysChanged();
         AppEvents.RaiseDelayTestProgress(true, 0, total);
 
-        void ReportResult(Server s, int delay) => RecordResult(s, delay, mode);
-
-        void RecordResult(Server s, int delay, DelayTestMode source)
+        void RecordResult(Server server, int delay, DelayTestMode source)
         {
-            s.SetDelay(delay, source);
-            var done = Interlocked.Increment(ref completed);
-            CurrentCompleted = done;
-            var now = Environment.TickCount64;
-            bool shouldNotify;
+            server.SetDelay(delay, source);
+            int done;
             lock (notifyLock)
             {
-                if (now - lastNotifyTicks >= 120 || done >= total)
-                {
-                    lastNotifyTicks = now;
-                    shouldNotify = true;
-                }
-                else
-                {
-                    shouldNotify = false;
-                }
+                done = ++completed;
+                CurrentCompleted = done;
+                var now = Environment.TickCount64;
+                if (done < total && now - lastNotifyTicks < 120)
+                    return;
+                lastNotifyTicks = now;
             }
 
-            if (shouldNotify)
-            {
-                AppEvents.RaiseNodeDelaysChanged();
-                AppEvents.RaiseDelayTestProgress(true, done, total);
-            }
+            AppEvents.RaiseNodeDelaysChanged();
+            AppEvents.RaiseDelayTestProgress(true, done, total);
         }
 
         try
         {
-            var token = runCts.Token;
             var timeoutMs = Math.Clamp(settings.DelayTestTimeout, Constants.MinDelayTestTimeout, Constants.MaxDelayTestTimeout);
             var steadySecond = settings.DelayTestSteadySecondRequest;
-            var outboundDns = settings.OutboundDNS;
-            var testUri = Uri.TryCreate(settings.DelayTestUrl, UriKind.Absolute, out var parsedUri) &&
-                          (parsedUri.Scheme == Uri.UriSchemeHttp || parsedUri.Scheme == Uri.UriSchemeHttps)
-                ? parsedUri
-                : new Uri(Constants.DefaultDelayTestUrl);
+            var testUri = ParseTestUrl(settings.DelayTestUrl) ?? new Uri(Constants.DefaultDelayTestUrl);
+            var token = runCts.Token;
+            void ReportResult(Server server, int delay) => RecordResult(server, delay, mode);
 
-            // Step A: Concurrent DNS resolution per unique hostname.
-            var testableServers = new List<Server>(servers.Length);
-            foreach (var s in servers)
-            {
-                if (s.ConfigType == EConfigType.ExternalCli)
-                    ReportResult(s, DelayStatus.Untested);
-                else
-                    testableServers.Add(s);
-            }
-
-            if (testableServers.Count == 0)
-                return;
-
-            var dnsResults = new ConcurrentDictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase);
-            var uniqueHosts = testableServers
-                .Select(s => s.Address?.Trim() ?? string.Empty)
-                .Where(h => h.Length > 0)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToArray();
-
-            using (var dnsSem = new SemaphoreSlim(16))
-            {
-                var dnsTasks = uniqueHosts.Select(async host =>
-                {
-                    await dnsSem.WaitAsync(token);
-                    try
-                    {
-                        dnsResults[host] = await DnsUtils.LookupAllAsync(host, dns: outboundDns, timeout: Math.Min(timeoutMs, 3000), ct: token);
-                    }
-                    finally
-                    {
-                        dnsSem.Release();
-                    }
-                });
-                await Task.WhenAll(dnsTasks);
-            }
-
-            var resolved = new List<(Server Server, IPAddress[] Ips)>(testableServers.Count);
-            foreach (var s in testableServers)
-            {
-                var host = s.Address?.Trim() ?? string.Empty;
-                if (host.Length == 0 || !dnsResults.TryGetValue(host, out var ips) || ips.Length == 0)
-                    ReportResult(s, DelayStatus.DnsFailed);
-                else
-                    resolved.Add((s, ips));
-            }
-
+            var resolved = await ResolveTargetsAsync(servers, settings.OutboundDNS, timeoutMs, ReportResult, token);
             if (resolved.Count == 0)
                 return;
 
-            // Step B / C / D dispatch
-            switch (mode)
+            if (mode is DelayTestMode.TCPing or DelayTestMode.ICMPing)
             {
-                case DelayTestMode.TCPing:
-                case DelayTestMode.ICMPing:
-                {
-                    var useIcmp = mode == DelayTestMode.ICMPing;
-                    var groups = resolved.GroupBy(x => (Ip: x.Ips[0], Port: useIcmp ? 0 : x.Server.Port));
-                    using var sem = new SemaphoreSlim(16);
-                    var tasks = groups.Select(async group =>
-                    {
-                        await sem.WaitAsync(token);
-                        try
-                        {
-                            var delay = await ProbeRawEndpointAsync(group.First().Ips, group.Key.Port, timeoutMs, useIcmp, token);
-                            foreach (var item in group)
-                                ReportResult(item.Server, delay);
-                        }
-                        finally
-                        {
-                            sem.Release();
-                        }
-                    });
-                    await Task.WhenAll(tasks);
-                    break;
-                }
-                case DelayTestMode.UrlTest:
-                {
-                    using var sem = new SemaphoreSlim(16);
-                    var targets = resolved.Select(x => (x.Server, x.Ips[0])).ToList();
-                    await CoreDelayTester.TestBatchAsync(targets, testUri, timeoutMs, steadySecond, sem, ReportResult, token);
-                    break;
-                }
-                default: // DelayTestMode.Hybrid
-                {
-                    var tcpCandidates = new List<(Server Server, IPAddress[] Ips)>();
-                    var udpDirect = new List<(Server Server, IPAddress[] Ips)>();
-                    foreach (var item in resolved)
-                    {
-                        if (item.Server.SupportsTcpPreScreen())
-                            tcpCandidates.Add(item);
-                        else
-                            udpDirect.Add(item);
-                    }
-
-                    var tcpAlive = new ConcurrentBag<(Server Server, IPAddress PrimaryIp)>();
-                    var tcpRttFallback = new ConcurrentDictionary<Server, int>();
-
-                    if (tcpCandidates.Count > 0)
-                    {
-                        var preScreenTimeout = Math.Min(timeoutMs, 1500);
-                        var preGroups = tcpCandidates.GroupBy(x => (Ip: x.Ips[0], x.Server.Port));
-                        using var preSem = new SemaphoreSlim(24);
-                        var preTasks = preGroups.Select(async group =>
-                        {
-                            await preSem.WaitAsync(token);
-                            try
-                            {
-                                var ips = group.First().Ips;
-                                var chosenIp = ips[0];
-                                var tcpResult = await Utils.TCPingAsync(chosenIp, group.Key.Port, preScreenTimeout, token);
-                                if (!DelayStatus.IsValid(tcpResult) && ips.Length > 1)
-                                {
-                                    var alt = await Utils.TCPingAsync(ips[1], group.Key.Port, preScreenTimeout, token);
-                                    if (DelayStatus.IsValid(alt))
-                                    {
-                                        chosenIp = ips[1];
-                                        tcpResult = alt;
-                                    }
-                                    else if (tcpResult == DelayStatus.Unreachable && alt == DelayStatus.Timeout)
-                                    {
-                                        tcpResult = DelayStatus.Timeout;
-                                    }
-                                }
-
-                                if (DelayStatus.IsValid(tcpResult))
-                                {
-                                    foreach (var item in group)
-                                    {
-                                        tcpRttFallback[item.Server] = tcpResult;
-                                        tcpAlive.Add((item.Server, chosenIp));
-                                    }
-                                }
-                                else
-                                {
-                                    foreach (var item in group)
-                                        ReportResult(item.Server, tcpResult);
-                                }
-                            }
-                            finally
-                            {
-                                preSem.Release();
-                            }
-                        });
-                        await Task.WhenAll(preTasks);
-                    }
-
-                    var coreTargets = new List<(Server Server, IPAddress PrimaryIp)>(tcpAlive.Count + udpDirect.Count);
-                    coreTargets.AddRange(tcpAlive);
-                    foreach (var item in udpDirect)
-                        coreTargets.Add((item.Server, item.Ips[0]));
-
-                    if (coreTargets.Count > 0)
-                    {
-                        using var coreSem = new SemaphoreSlim(16);
-                        await CoreDelayTester.TestBatchAsync(
-                            coreTargets,
-                            testUri,
-                            timeoutMs,
-                            steadySecond,
-                            coreSem,
-                            ReportResult,
-                            token,
-                            onMissingCore: (server, failure) =>
-                            {
-                                if (tcpRttFallback.TryGetValue(server, out var tcpMs))
-                                    RecordResult(server, tcpMs, DelayTestMode.TCPing);
-                                else
-                                    ReportResult(server, failure);
-                            });
-                    }
-                    break;
-                }
+                await TestRawAsync(resolved, timeoutMs, mode == DelayTestMode.ICMPing, ReportResult, token);
+                return;
             }
+
+            // URL-Test sends every resolved endpoint to the core. Hybrid first screens TCP
+            // endpoints and keeps the measured RTT only for a missing core.
+            var targets = new List<(Server Server, IPAddress PrimaryIp)>(resolved.Count);
+            var tcpFallbacks = new Dictionary<Server, int>();
+            if (mode == DelayTestMode.UrlTest)
+                targets.AddRange(resolved.Select(target => (target.Server, target.PrimaryIp)));
+            else
+                await PrepareHybridAsync(resolved, timeoutMs, targets, tcpFallbacks, ReportResult, token);
+
+            void OnMissingCore(Server server, int failure)
+            {
+                if (tcpFallbacks.TryGetValue(server, out var delay))
+                    RecordResult(server, delay, DelayTestMode.TCPing);
+                else
+                    ReportResult(server, failure);
+            }
+
+            using var slots = new SemaphoreSlim(ProbeConcurrency);
+            await CoreDelayTester.TestBatchAsync(targets, testUri, timeoutMs, steadySecond, slots, ReportResult, token, OnMissingCore);
         }
         catch (OperationCanceledException)
         {
@@ -431,11 +258,10 @@ public static class DelayTestHelper
         }
         finally
         {
-            foreach (var s in servers)
-            {
-                if (s.Delay == DelayStatus.Testing && previousDelays.TryGetValue(s, out var prev))
-                    s.SetDelay(prev.Delay, prev.Mode);
-            }
+            // Targets are a distinct snapshot, so unfinished results can be restored by index.
+            for (var i = 0; i < servers.Length; i++)
+                if (servers[i].Delay == DelayStatus.Testing)
+                    servers[i].SetDelay(previousDelays[i].Delay, previousDelays[i].LastDelayMode);
 
             LastRunMode = mode;
             LastRunCancelled = runCts.IsCancellationRequested;
@@ -455,6 +281,123 @@ public static class DelayTestHelper
         }
     }
 
+    internal readonly record struct ResolvedTarget(Server Server, IPAddress[] Ips)
+    {
+        public IPAddress PrimaryIp => Ips[0];
+
+        // ProbeFirstAsync can dial either address. A shared primary IP alone does
+        // not mean the second address is valid for every hostname in the group.
+        public (IPAddress Primary, IPAddress? Alternate, int Port) ProbeKey(bool useIcmp) =>
+            (PrimaryIp, Ips.Length > 1 ? Ips[1] : null, useIcmp ? 0 : Server.Port);
+    }
+
+    private static async Task ForEachLimitedAsync<T>(IEnumerable<T> items, int concurrency, Func<T, Task> action, CancellationToken ct)
+    {
+        using var slots = new SemaphoreSlim(concurrency);
+        await Task.WhenAll(items.Select(async item =>
+        {
+            await slots.WaitAsync(ct);
+            try
+            {
+                await action(item);
+            }
+            finally
+            {
+                slots.Release();
+            }
+        }));
+    }
+
+    private static async Task<List<ResolvedTarget>> ResolveTargetsAsync(Server[] servers, string outboundDns,
+        int timeoutMs, Action<Server, int> report, CancellationToken ct)
+    {
+        var testable = new List<Server>(servers.Length);
+        foreach (var server in servers)
+        {
+            if (CanTest(server))
+                testable.Add(server);
+            else
+                report(server, DelayStatus.Untested);
+        }
+
+        var results = new ConcurrentDictionary<string, IPAddress[]>(StringComparer.OrdinalIgnoreCase);
+        var hosts = testable.Select(s => s.Address?.Trim()).OfType<string>()
+            .Where(host => host.Length > 0).Distinct(StringComparer.OrdinalIgnoreCase);
+        await ForEachLimitedAsync(hosts, ProbeConcurrency, async host =>
+        {
+            results[host] = await DnsUtils.LookupAllAsync(host, dns: outboundDns, timeout: Math.Min(timeoutMs, 3000), ct: ct);
+        }, ct);
+
+        var resolved = new List<ResolvedTarget>(testable.Count);
+        foreach (var server in testable)
+        {
+            if (results.TryGetValue(server.Address?.Trim() ?? "", out var ips) && ips.Length > 0)
+                resolved.Add(new ResolvedTarget(server, ips));
+            else
+                report(server, DelayStatus.DnsFailed);
+        }
+        return resolved;
+    }
+
+    private static Task TestRawAsync(List<ResolvedTarget> resolved, int timeoutMs, bool useIcmp,
+        Action<Server, int> report, CancellationToken ct)
+    {
+        var groups = resolved.GroupBy(target => target.ProbeKey(useIcmp));
+        return ForEachLimitedAsync(groups, ProbeConcurrency, async group =>
+        {
+            var delay = await ProbeRawEndpointAsync(group.First().Ips, group.Key.Port, timeoutMs, useIcmp, ct);
+            foreach (var target in group)
+                report(target.Server, delay);
+        }, ct);
+    }
+
+    private static async Task PrepareHybridAsync(List<ResolvedTarget> resolved, int timeoutMs,
+        List<(Server Server, IPAddress PrimaryIp)> targets, Dictionary<Server, int> tcpFallbacks,
+        Action<Server, int> report, CancellationToken ct)
+    {
+        var tcp = new List<ResolvedTarget>();
+        var direct = new List<ResolvedTarget>();
+        foreach (var target in resolved)
+            (target.Server.SupportsTcpPreScreen() ? tcp : direct).Add(target);
+
+        var alive = new ConcurrentBag<(Server Server, IPAddress Ip, int Delay)>();
+        var groups = tcp.GroupBy(target => target.ProbeKey(useIcmp: false));
+        await ForEachLimitedAsync(groups, PreScreenConcurrency, async group =>
+        {
+            var (ip, delay) = await ProbeFirstAsync(group.First().Ips, group.Key.Port, Math.Min(timeoutMs, 1500), useIcmp: false, ct);
+            foreach (var target in group)
+            {
+                if (DelayStatus.IsValid(delay))
+                    alive.Add((target.Server, ip, delay));
+                else
+                    report(target.Server, delay);
+            }
+        }, ct);
+
+        foreach (var (server, ip, delay) in alive)
+        {
+            targets.Add((server, ip));
+            tcpFallbacks[server] = delay;
+        }
+        targets.AddRange(direct.Select(target => (target.Server, target.PrimaryIp)));
+    }
+
+    // Both raw probes and hybrid pre-screening try the second address only if the first failed.
+    private static async Task<(IPAddress Ip, int Delay)> ProbeFirstAsync(
+        IPAddress[] ips, int port, int timeoutMs, bool useIcmp, CancellationToken ct)
+    {
+        var first = await ProbeOnceAsync(ips[0], port, timeoutMs, useIcmp, ct);
+        if (DelayStatus.IsValid(first) || ips.Length == 1)
+            return (ips[0], first);
+
+        var alternate = await ProbeOnceAsync(ips[1], port, timeoutMs, useIcmp, ct);
+        if (DelayStatus.IsValid(alternate))
+            return (ips[1], alternate);
+        if (first == DelayStatus.Unreachable && alternate == DelayStatus.Timeout)
+            first = DelayStatus.Timeout;
+        return (ips[0], first);
+    }
+
     internal static async Task<int> ProbeRawEndpointAsync(
         IPAddress[] ips,
         int port,
@@ -465,22 +408,7 @@ public static class DelayTestHelper
         if (ips.Length == 0)
             return DelayStatus.DnsFailed;
 
-        var chosenIp = ips[0];
-        var first = await ProbeOnceAsync(chosenIp, port, timeoutMs, useIcmp, ct);
-        if (!DelayStatus.IsValid(first) && ips.Length > 1)
-        {
-            var alt = await ProbeOnceAsync(ips[1], port, timeoutMs, useIcmp, ct);
-            if (DelayStatus.IsValid(alt))
-            {
-                chosenIp = ips[1];
-                first = alt;
-            }
-            else if (first == DelayStatus.Unreachable && alt == DelayStatus.Timeout)
-            {
-                first = DelayStatus.Timeout;
-            }
-        }
-
+        var (chosenIp, first) = await ProbeFirstAsync(ips, port, timeoutMs, useIcmp, ct);
         if (first == DelayStatus.Unreachable)
             return DelayStatus.Unreachable;
 

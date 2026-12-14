@@ -514,7 +514,7 @@ internal sealed class WelcomeWindow : Window
         var info = Stack(title, desc);
         info.Spacing = 4;
 
-        var choose = AsyncButton(T("Choose file…", "选择文件…"), ImportFileAsync, glyph: Icons.OpenFile);
+        var choose = AsyncButton(T("Choose file…", "选择文件…"), () => ImportFromTextSourceAsync(fromFile: true), glyph: Icons.OpenFile);
         choose.Height = 36;
         choose.MinWidth = 116;
         choose.VerticalAlignment = VerticalAlignment.Center;
@@ -532,7 +532,7 @@ internal sealed class WelcomeWindow : Window
         var info = Stack(title, desc);
         info.Spacing = 4;
 
-        var paste = AsyncButton(T("Read and import", "读取并导入"), ImportClipboardAsync, glyph: Icons.Paste);
+        var paste = AsyncButton(T("Read and import", "读取并导入"), () => ImportFromTextSourceAsync(fromFile: false), glyph: Icons.Paste);
         paste.Height = 36;
         paste.MinWidth = 120;
         paste.VerticalAlignment = VerticalAlignment.Center;
@@ -612,24 +612,7 @@ internal sealed class WelcomeWindow : Window
             : TF("Added {0} node.", "已添加 {0} 个节点。", 1));
     }
 
-    private Task ImportFileAsync() => ImportFromTextSourceAsync(async () =>
-    {
-        var picker = new FileOpenPicker(AppWindow.Id);
-        picker.FileTypeFilter.Add(".yaml");
-        picker.FileTypeFilter.Add(".yml");
-        picker.FileTypeFilter.Add(".txt");
-        picker.FileTypeFilter.Add(".json");
-        picker.FileTypeFilter.Add(".conf");
-        if (await picker.PickSingleFileAsync() is not { } file)
-            return null;
-
-        return (await File.ReadAllTextAsync(file.Path), file.Path);
-    }, isFileImport: true, "Import nodes from file");
-
-    private Task ImportClipboardAsync() => ImportFromTextSourceAsync(async () =>
-        (await ClipboardTextAsync(), null), isFileImport: false, "Import nodes from clipboard");
-
-    private async Task ImportFromTextSourceAsync(Func<Task<(string Text, string? FilePath)?>> readInput, bool isFileImport, string operation)
+    private async Task ImportFromTextSourceAsync(bool fromFile)
     {
         if (_importingFileOrClipboard)
             return;
@@ -637,7 +620,7 @@ internal sealed class WelcomeWindow : Window
         _importingFileOrClipboard = true;
         try
         {
-            if (await readInput() is not { } input)
+            if (await NodeEditor.ReadImportInputAsync(this, fromFile) is not { } input)
                 return;
 
             var (count, issue, group) = await NodeEditor.ImportTextAsync(input.Text, input.FilePath, _closed ? null : _root.XamlRoot);
@@ -659,7 +642,7 @@ internal sealed class WelcomeWindow : Window
                 return;
 
             string message;
-            if (isFileImport)
+            if (fromFile)
             {
                 message = summary.Length > 0
                     ? TF("Imported {0} nodes from {1} ({2}).", "已从 {1} 导入 {0} 个节点（{2}）。", count, group, summary)
@@ -679,7 +662,7 @@ internal sealed class WelcomeWindow : Window
         }
         catch (Exception e)
         {
-            Log.Warning(e, "{Operation} failed", operation);
+            Log.Warning(e, "{Operation} failed", fromFile ? "Import nodes from file" : "Import nodes from clipboard");
             if (!_closed)
                 SetStatus(StatusSeverity.Error, e.Message);
         }

@@ -96,7 +96,7 @@ public class HttpUtil : ServerUtilBase, IServerUtil
                 server.StreamSecurity = defaultSecurity;
             var headers = GetQueryValue(query, "headers");
             if (headers.IsNotEmpty())
-                server.ProtoExtra.HttpHeaders = headers;
+                server.ProtoExtra.HttpHeaders = ProxyHeaders.PreserveLines(headers);
         }
         return [server];
     }

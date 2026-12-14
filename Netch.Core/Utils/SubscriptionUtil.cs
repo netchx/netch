@@ -1,4 +1,7 @@
+using System.Net;
+using Netch.Enums;
 using Netch.Models;
+using Netch.Servers;
 using Netch.Services;
 
 namespace Netch.Utils;
@@ -43,45 +46,19 @@ public static class SubscriptionUtil
             if (!IsCurrent())
                 return 0;
 
-            using var client = WebUtil.CreateHttpClient(userAgent: userAgent, proxyServer: proxyServer);
-            using var response = await client.GetAsync(link);
-            response.EnsureSuccessStatusCode();
-            var metadata = new SubscriptionMetadata(response);
-            var servers = ShareLink.ParseCandidates(await response.Content.ReadAsStringAsync(), issues, metadata);
-            if (servers.Count == 0)
-                throw new InvalidDataException(issues.Summary.Length > 0 ? issues.Summary :
-                    i18N.Translate("The subscription contains no supported nodes. Try a different User-Agent."));
-
+            var (servers, metadata) = await LoadCandidatesAsync(link, userAgent, proxyServer, issues);
             if (addOnSuccess && prepareNew != null && IsCurrent())
                 await prepareNew(servers);
 
             var group = item.Remark;
-            var groupName = NodeGroupHelper.NormalizeGroup(group);
-            if (!addOnSuccess)
-            {
-                var previous = Global.Settings.Server.Where(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName)).ToList();
-                InheritIds(previous, servers);
-            }
-
-            var (remaining, expiration) = ReadSubscriptionInfo(metadata.UserInfo);
-            // Recheck after matching node IDs. Serialize the commit with subscription and default UA edits.
+            var (remaining, expiration) = metadata.ReadUsage();
+            // Match against current local overrides under the same lock as publishing the result.
             await using (await Configuration.BeginChangeAsync())
             {
                 if (!IsCurrent() || item.Remark != group)
                     return 0;
                 var settings = Global.Settings;
-                if (addOnSuccess)
-                {
-                    var automaticName = string.IsNullOrWhiteSpace(group) ||
-                        string.Equals(group, new Uri(link).Host, StringComparison.OrdinalIgnoreCase);
-                    groupName = NodeGroupHelper.MakeUniqueGroupName(automaticName ? metadata.Title ?? group : group);
-                }
-                foreach (var server in servers)
-                {
-                    server.Group = groupName;
-                    server.IsSub = true;
-                }
-
+                var groupName = PrepareGroup(settings, servers, group, link, metadata, addOnSuccess);
                 issues.FilterByCore(servers, item);
                 if (servers.Count == 0)
                     throw new InvalidDataException(issues.Summary);
@@ -155,51 +132,129 @@ public static class SubscriptionUtil
         }
     }
 
-    private static (ulong? Remaining, DateTimeOffset? Expiration) ReadSubscriptionInfo(string? userInfo)
+    private static async Task<(List<Server> Servers, SubscriptionMetadata Metadata)> LoadCandidatesAsync(
+        string link, string userAgent, string? proxyServer, NodeImportIssues issues)
     {
-        if (string.IsNullOrWhiteSpace(userInfo))
-            return default;
-
-        var info = userInfo.Split(';')
-            .Select(part => part.Split('=', 2, StringSplitOptions.TrimEntries))
-            .Where(part => part.Length == 2).ToLookup(part => part[0], part => part[1], StringComparer.OrdinalIgnoreCase);
-        ulong? remaining = null;
-        if (ulong.TryParse(info["total"].FirstOrDefault(), out var total) && total > 0)
+        using var client = WebUtil.CreateHttpClient(userAgent: userAgent, proxyServer: proxyServer);
+        using var response = await client.GetAsync(link);
+        response.EnsureSuccessStatusCode();
+        if (response.StatusCode == HttpStatusCode.PartialContent)
         {
-            ulong.TryParse(info["upload"].FirstOrDefault(), out var upload);
-            ulong.TryParse(info["download"].FirstOrDefault(), out var download);
-            remaining = upload <= total && download <= total - upload ? total - upload - download : 0;
+            issues.DocumentError("Incomplete subscription response.");
+            throw new InvalidDataException(issues.Summary);
         }
-        DateTimeOffset? expiration = null;
-        if (long.TryParse(info["expire"].FirstOrDefault(), out var expires) && expires is > 0 and <= 253402300799)
-            expiration = DateTimeOffset.FromUnixTimeSeconds(expires);
-        return (remaining, expiration);
+        var metadata = new SubscriptionMetadata(response);
+        var servers = ShareLink.ParseCandidates(await response.Content.ReadAsStringAsync(), issues, metadata);
+        if (servers.Count == 0)
+            throw new InvalidDataException(issues.Summary.Length > 0 ? issues.Summary :
+                i18N.Translate("The subscription contains no supported nodes. Try a different User-Agent."));
+        return (servers, metadata);
+    }
+
+    // Called under the configuration lock, after rechecking the subscription.
+    private static string PrepareGroup(Setting settings, List<Server> servers, string group, string link,
+        SubscriptionMetadata metadata, bool addOnSuccess)
+    {
+        var groupName = NodeGroupHelper.NormalizeGroup(group);
+        if (addOnSuccess)
+        {
+            var automaticName = string.IsNullOrWhiteSpace(group) ||
+                string.Equals(group, new Uri(link).Host, StringComparison.OrdinalIgnoreCase);
+            groupName = NodeGroupHelper.MakeUniqueGroupName(automaticName ? metadata.Title ?? group : group);
+        }
+        else
+        {
+            var previous = settings.Server.Where(server => server.IsSub &&
+                NodeGroupHelper.GroupEquals(server.Group, groupName)).ToList();
+            InheritIds(previous, servers);
+        }
+        foreach (var server in servers)
+        {
+            server.Group = groupName;
+            server.IsSub = true;
+        }
+        return groupName;
     }
 
     /// <summary>
-    ///     Carries node ids over a subscription update so scenes keep their node: first match on
-    ///     protocol, address, port and name, then on protocol, address and port alone.
+    ///     Carry local scene IDs and overrides across refreshes without relying on subscription order.
     /// </summary>
     public static void InheritIds(List<Server> previous, IReadOnlyList<Server> updated)
     {
-        var unmatched = updated.ToList();
-        foreach (var byName in new[] { true, false })
-        {
-            foreach (var server in unmatched.ToList())
-            {
-                var match = previous.FirstOrDefault(old => old.ConfigType == server.ConfigType
-                                                           && old.Port == server.Port
-                                                           && string.Equals(old.Address, server.Address, StringComparison.OrdinalIgnoreCase)
-                                                           && (!byName || old.Remarks == server.Remarks));
-                if (match == null)
-                    continue;
+        static (EConfigType, string, int) Endpoint(Server server) =>
+            (server.ConfigType, server.Address?.ToUpperInvariant() ?? "", server.Port);
 
-                server.Id = match.Id;
-                server.ProtoExtra.CustomCoreId = match.ProtoExtra.CustomCoreId;
-                server.MuxEnabled ??= match.MuxEnabled;
-                previous.Remove(match);
-                unmatched.Remove(server);
+        var oldByEndpoint = previous.ToLookup(Endpoint);
+        var matched = new HashSet<Server>();
+        foreach (var group in updated.GroupBy(Endpoint))
+        {
+            var old = oldByEndpoint[group.Key];
+            if (!old.Any()) continue;
+            // Only a unique endpoint can safely survive both a rename and a transport change.
+            if (old.Count() == 1 && group.Count() == 1)
+                Transfer(old.Single(), group.Single());
+            else
+                MatchSharedEndpoint(old, group, Transfer);
+        }
+        previous.RemoveAll(matched.Contains);
+
+        void Transfer(Server source, Server target)
+        {
+            target.Id = source.Id;
+            target.ProtoExtra.CustomCoreId = source.ProtoExtra.CustomCoreId;
+            target.MuxEnabled ??= source.MuxEnabled;
+            matched.Add(source);
+        }
+    }
+
+    private static void MatchSharedEndpoint(IEnumerable<Server> previous, IEnumerable<Server> updated,
+        Action<Server, Server> transfer)
+    {
+        // Capture remote values once, before any local overrides are applied.
+        var old = previous.ToHashSet();
+        var current = updated.ToHashSet();
+        var routes = old.Union(current).ToDictionary(node => node, TransportSettings);
+
+        // Identical duplicates keep list order only if their count is unchanged.
+        Match(previous, updated, n => (n.Remarks, n.Username, n.Password, routes[n]), allowDuplicates: true);
+        Match(old, current, n => (n.Username, n.Password, routes[n]));
+        // Providers can rotate credentials for every route at once.
+        if (old.Count == current.Count)
+            Match(old, current, n => (n.Remarks, routes[n]));
+        // A name alone must be unique in the original lists, not just among unmatched rows.
+        Match(previous.Where(HasName), updated.Where(HasName), n => n.Remarks);
+
+        static bool HasName(Server node) => !string.IsNullOrWhiteSpace(node.Remarks);
+
+        void Match<TKey>(IEnumerable<Server> sources, IEnumerable<Server> targets, Func<Server, TKey> key,
+            bool allowDuplicates = false)
+        {
+            if (old.Count == 0 || current.Count == 0) return;
+            var existing = sources.ToLookup(key);
+            foreach (var candidates in targets.ToLookup(key))
+            {
+                var prior = existing[candidates.Key];
+                if (!allowDuplicates && candidates.Count() != 1 || prior.Count() != candidates.Count()) continue;
+                foreach (var (source, target) in prior.Zip(candidates))
+                {
+                    if (!old.Contains(source) || !current.Contains(target)) continue;
+                    transfer(source, target);
+                    old.Remove(source);
+                    current.Remove(target);
+                }
             }
         }
     }
+
+    // Exclude the local core selection and Mieru display name from route identity.
+    private static object TransportSettings(Server server) => new
+    {
+        server.Network, server.HeaderType, server.RequestHost, server.Path,
+        server.StreamSecurity, server.Sni, server.Alpn, server.Fingerprint, server.AllowInsecure, server.Cert,
+        server.CertSha, server.PublicKey, server.ShortId, server.SpiderX, server.Mldsa65Verify, server.Extra,
+        server.EchEnabled, server.EchConfigList, server.EchForceQuery, server.EchQueryServerName,
+        Options = server.ProtoExtra with { CustomCoreId = null, MieruProfile = null },
+        Ssr = server is ShadowsocksRServer ssr
+            ? (ssr.EncryptMethod, ssr.Protocol, ssr.ProtocolParam, ssr.OBFS, ssr.OBFSParam) : default
+    };
 }

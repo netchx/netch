@@ -436,67 +436,74 @@ public static class Utils
         }
     }
 
-    public static NameValueCollection ParseQueryString(string query)
+    public static NameValueCollection ParseQueryString(string query) => ParseQueryString(query, null);
+
+    internal static NameValueCollection ParseQueryString(string query, Func<string, string?>? repeatedKey)
     {
         var result = new NameValueCollection(StringComparer.OrdinalIgnoreCase);
-        if (query.IsNullOrEmpty())
-        {
-            return result;
-        }
+        if (query.IsNullOrEmpty()) return result;
 
         var raw = query.StartsWith('?') ? query[1..] : query;
-        var parts = raw.Split('&', StringSplitOptions.RemoveEmptyEntries);
-        foreach (var part in parts)
+        foreach (var part in raw.Split('&', StringSplitOptions.RemoveEmptyEntries))
         {
-            var keyValue = part.Split('=', 2);
-            if (keyValue.Length != 2 || keyValue[0].Length == 0)
+            // Split only on the first '='. Base64 padding and nested queries belong to the value.
+            var separator = part.IndexOf('=');
+            if (separator == 0) continue;
+            var key = UrlDecode(separator < 0 ? part : part[..separator]);
+            var repeated = repeatedKey?.Invoke(key);
+            if (separator < 0 && repeated == null) continue;
+            var value = separator < 0 ? string.Empty : UrlDecode(part[(separator + 1)..]);
+
+            // Protocol readers compare repeatable options after normalizing units and aliases.
+            if (repeated != null)
             {
+                result.Add(repeated, value);
                 continue;
             }
 
-            var key = UrlDecode(keyValue[0]);
-            if (key.Equals("packet-encoding", StringComparison.OrdinalIgnoreCase) ||
-                key.Equals("packet_encoding", StringComparison.OrdinalIgnoreCase))
-                key = "packetEncoding";
-            if (key.Equals("packet-addr", StringComparison.OrdinalIgnoreCase) ||
-                key.Equals("packet_addr", StringComparison.OrdinalIgnoreCase))
-                key = "packetAddr";
-            var val = UrlDecode(keyValue[1]);
-
+            key = key.ToLowerInvariant() switch
+            {
+                "packet-encoding" or "packet_encoding" => "packetEncoding",
+                "packet-addr" or "packet_addr" => "packetAddr",
+                _ => key
+            };
             if (result[key] is not { } previous)
-            {
-                result.Add(key, val);
-            }
-            else if (previous != val)
-            {
-                // Apply the same comparison to every spelling without changing the key seen by protocol readers.
-                var field = key.Replace("-", "").Replace("_", "").ToLowerInvariant();
-                var conflict = field switch
-                {
-                    "path" or "servicename" or "extra" or "seed" or "key" or "headers" or "spx" or "pqv" or
-                    "user" or "pass" or "password" or "alpn" or "method" or "grpcuseragent" or
-                    "fm" or "finalmask" or "plugin" or "pluginopts" or "pluginoptions" or "pbk" or "ech" or "encryption" or
-                    "obfspassword" or "realm" or "realmid" or "realmurl" or "realmname" or "realmtoken" or "realmopts" => true,
-                    "type" or "headertype" or "mode" or "host" or "authority" or "peer" or "flow" or "quicsecurity" or
-                    "sid" or "fp" or "aid" or "alterid" or "scy" or "cipher" or "server" or "port" or
-                    "uotversion" or "udpovertcpversion" or
-                    "security" or "tls" or "insecure" or "allowinsecure" or "skipcertverify" or "pcs" or "hpkp" or
-                    "pinsha256" or "sni" or "servername" or "hostname" or "vcn" or "packetencoding" or "packetaddr" or
-                    "xudp" or "ed" or "eh" or "udp" or "tfo" or "mptcp" or "uot" or "udpovertcp" or "mtu" or "tti" or "supportx25519mlkem768" or
-                    "heartbeat" or "heartbeatinterval" or "minpacketsize" or "maxpacketsize" or "obfs" or
-                    "obfsminpacketsize" or "obfsmaxpacketsize" or "udpoverstream" or "udpoverstreamversion" or
-                    "udprelaymode" or "congestioncontrol" or "congestioncontroller" or "disablesni" or "reducertt" or
-                    "hopinterval" or "hopintervalmax" or "idlesessioncheckinterval" or "idlesessiontimeout" or
-                    "minidlesession" => !previous.Equals(val, StringComparison.OrdinalIgnoreCase),
-                    _ => false
-                };
-                if (conflict)
-                    throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field,
-                        "Conflicting values for a share link parameter.");
-            }
+                result.Add(key, value);
+            else if (previous != value)
+                CheckDuplicateQueryValue(key, previous, value);
         }
-
         return result;
+    }
+
+    internal static string NormalizeQueryKey(string key) =>
+        key.Replace("-", "").Replace("_", "").ToLowerInvariant();
+
+    private static void CheckDuplicateQueryValue(string key, string previous, string value)
+    {
+        // Credentials and paths are case-sensitive. Unknown options keep the first value.
+        var field = NormalizeQueryKey(key);
+        var conflict = field switch
+        {
+            "path" or "servicename" or "extra" or "seed" or "key" or "headers" or "spx" or "pqv" or
+            "user" or "pass" or "password" or "alpn" or "method" or "grpcuseragent" or
+            "fm" or "finalmask" or "plugin" or "pluginopts" or "pluginoptions" or "pbk" or "ech" or "encryption" or
+            "obfspassword" or "realm" or "realmid" or "realmurl" or "realmname" or "realmtoken" or "realmopts" => true,
+            "type" or "headertype" or "mode" or "host" or "authority" or "peer" or "flow" or "quicsecurity" or
+            "sid" or "fp" or "aid" or "alterid" or "scy" or "cipher" or "server" or "port" or
+            "uotversion" or "udpovertcpversion" or
+            "security" or "tls" or "insecure" or "allowinsecure" or "skipcertverify" or "pcs" or "hpkp" or
+            "pinsha256" or "sni" or "servername" or "hostname" or "vcn" or "packetencoding" or "packetaddr" or
+            "xudp" or "ed" or "eh" or "udp" or "tfo" or "mptcp" or "uot" or "udpovertcp" or "mtu" or "tti" or "supportx25519mlkem768" or
+            "heartbeat" or "heartbeatinterval" or "minpacketsize" or "maxpacketsize" or "obfs" or
+            "obfsminpacketsize" or "obfsmaxpacketsize" or "udpoverstream" or "udpoverstreamversion" or
+            "udprelaymode" or "congestioncontrol" or "congestioncontroller" or "disablesni" or "reducertt" or
+            "hopinterval" or "hopintervalmax" or "idlesessioncheckinterval" or "idlesessiontimeout" or
+            "minidlesession" => !previous.Equals(value, StringComparison.OrdinalIgnoreCase),
+            _ => false
+        };
+        if (conflict)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field,
+                "Conflicting values for a share link parameter.");
     }
 
     public static string UrlEncode(string url)

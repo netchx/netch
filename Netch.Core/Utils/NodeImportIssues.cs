@@ -1,3 +1,4 @@
+using System.Text.Json;
 using Netch.Models;
 
 namespace Netch.Utils;
@@ -18,6 +19,9 @@ internal sealed class SubscriptionParseException(SubscriptionIssueKind kind, str
     internal SubscriptionIssueKind Kind { get; } = kind;
     internal string Field { get; } = field;
 }
+
+// A bare JSON entry may identify a more specific source while decoding its fields.
+internal record struct EntryOrigin(string Source, string Protocol = "unknown");
 
 /// <summary>One import attempt. Keep only counts for display, not the input or individual errors.</summary>
 public sealed class NodeImportIssues
@@ -79,6 +83,26 @@ public sealed class NodeImportIssues
             throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "node", reason);
         SubscriptionTransport.ValidateFields(server);
         _locations.Add((source, index));
+    }
+
+    internal delegate Server? ParseEntry<T>(T item, ref EntryOrigin origin);
+
+    // A structured entry represents at most one server. Routing-only entries
+    // return null. A bad entry must not discard its siblings or leak its values.
+    internal void ReadEntry<T>(T item, List<Server> result, string source, int index, ParseEntry<T> parse)
+    {
+        var origin = new EntryOrigin(source);
+        try
+        {
+            var server = parse(item, ref origin);
+            if (server == null) return;
+            ValidateFields(server, origin.Source, index);
+            result.Add(server);
+        }
+        catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or OverflowException or JsonException)
+        {
+            Record(origin.Source, index, origin.Protocol, e);
+        }
     }
 
     /// <summary>Run after group and node core preferences have been applied, before publishing any changes.</summary>

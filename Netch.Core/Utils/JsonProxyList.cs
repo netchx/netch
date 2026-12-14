@@ -23,97 +23,33 @@ internal static class JsonProxyList
 
         var nodes = new List<Server>();
         var index = 0;
-        void ReadNode(JsonElement item, string source, bool standalone = false)
-        {
-            index++;
-            var protocol = "unknown";
-            try
-            {
-                var fields = new Fields(item, "outbound");
-                var xray = fields.Has("protocol");
-                if (standalone && !xray && !fields.Has("type") && fields.Has("method") && fields.Has("server_port"))
-                {
-                    source = "SIP008 server";
-                    protocol = nameof(EConfigType.Shadowsocks);
-                    var ss = Sip008Parser.ReadServer(item);
-                    issues.ValidateFields(ss, source, index);
-                    nodes.Add(ss);
-                    return;
-                }
-                var kind = fields.Required(xray ? "protocol" : "type").ToLowerInvariant();
-                if (kind is "direct" or "block" or "dns" or "selector" or "urltest" or "freedom" or "blackhole" or "loopback")
-                    return;
-
-                Server server = kind switch
-                {
-                    "vless" => new VLESSServer(),
-                    "vmess" => new VMessServer(),
-                    "trojan" => new TrojanServer(),
-                    "shadowsocks" => new ShadowsocksServer(),
-                    "http" => new HttpServer(),
-                    "socks" => new SocksServer(),
-                    "wireguard" => new WireGuardServer(),
-                    "hysteria" when xray => new Hysteria2Server(),
-                    "hysteria2" when !xray => new Hysteria2Server(),
-                    "tuic" when !xray => new TUICServer(),
-                    "anytls" when !xray => new AnyTLSServer(),
-                    "ssh" when !xray => new SSHServer(),
-                    "naive" when !xray => new NaiveServer(),
-                    "masque-client" when !xray => new MASQUEServer(),
-                    _ => throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedProtocol, "type/protocol",
-                        "Unknown JSON outbound type.")
-                };
-
-                protocol = server.ConfigType.ToString();
-                var tag = fields.Text("tag");
-                if (xray)
-                    ReadXray(fields, server);
-                else
-                    ReadSingBox(fields, server);
-                fields.EnsureEmpty();
-
-                server.Address = server.Address.Trim().Trim('[', ']');
-                if (Uri.CheckHostName(server.Address) == UriHostNameType.Unknown)
-                    throw Invalid("server");
-                // sing-box defaults TLS verification to the server address even with a custom transport Host.
-                if (!xray && server is VMessServer or TrojanServer && server.StreamSecurity == "tls" &&
-                    server.Sni.IsNullOrEmpty() && server.RequestHost.IsNotEmpty())
-                    server.Sni = server.Address;
-                server.Remarks = string.IsNullOrWhiteSpace(tag) ? server.Address : tag;
-                issues.ValidateFields(server, source, index);
-                nodes.Add(server);
-            }
-            catch (Exception e) when (e is FormatException or ArgumentException or InvalidOperationException or OverflowException or JsonException)
-            {
-                issues.Record(source, index, protocol, e);
-            }
-        }
-
         void ReadDocument(JsonElement item)
         {
-            var full = false;
-            // A standalone selector also has "outbounds", but those are references, not nodes.
+            // A selector also has "outbounds", but those are references rather than nodes.
             if (item.ValueKind == JsonValueKind.Object && !item.TryGetProperty("type", out _) &&
                 !item.TryGetProperty("protocol", out _))
             {
+                var full = false;
                 foreach (var property in item.EnumerateObject())
                 {
-                    if (property.Name is not ("outbounds" or "endpoints"))
-                        continue;
+                    if (property.Name is not ("outbounds" or "endpoints")) continue;
                     full = true;
-                    if (property.Value.ValueKind == JsonValueKind.Null)
-                        continue;
+                    if (property.Value.ValueKind == JsonValueKind.Null) continue;
                     if (property.Value.ValueKind != JsonValueKind.Array)
                     {
                         issues.Record("JSON list", ++index, "unknown", Invalid("outbounds/endpoints"));
                         continue;
                     }
+                    var listSource = property.Name == "endpoints" ? "JSON endpoint" : "JSON outbound";
                     foreach (var entry in property.Value.EnumerateArray())
-                        ReadNode(entry, property.Name == "endpoints" ? "JSON endpoint" : "JSON outbound");
+                        issues.ReadEntry(entry, nodes, listSource, ++index, ReadOutbound);
                 }
+                if (full) return;
+
+                issues.ReadEntry(item, nodes, "JSON outbound", ++index, ReadStandalone);
+                return;
             }
-            if (!full)
-                ReadNode(item, "JSON outbound", standalone: true);
+            issues.ReadEntry(item, nodes, "JSON outbound", ++index, ReadOutbound);
         }
 
         if (root.ValueKind == JsonValueKind.Array)
@@ -137,6 +73,45 @@ internal static class JsonProxyList
         if (nodes.Count == 0 && issues.Skipped == 0)
             issues.DocumentError("No nodes found.");
         return nodes;
+    }
+
+    private static Server? ReadStandalone(JsonElement item, ref EntryOrigin origin)
+    {
+        var fields = new Fields(item, "outbound");
+        // Only bare entries can be SIP008. A typed sing-box outbound can have the same keys.
+        if (!fields.Has("type") && !fields.Has("protocol") && fields.Has("method") && fields.Has("server_port"))
+            return Sip008Parser.ReadServer(item, ref origin);
+        return ReadOutbound(fields, ref origin);
+    }
+
+    private static Server? ReadOutbound(JsonElement item, ref EntryOrigin origin) =>
+        ReadOutbound(new Fields(item, "outbound"), ref origin);
+
+    private static Server? ReadOutbound(Fields fields, ref EntryOrigin origin)
+    {
+        var xray = fields.Has("protocol");
+        var kind = fields.Required(xray ? "protocol" : "type").ToLowerInvariant();
+        if (kind is "direct" or "block" or "dns" or "selector" or "urltest" or "freedom" or "blackhole" or "loopback")
+            return null;
+
+        var server = StructuredProxy.Create(xray ? ProxyFormat.Xray : ProxyFormat.SingBox, kind);
+        origin.Protocol = server.ConfigType.ToString();
+        var tag = fields.Text("tag");
+        if (xray)
+            ReadXray(fields, server);
+        else
+            ReadSingBox(fields, server);
+        fields.EnsureEmpty();
+
+        server.Address = server.Address.Trim().Trim('[', ']');
+        if (Uri.CheckHostName(server.Address) == UriHostNameType.Unknown)
+            throw Invalid("server");
+        // sing-box defaults TLS verification to the server address even with a custom transport Host.
+        if (!xray && server is VMessServer or TrojanServer && server.StreamSecurity == "tls" &&
+            server.Sni.IsNullOrEmpty() && server.RequestHost.IsNotEmpty())
+            server.Sni = server.Address;
+        server.Remarks = string.IsNullOrWhiteSpace(tag) ? server.Address : tag;
+        return server;
     }
 
     private static void ReadSingBox(Fields fields, Server server)
@@ -168,78 +143,40 @@ internal static class JsonProxyList
                 if (server is TrojanServer)
                     server.Password = fields.Required("password");
                 else
-                {
-                    server.Password = fields.Required("uuid");
-                    var encoding = fields.Text("packet_encoding");
-                    extra.PacketEncoding = SubscriptionTransport.PacketEncoding(encoding == "" ? "none" : encoding, null, null);
-                    if (server is VLESSServer)
-                        extra.Flow = fields.Text("flow");
-                    else
-                    {
-                        extra.VmessSecurity = fields.Text("security") ?? "auto";
-                        extra.AlterId = fields.Number("alter_id") ?? 0;
-                        if (fields.Flag("global_padding") == true || fields.Flag("authenticated_length") == true)
-                            throw Unsupported("global_padding/authenticated_length");
-                    }
-                }
+                    ReadVmessOrVless(fields, server);
                 var transport = fields.Map("transport");
                 ReadTransport(server, transport.Text("type") ?? "tcp", transport);
                 break;
             case ShadowsocksServer ss:
                 ReadShadowsocks(fields, ss);
                 return;
-            case SocksServer or HttpServer or NaiveServer or MASQUEServer:
-                server.Username = fields.Text("username");
-                server.Password = fields.Text("password");
-                if (server is SocksServer)
-                {
-                    if (fields.Text("version") is not (null or "" or "5" or "5h"))
-                        throw Unsupported("version");
-                    extra.Uot = ReadUdpOverTcp(fields);
-                    return;
-                }
-                if (server is HttpServer)
-                    extra.HttpHeaders = ReadHeaders(fields.Take("headers"));
-                else if (server is MASQUEServer)
-                {
-                    extra.MasquePath = fields.Text("path");
-                    extra.MasqueHeaders = ReadHeaders(fields.Take("headers"));
-                }
-                else
-                {
-                    extra.NaiveQuic = fields.Flag("quic");
-                    extra.CongestionControl = fields.Text("quic_congestion_control");
-                    extra.InsecureConcurrency = fields.Number("insecure_concurrency");
-                    extra.Uot = ReadUdpOverTcp(fields);
-                }
+            case SocksServer:
+                ReadCredentials(fields, server);
+                if (fields.Text("version") is not (null or "" or "5" or "5h"))
+                    throw Unsupported("version");
+                extra.Uot = ReadUdpOverTcp(fields);
+                return;
+            case HttpServer:
+                ReadCredentials(fields, server);
+                extra.HttpHeaders = ReadHeaders(fields.Take("headers"));
+                break;
+            case MASQUEServer:
+                ReadCredentials(fields, server);
+                extra.MasquePath = fields.Text("path");
+                extra.MasqueHeaders = ReadHeaders(fields.Take("headers"));
+                break;
+            case NaiveServer:
+                ReadCredentials(fields, server);
+                extra.NaiveQuic = fields.Flag("quic");
+                extra.CongestionControl = fields.Text("quic_congestion_control");
+                extra.InsecureConcurrency = fields.Number("insecure_concurrency");
+                extra.Uot = ReadUdpOverTcp(fields);
                 break;
             case Hysteria2Server:
-                server.Password = fields.Text("password") ?? "";
-                extra.UpMbps = fields.Number("up_mbps");
-                extra.DownMbps = fields.Number("down_mbps");
-                extra.BbrProfile = fields.Text("bbr_profile");
-                extra.Ports = fields.Join("server_ports")?.Replace(':', '-');
-                if (server.Port == 0 && extra.Ports is { Length: > 0 })
-                    server.Port = ParseInteger(extra.Ports.Split(',', '-')[0], "server_ports");
-                extra.HopInterval = Seconds(fields, "hop_interval");
-                extra.HopIntervalMax = Seconds(fields, "hop_interval_max");
-                var obfs = fields.Map("obfs");
-                Hysteria2Util.ReadObfuscation(extra, obfs.Text("type"), obfs.Text("password"),
-                    obfs.Text("min_packet_size"), obfs.Text("max_packet_size"));
-                obfs.EnsureEmpty();
+                ReadSingBoxHysteria2(fields, server);
                 break;
             case TUICServer:
-                server.Username = fields.Required("uuid");
-                server.Password = fields.Required("password");
-                extra.CongestionControl = fields.Text("congestion_control") ?? "cubic";
-                extra.TuicUdpRelayMode = fields.Text("udp_relay_mode")?.ToLowerInvariant();
-                if (extra.TuicUdpRelayMode is not (null or "" or "native" or "quic"))
-                    throw Invalid("udp_relay_mode");
-                extra.TuicReduceRtt = fields.Flag("zero_rtt_handshake");
-                extra.TuicHeartbeatMs = TUICUtil.ParseHeartbeat(fields.Text("heartbeat"));
-                extra.TuicUdpOverStream = fields.Flag("udp_over_stream");
-                if (extra.TuicUdpOverStream == true)
-                    extra.TuicUdpOverStreamVersion = 2;
+                ReadSingBoxTuic(fields, server);
                 break;
             case AnyTLSServer:
                 server.Password = fields.Required("password");
@@ -262,6 +199,71 @@ internal static class JsonProxyList
                 return;
         }
         ReadSingBoxTls(server, fields.Map("tls"));
+        // sing-box resolves an omitted or automatic VMess cipher to zero when TLS is active.
+        if (server.ConfigType == EConfigType.VMess && server.StreamSecurity is "tls" or "reality" &&
+            extra.VmessSecurity is null or "" or "auto")
+            extra.VmessSecurity = "zero";
+    }
+
+    private static void ReadCredentials(Fields fields, Server server)
+    {
+        server.Username = fields.Text("username");
+        server.Password = fields.Text("password");
+    }
+
+    // Xray keeps packetEncoding on settings and credentials on an optional nested user.
+    // sing-box keeps both on the outbound and uses an empty encoding to disable packet framing.
+    private static void ReadVmessOrVless(Fields auth, Server server, Fields? xraySettings = null)
+    {
+        var extra = server.ProtoExtra;
+        var xray = xraySettings != null;
+        server.Password = auth.Required(xray ? "id" : "uuid");
+        var encoding = xraySettings == null ? auth.Text("packet_encoding") : xraySettings.Text("packetEncoding");
+        extra.PacketEncoding = SubscriptionTransport.PacketEncoding(!xray && encoding == "" ? "none" : encoding, null, null);
+        if (server is VLESSServer)
+        {
+            extra.Flow = auth.Text("flow");
+            if (xray) extra.VlessEncryption = auth.Text("encryption") ?? "none";
+            return;
+        }
+        extra.AlterId = auth.Number(xray ? "alterId" : "alter_id") ?? 0;
+        extra.VmessSecurity = auth.Text("security") ?? "auto";
+        if (!xray && (auth.Flag("global_padding") == true || auth.Flag("authenticated_length") == true))
+            throw Unsupported("global_padding/authenticated_length");
+    }
+
+    private static void ReadSingBoxHysteria2(Fields fields, Server server)
+    {
+        var extra = server.ProtoExtra;
+        server.Password = fields.Text("password") ?? "";
+        extra.UpMbps = fields.Number("up_mbps");
+        extra.DownMbps = fields.Number("down_mbps");
+        extra.BbrProfile = fields.Text("bbr_profile");
+        extra.Ports = fields.Join("server_ports")?.Replace(':', '-');
+        if (server.Port == 0 && extra.Ports is { Length: > 0 })
+            server.Port = ParseInteger(extra.Ports.Split(',', '-')[0], "server_ports");
+        extra.HopInterval = Seconds(fields, "hop_interval");
+        extra.HopIntervalMax = Seconds(fields, "hop_interval_max");
+        var obfs = fields.Map("obfs");
+        Hysteria2Util.ReadObfuscation(extra, obfs.Text("type"), obfs.Text("password"),
+            obfs.Text("min_packet_size"), obfs.Text("max_packet_size"));
+        obfs.EnsureEmpty();
+    }
+
+    private static void ReadSingBoxTuic(Fields fields, Server server)
+    {
+        var extra = server.ProtoExtra;
+        server.Username = fields.Required("uuid");
+        server.Password = fields.Required("password");
+        extra.CongestionControl = fields.Text("congestion_control") ?? "cubic";
+        extra.TuicUdpRelayMode = fields.Text("udp_relay_mode")?.ToLowerInvariant();
+        if (extra.TuicUdpRelayMode is not (null or "" or "native" or "quic"))
+            throw Invalid("udp_relay_mode");
+        extra.TuicReduceRtt = fields.Flag("zero_rtt_handshake");
+        extra.TuicHeartbeatMs = TUICUtil.ParseHeartbeat(fields.Text("heartbeat"));
+        extra.TuicUdpOverStream = fields.Flag("udp_over_stream");
+        if (extra.TuicUdpOverStream == true)
+            extra.TuicUdpOverStreamVersion = 2;
     }
 
     private static string? Seconds(Fields fields, string key) =>
@@ -352,7 +354,6 @@ internal static class JsonProxyList
     {
         var settings = fields.Map("settings");
         var stream = fields.Map("streamSettings");
-        var extra = server.ProtoExtra;
         if (fields.Text("sendThrough") is not (null or "" or "0.0.0.0" or "::"))
             throw Unsupported("sendThrough");
         if (!fields.Map("proxySettings").IsEmpty)
@@ -369,107 +370,8 @@ internal static class JsonProxyList
             return;
         }
 
-        // Recent Xray accepts a flat settings object as well as the older vnext / servers layout.
-        // Do not silently pick one endpoint or identity when multiple are supplied.
-        var arrayKey = server is VMessServer ? "vnext" : "servers";
-        var target = settings.Has(arrayKey) ? settings.Single(arrayKey) : settings;
-        server.Address = target.Required("address");
-        server.Port = target.Number("port") ?? 0;
-        var auth = target.Has("users") ? target.Single("users", allowEmpty: server is HttpServer or SocksServer) : target;
-        auth.Take("email");
-        auth.Take("level");
-        switch (server)
-        {
-            case VMessServer:
-                server.Password = auth.Required("id");
-                extra.PacketEncoding = SubscriptionTransport.PacketEncoding(settings.Text("packetEncoding"), null, null);
-                if (server is VLESSServer)
-                {
-                    extra.Flow = auth.Text("flow");
-                    extra.VlessEncryption = auth.Text("encryption") ?? "none";
-                }
-                else
-                {
-                    extra.AlterId = auth.Number("alterId") ?? 0;
-                    extra.VmessSecurity = auth.Text("security") ?? "auto";
-                }
-                break;
-            case TrojanServer:
-                server.Password = auth.Required("password");
-                extra.Flow = auth.Text("flow");
-                if (auth.Flag("ota") == true) throw Unsupported("ota");
-                break;
-            case ShadowsocksServer ss:
-                if (auth.Flag("ota") == true) throw Unsupported("ota");
-                ReadShadowsocks(auth, ss);
-                break;
-            case HttpServer or SocksServer:
-                if (server is SocksServer && settings.Text("version") is not (null or "" or "5"))
-                    throw Unsupported("version");
-                server.Username = auth.Text("user");
-                server.Password = auth.Text("pass");
-                break;
-            case Hysteria2Server:
-                if (settings.Number("version") != 2) throw Unsupported("version");
-                var hy = stream.Map("hysteriaSettings");
-                if (hy.Number("version") is not (null or 2)) throw Unsupported("hysteriaSettings.version");
-                server.Password = hy.Required("auth");
-                extra.UpMbps = Hysteria2Util.ReadMbps(hy.Text("up"), "up");
-                extra.DownMbps = Hysteria2Util.ReadMbps(hy.Text("down"), "down");
-                var hop = hy.Map("udphop");
-                extra.Ports = hop.Text("ports");
-                extra.HopInterval = hop.Text("interval");
-                hop.EnsureEmpty();
-                hy.EnsureEmpty();
-                break;
-        }
-        auth.EnsureEmpty();
-        target.EnsureEmpty();
-        settings.EnsureEmpty();
-
-        var sockopt = stream.Map("sockopt");
-        extra.TcpFastOpen = sockopt.Flag("tcpFastOpen");
-        extra.MultiPathTcp = sockopt.Flag("tcpMptcp");
-        if (sockopt.Text("domainStrategy")?.ToLowerInvariant() is not (null or "" or "asis"))
-            throw Unsupported("sockopt.domainStrategy");
-        sockopt.EnsureEmpty();
-
-        var network = (stream.Text("network") ?? stream.Text("method") ?? "tcp").ToLowerInvariant();
-        if (server is Hysteria2Server)
-        {
-            if (network != "hysteria") throw Unsupported("network");
-            if (stream.Has("finalmask"))
-            {
-                var finalMask = stream.Map("finalmask");
-                var obfs = finalMask.Single("udp");
-                if (obfs.Required("type") != "salamander") throw Unsupported("finalmask");
-                var options = obfs.Map("settings");
-                Hysteria2Util.ReadObfuscation(extra, "salamander", options.Required("password"), null, null);
-                options.EnsureEmpty();
-                obfs.EnsureEmpty();
-                finalMask.EnsureEmpty();
-            }
-        }
-        else
-        {
-            if (server is not (VMessServer or TrojanServer) && network is not ("tcp" or "raw"))
-                throw Unsupported("network");
-            var transport = network switch
-            {
-                "tcp" or "raw" => stream.Has("rawSettings") ? "rawSettings" : "tcpSettings",
-                "xhttp" or "splithttp" => stream.Has("xhttpSettings") ? "xhttpSettings" : "splithttpSettings",
-                "ws" or "websocket" => "wsSettings",
-                "httpupgrade" => "httpupgradeSettings",
-                "http" or "h2" => "httpSettings",
-                "grpc" => "grpcSettings",
-                "kcp" or "mkcp" => "kcpSettings",
-                "quic" => "quicSettings",
-                _ => throw Unsupported("network")
-            };
-            ReadTransport(server, network, stream.Map(transport));
-            if (stream.Take("finalmask") is { } mask)
-                ServerUtilBase.ReadKcpQuery(server, null, null, mask.GetRawText());
-        }
+        ReadXrayTarget(server, settings, stream);
+        ReadXrayTransport(server, stream);
         var security = ServerUtilBase.NormalizeSecurity(stream.Text("security"));
         if (security is "tls" or "reality")
         {
@@ -489,13 +391,122 @@ internal static class JsonProxyList
         stream.EnsureEmpty();
     }
 
+    private static void ReadXrayTarget(Server server, Fields settings, Fields stream)
+    {
+        var extra = server.ProtoExtra;
+        // Recent Xray accepts a flat settings object as well as the older vnext / servers layout.
+        // Do not silently pick one endpoint or identity when multiple are supplied.
+        var arrayKey = server is VMessServer ? "vnext" : "servers";
+        var target = settings.Has(arrayKey) ? settings.Single(arrayKey) : settings;
+        server.Address = target.Required("address");
+        server.Port = target.Number("port") ?? 0;
+        var auth = target.Has("users") ? target.Single("users", allowEmpty: server is HttpServer or SocksServer) : target;
+        auth.Take("email");
+        auth.Take("level");
+        switch (server)
+        {
+            case VMessServer:
+                ReadVmessOrVless(auth, server, settings);
+                break;
+            case TrojanServer:
+                server.Password = auth.Required("password");
+                extra.Flow = auth.Text("flow");
+                if (auth.Flag("ota") == true) throw Unsupported("ota");
+                break;
+            case ShadowsocksServer ss:
+                if (auth.Flag("ota") == true) throw Unsupported("ota");
+                ReadShadowsocks(auth, ss);
+                break;
+            case HttpServer or SocksServer:
+                if (server is SocksServer && settings.Text("version") is not (null or "" or "5"))
+                    throw Unsupported("version");
+                if (server is HttpServer)
+                    extra.HttpHeaders = ReadHeaders(settings.Take("headers"), xrayProxy: true);
+                server.Username = auth.Text("user");
+                server.Password = auth.Text("pass");
+                break;
+            case Hysteria2Server:
+                ReadXrayHysteria2(settings, stream, server);
+                break;
+        }
+        auth.EnsureEmpty();
+        target.EnsureEmpty();
+        settings.EnsureEmpty();
+    }
+
+    private static void ReadXrayHysteria2(Fields settings, Fields stream, Server server)
+    {
+        var extra = server.ProtoExtra;
+        if (settings.Number("version") != 2) throw Unsupported("version");
+        var hy = stream.Map("hysteriaSettings");
+        if (hy.Number("version") is not (null or 2)) throw Unsupported("hysteriaSettings.version");
+        server.Password = hy.Required("auth");
+        extra.UpMbps = Hysteria2Util.ReadMbps(hy.Text("up"), "up");
+        extra.DownMbps = Hysteria2Util.ReadMbps(hy.Text("down"), "down");
+        var hop = hy.Map("udphop");
+        extra.Ports = hop.Text("ports");
+        extra.HopInterval = hop.Text("interval");
+        hop.EnsureEmpty();
+        hy.EnsureEmpty();
+    }
+
+    private static void ReadXrayTransport(Server server, Fields stream)
+    {
+        var extra = server.ProtoExtra;
+        var sockopt = stream.Map("sockopt");
+        extra.TcpFastOpen = sockopt.Flag("tcpFastOpen");
+        extra.MultiPathTcp = sockopt.Flag("tcpMptcp");
+        if (sockopt.Text("domainStrategy")?.ToLowerInvariant() is not (null or "" or "asis"))
+            throw Unsupported("sockopt.domainStrategy");
+        sockopt.EnsureEmpty();
+
+        var network = XrayStreamOptions.Network(stream.Text("network"), stream.Text("method"));
+        if (server is Hysteria2Server)
+        {
+            if (network != "hysteria") throw Unsupported("network");
+            if (stream.Has("finalmask"))
+                ReadHysteriaMask(stream.Map("finalmask"), extra);
+            return;
+        }
+
+        if (server is not (VMessServer or TrojanServer) && network is not ("tcp" or "raw"))
+            throw Unsupported("network");
+        var transport = network switch
+        {
+            "tcp" or "raw" => stream.Has("rawSettings") ? "rawSettings" : "tcpSettings",
+            "xhttp" or "splithttp" => stream.Has("xhttpSettings") ? "xhttpSettings" : "splithttpSettings",
+            "ws" or "websocket" => "wsSettings",
+            "httpupgrade" => "httpupgradeSettings",
+            "http" or "h2" => "httpSettings",
+            "grpc" => "grpcSettings",
+            "kcp" or "mkcp" => "kcpSettings",
+            "quic" => "quicSettings",
+            _ => throw Unsupported("network")
+        };
+        ReadTransport(server, network, stream.Map(transport), xray: true);
+        if (stream.Take("finalmask") is { } mask)
+            ServerUtilBase.ReadKcpQuery(server, null, null, mask.GetRawText());
+    }
+
+    private static void ReadHysteriaMask(Fields finalMask, ProtocolExtraItem extra)
+    {
+        var obfs = finalMask.Single("udp");
+        if (obfs.Required("type") != "salamander") throw Unsupported("finalmask");
+        var options = obfs.Map("settings");
+        Hysteria2Util.ReadObfuscation(extra, "salamander", options.Required("password"), null, null);
+        options.EnsureEmpty();
+        obfs.EnsureEmpty();
+        finalMask.EnsureEmpty();
+    }
+
     private static void ReadXrayTls(Server server, Fields tls)
     {
         server.Sni = tls.Text("serverName");
         server.Fingerprint = tls.Text("fingerprint");
         if (server.StreamSecurity == "reality")
         {
-            server.PublicKey = tls.Text("publicKey") ?? tls.Required("password");
+            server.PublicKey = XrayStreamOptions.RealityKey(tls.Text("publicKey"), tls.Text("password")) ??
+                throw new SubscriptionParseException(SubscriptionIssueKind.MissingField, "publicKey", "Missing REALITY public key.");
             server.ShortId = tls.Text("shortId");
             server.SpiderX = tls.Text("spiderX");
             server.Mldsa65Verify = tls.Text("mldsa65Verify");
@@ -504,6 +515,12 @@ internal static class JsonProxyList
         }
         else
         {
+            // Xray verifies the destination, not the HTTP Host or gRPC authority.
+            // Set this before checking an explicit verifyPeerCertByName.
+            if (server.Sni.IsNullOrEmpty() && (server.RequestHost.IsNotEmpty() || server.Network is "ws" or "httpupgrade"))
+                server.Sni = server.Address.Trim().Trim('[', ']');
+            if (server.Network is "ws" or "httpupgrade" && server.RequestHost.IsNullOrEmpty())
+                server.RequestHost = ProxyUri.Host(server.Sni);
             server.AllowInsecure = tls.Flag("allowInsecure") ?? false;
             server.Alpn = tls.Join("alpn") ?? "";
             server.CertSha = tls.Join("pinnedPeerCertSha256");
@@ -567,7 +584,7 @@ internal static class JsonProxyList
         peer.EnsureEmpty();
     }
 
-    private static void ReadTransport(Server server, string network, Fields transport)
+    private static void ReadTransport(Server server, string network, Fields transport, bool xray = false)
     {
         server.Network = network.Trim().ToLowerInvariant() switch
         {
@@ -581,7 +598,8 @@ internal static class JsonProxyList
         switch (server.Network)
         {
             case "tcp":
-                if (transport.Has("header")) server.HeaderType = ReadHeader(transport);
+                if (transport.Has("header"))
+                    server.HeaderType = ReadHeader(transport, xray && server is VMessServer ? server : null);
                 break;
             case "ws" or "httpupgrade":
                 server.Path = transport.Text("path") ?? "/";
@@ -603,12 +621,9 @@ internal static class JsonProxyList
                 server.RequestHost = transport.Text("host");
                 server.Path = transport.Text("path");
                 server.HeaderType = transport.Text("mode") ?? "auto";
+                if (xray && server.HeaderType.Length == 0) server.HeaderType = "auto";
                 if (!Constants.XhttpMode.Contains(server.HeaderType)) throw Invalid("xhttpSettings.mode");
-                if (transport.Take("extra") is { } extra)
-                {
-                    if (extra.ValueKind != JsonValueKind.Object) throw Invalid("xhttpSettings.extra");
-                    server.Extra = extra.GetRawText();
-                }
+                server.Extra = ReadXhttpExtra(transport, xray);
                 break;
             case "kcp":
                 server.Path = transport.Text("seed");
@@ -642,25 +657,75 @@ internal static class JsonProxyList
         _ => throw Invalid("kcpSettings.buffer")
     };
 
-    private static string ReadHeader(Fields transport)
+    private static string? ReadXhttpExtra(Fields transport, bool xray)
+    {
+        var extra = transport.Take("extra");
+        if (extra is { ValueKind: not JsonValueKind.Object }) throw Invalid("xhttpSettings.extra");
+        if (!xray || transport.IsEmpty) return extra?.GetRawText();
+
+        // Xray replaces all direct extension fields when extra is present, keeping only host/path/mode.
+        var direct = new Dictionary<string, JsonElement>();
+        foreach (var key in XhttpOptions.DirectFields)
+            if (transport.Take(key) is { } value && extra == null)
+                direct.Add(key, value);
+        return extra?.GetRawText() ?? JsonSerializer.Serialize(direct);
+    }
+
+    private static string ReadHeader(Fields transport, Server? tcp = null)
     {
         var header = transport.Map("header");
         var type = header.Text("type") ?? "none";
+        if (tcp != null && type == Constants.TcpHeaderHttp && header.Has("request"))
+            ReadXrayHttpRequest(tcp, header.Map("request"));
         header.EnsureEmpty();
         return type;
     }
 
-    private static string? ReadHeaders(JsonElement? headers, Server? ws = null)
+    private static void ReadXrayHttpRequest(Server server, Fields request)
+    {
+        if (request.Text("version") is not (null or "" or "1.1"))
+            throw Unsupported("header.request.version");
+        var method = request.Text("method");
+        var paths = request.Take("path") is { } path ? XrayStringList(path) : null;
+        var headers = request.Take("headers");
+        request.EnsureEmpty();
+        StructuredProxy.ApplyHttpRequest(server, "header.request", method, paths, ReadXrayHttpHeaders(headers));
+    }
+
+    private static IEnumerable<(string Name, string[] Values)> ReadXrayHttpHeaders(JsonElement? headers)
+    {
+        if (headers == null) yield break;
+        if (headers.Value.ValueKind != JsonValueKind.Object) throw Invalid("header.request.headers");
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var field in headers.Value.EnumerateObject())
+        {
+            var values = XrayStringList(field.Value);
+            if (!seen.Add(field.Name) || values.Length == 0) throw Invalid("header.request.headers");
+            yield return (field.Name, values);
+        }
+    }
+
+    // Xray StringList splits a scalar on commas, but preserves each element of a JSON array.
+    private static string[] XrayStringList(JsonElement value) => value.ValueKind switch
+    {
+        JsonValueKind.String => (value.GetString() ?? "").Split(','),
+        JsonValueKind.Array => value.EnumerateArray().Select(item => item.GetString() ?? throw Invalid("header.request")).ToArray(),
+        _ => throw Invalid("header.request")
+    };
+
+    private static string? ReadHeaders(JsonElement? headers, Server? ws = null, bool xrayProxy = false)
     {
         if (headers == null) return null;
         if (headers.Value.ValueKind != JsonValueKind.Object) throw Invalid("headers");
         var lines = new List<string>();
         foreach (var field in headers.Value.EnumerateObject())
         {
-            if (!SubscriptionTransport.IsHeaderName(field.Name)) throw Invalid("headers");
+            if (!ProxyHeaders.IsValidName(field.Name)) throw Invalid("headers");
+            if (xrayProxy && field.Value.ValueKind != JsonValueKind.String) throw Invalid("headers");
             foreach (var value in Strings(field.Value, "headers"))
             {
-                if (value.IndexOfAny(['\r', '\n']) >= 0) throw Invalid("headers");
+                if (!ProxyHeaders.IsValidValue(value)) throw Invalid("headers");
+                if (xrayProxy && value.Contains("{{", StringComparison.Ordinal)) throw Unsupported("headers.template");
                 if (ws != null && field.Name.Equals("Host", StringComparison.OrdinalIgnoreCase))
                 {
                     if (ws.RequestHost.IsNotEmpty() && !string.Equals(ws.RequestHost, value, StringComparison.OrdinalIgnoreCase))
@@ -671,9 +736,8 @@ internal static class JsonProxyList
             }
         }
         if (lines.Count == 0) return null;
-        // Single-line HTTP cookies otherwise trigger legacy semicolon-separated header parsing.
         var result = string.Join('\n', lines);
-        return ws == null && lines.Count == 1 && result.IndexOfAny([';', '|']) >= 0 ? result + "\n" : result;
+        return ws == null ? ProxyHeaders.PreserveLines(result) : result;
     }
 
     private static string[] Strings(JsonElement element, string key) =>

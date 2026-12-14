@@ -1,5 +1,4 @@
 using System.Collections.Specialized;
-using System.Globalization;
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
@@ -24,38 +23,26 @@ public class WireGuardUtil : ServerUtilBase, IServerUtil
 
     public string GetShareLink(Server s)
     {
-        if (s is not WireGuardServer item)
-        {
-            return string.Empty;
-        }
-
-        var remark = string.Empty;
-        if (item.Remarks.IsNotEmpty())
-        {
-            remark = "#" + Utils.Utils.UrlEncode(item.Remarks);
-        }
-
-        return ToUri(EConfigType.WireGuard, item.Address, item.Port, item.Password, ShareQuery(item), remark);
+        return s is WireGuardServer item ? ShareQuery(item).BuildWithToken(item.Password) : string.Empty;
     }
 
-    internal static Dictionary<string, string> ShareQuery(WireGuardServer server)
+    internal static ShareUriBuilder ShareQuery(WireGuardServer server)
     {
         var extra = server.ProtoExtra;
-        var result = new Dictionary<string, string>();
+        var query = new ShareUriBuilder(server);
         void Add(string key, string? value)
         {
-            if (!string.IsNullOrWhiteSpace(value))
-                result.Add(key, Utils.Utils.UrlEncode(value));
+            if (!string.IsNullOrWhiteSpace(value)) query.Add(key, value);
         }
         Add("publickey", extra.WgPublicKey.IsNullOrEmpty() ? server.PublicKey : extra.WgPublicKey);
         Add("reserved", extra.WgReserved);
         Add("presharedkey", extra.WgPresharedKey);
         Add("address", extra.WgInterfaceAddress);
         Add("allowedips", extra.WgAllowedIPs);
-        Add("keepalive", extra.WgPersistentKeepalive?.ToString(CultureInfo.InvariantCulture));
+        query.AddNumber("keepalive", extra.WgPersistentKeepalive);
         Add("dns", extra.WgDns);
-        Add("mtu", extra.WgMtu > 0 ? extra.WgMtu.Value.ToString(CultureInfo.InvariantCulture) : "1280");
-        return result;
+        query.AddNumber("mtu", extra.WgMtu > 0 ? extra.WgMtu : 1280);
+        return query;
     }
 
     public IEnumerable<Server> ParseUri(string str) => ParseLink(str, false);

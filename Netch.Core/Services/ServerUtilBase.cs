@@ -6,7 +6,6 @@ using System.Globalization;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
-using System.Text.Json.Serialization;
 
 namespace Netch.Services;
 
@@ -17,230 +16,149 @@ public class ServerUtilBase
 
     protected static bool IsCertificateFlag(string key) => _allowInsecureArray.Contains(key, StringComparer.OrdinalIgnoreCase);
 
-    protected static string GetIpv6(string address)
+    protected static string GetIpv6(string address) => ProxyUri.Host(address);
+
+    // Hysteria2 and V2Ray clients accept both spellings, TUIC uses an underscore.
+    private static void AddCertificateFlags(ShareUriBuilder query, Server server)
     {
-        if (Utils.Utils.IsIpv6(address))
+        query.AddFlag("insecure", server.AllowInsecure);
+        if (server.ConfigType is EConfigType.VLESS or EConfigType.Trojan or EConfigType.Hysteria2)
+            query.AddFlag("allowInsecure", server.AllowInsecure);
+        else if (server.ConfigType == EConfigType.TUIC)
+            query.AddFlag("allow_insecure", server.AllowInsecure);
+    }
+
+    private protected static ShareUriBuilder TlsQuery(Server server)
+    {
+        var query = new ShareUriBuilder(server);
+        query.Add("sni", server.Sni);
+        if (server.ConfigType == EConfigType.Naive) return query;
+
+        query.Add("alpn", server.Alpn);
+        if (server.Fingerprint != Constants.None) query.Add("fp", server.Fingerprint);
+        AddCertificateFlags(query, server);
+        if (server.ConfigType != EConfigType.Hysteria2 && ServerValidator.SupportsStaticEch(server.ConfigType) &&
+            !string.IsNullOrWhiteSpace(server.EchConfigList))
+            query.Add("ech", server.EchConfigList);
+        return query;
+    }
+
+    protected static string V2RayShareLink(Server server)
+    {
+        var query = new ShareUriBuilder(server);
+        var extra = server.ProtoExtra;
+        var vless = server.ConfigType == EConfigType.VLESS;
+        if (vless)
+            query.Add("encryption", string.IsNullOrWhiteSpace(extra.VlessEncryption) ? Constants.None : extra.VlessEncryption);
+        if (!string.IsNullOrWhiteSpace(extra.Flow)) query.Add("flow", extra.Flow);
+
+        query.Add("security", vless && server.StreamSecurity.IsNullOrEmpty() ? Constants.None : server.StreamSecurity);
+        query.Add("sni", server.Sni);
+        query.Add("fp", server.Fingerprint);
+        query.Add("pbk", server.PublicKey);
+        if (extra.RealitySupportX25519Mlkem768 is { } hybrid)
+            query.Add("support-x25519mlkem768", hybrid ? "true" : "false");
+        query.Add("sid", server.ShortId);
+        query.Add("spx", server.SpiderX);
+        query.Add("pqv", server.Mldsa65Verify);
+        if (server.StreamSecurity is Constants.StreamSecurity or Constants.StreamSecurityReality)
+            query.Add("alpn", server.Alpn);
+        if (server.StreamSecurity == Constants.StreamSecurity)
+            AddCertificateFlags(query, server);
+        query.Add("ech", server.EchConfigList);
+        query.Add("echForceQuery", server.EchForceQuery);
+        query.Add("pcs", server.CertSha);
+
+        AddTransportQuery(query, server);
+        return query.BuildWithToken(server.Password);
+    }
+
+    // Use the same aliases in both directions. Keep unknown values visible to
+    // validation instead of falling back to TCP and losing transport options.
+    private static string NormalizeTransport(string? network) => network?.Trim().ToLowerInvariant() switch
+    {
+        null or "" or "raw" => "tcp",
+        "websocket" => "ws",
+        "mkcp" => "kcp",
+        "splithttp" => "xhttp",
+        "http" => "h2",
+        var value => value
+    };
+
+    private static void AddTransportQuery(ShareUriBuilder query, Server server)
+    {
+        var extra = server.ProtoExtra;
+        var network = NormalizeTransport(server.Network);
+        query.Add("type", network == "h2" ? "http" : network);
+        query.Add("packetEncoding", extra.PacketEncoding);
+        query.AddFlag("udp", extra.Udp);
+        if (extra.TcpFastOpen == true) query.Add("tfo", "1");
+        if (extra.MultiPathTcp == true) query.Add("mptcp", "1");
+
+        var header = server.HeaderType.IsNotEmpty() ? server.HeaderType : Constants.None;
+        void AddHostAndPath()
         {
-            // Check if the address is already surrounded by square brackets, if not, add square brackets
-            return address.StartsWith('[') && address.EndsWith(']') ? address : $"[{address}]";
+            query.Add("host", server.RequestHost);
+            query.Add("path", server.Path);
         }
-        else
+
+        switch (network)
         {
-            return address;
+            case "tcp":
+                query.Add("headerType", header);
+                if (header == Constants.TcpHeaderHttp) query.Add("method", extra.TcpHttpMethod);
+                AddHostAndPath();
+                break;
+            case "kcp":
+                query.Add("headerType", header);
+                query.AddNumber("mtu", extra.Kcp?.Mtu);
+                query.AddNumber("tti", extra.Kcp?.Tti);
+                query.Add("host", server.RequestHost);
+                query.Add("seed", server.Path);
+                break;
+            case "ws" or "httpupgrade":
+                query.AddNumber("ed", extra.WsEarlyData, minimum: 1);
+                query.Add("eh", extra.WsEarlyDataHeader);
+                AddHostAndPath();
+                break;
+            case "xhttp":
+                AddHostAndPath();
+                if (Constants.XhttpMode.Contains(server.HeaderType)) query.Add("mode", server.HeaderType);
+                query.Add("extra", FormatXhttpExtra(server.Extra, indented: false));
+                break;
+            case "h2":
+                AddHostAndPath();
+                break;
+            case "quic":
+                query.Add("headerType", header);
+                query.Add("quicSecurity", server.RequestHost, includeEmpty: true);
+                query.Add("key", server.Path, includeEmpty: true);
+                break;
+            case "grpc":
+                query.Add("grpc-user-agent", extra.GrpcUserAgent);
+                query.Add("authority", server.RequestHost);
+                query.Add("serviceName", server.Path);
+                if (header is Constants.GrpcGunMode or Constants.GrpcMultiMode) query.Add("mode", header);
+                break;
         }
     }
 
-    protected static int ToUriQuery(Server item, string? securityDef, ref Dictionary<string, string> dicQuery)
+    private static string FormatXhttpExtra(string? value, bool indented)
     {
-        var security = item.StreamSecurity.IsNotEmpty() ? item.StreamSecurity : securityDef;
-        if (security != null)
-            dicQuery.Add("security", security);
-        if (item.Sni.IsNotEmpty())
+        if (JsonUtils.ParseJson(value) is not { } node) return value ?? string.Empty;
+        return JsonUtils.Serialize(node, new JsonSerializerOptions
         {
-            dicQuery.Add("sni", Utils.Utils.UrlEncode(item.Sni));
-        }
-        if (item.Fingerprint.IsNotEmpty())
-        {
-            dicQuery.Add("fp", Utils.Utils.UrlEncode(item.Fingerprint));
-        }
-        if (item.PublicKey.IsNotEmpty())
-        {
-            dicQuery.Add("pbk", Utils.Utils.UrlEncode(item.PublicKey));
-        }
-        if (item.ProtoExtra.RealitySupportX25519Mlkem768 is { } hybrid)
-            dicQuery["support-x25519mlkem768"] = hybrid ? "true" : "false";
-        if (item.ShortId.IsNotEmpty())
-        {
-            dicQuery.Add("sid", Utils.Utils.UrlEncode(item.ShortId));
-        }
-        if (item.SpiderX.IsNotEmpty())
-        {
-            dicQuery.Add("spx", Utils.Utils.UrlEncode(item.SpiderX));
-        }
-        if (item.Mldsa65Verify.IsNotEmpty())
-        {
-            dicQuery.Add("pqv", Utils.Utils.UrlEncode(item.Mldsa65Verify));
-        }
-
-        if (security == Constants.StreamSecurity)
-        {
-            if (item.Alpn.IsNotEmpty())
-            {
-                dicQuery.Add("alpn", Utils.Utils.UrlEncode(item.Alpn));
-            }
-            ToUriQueryAllowInsecure(item, ref dicQuery);
-        }
-        if (item.EchConfigList.IsNotEmpty())
-        {
-            dicQuery.Add("ech", Utils.Utils.UrlEncode(item.EchConfigList));
-        }
-        if (item.EchForceQuery.IsNotEmpty())
-        {
-            dicQuery.Add("echForceQuery", Utils.Utils.UrlEncode(item.EchForceQuery));
-        }
-        if (item.CertSha.IsNotEmpty())
-        {
-            dicQuery.Add("pcs", Utils.Utils.UrlEncode(item.CertSha));
-        }
-
-        dicQuery.Add("type", item.Network.IsNotEmpty() ? item.Network : nameof(ETransport.tcp));
-        var transport = item.ProtoExtra;
-        if (!string.IsNullOrEmpty(transport.PacketEncoding))
-            dicQuery["packetEncoding"] = transport.PacketEncoding;
-        if (transport.Udp.HasValue) dicQuery["udp"] = transport.Udp.Value ? "1" : "0";
-        if (transport.TcpFastOpen == true) dicQuery["tfo"] = "1";
-        if (transport.MultiPathTcp == true) dicQuery["mptcp"] = "1";
-
-        switch (item.Network)
-        {
-            case nameof(ETransport.tcp):
-                dicQuery.Add("headerType", item.HeaderType.IsNotEmpty() ? item.HeaderType : Constants.None);
-                if (item.HeaderType == Constants.TcpHeaderHttp && transport.TcpHttpMethod.IsNotEmpty())
-                    dicQuery["method"] = Utils.Utils.UrlEncode(transport.TcpHttpMethod);
-                if (item.RequestHost.IsNotEmpty())
-                {
-                    dicQuery.Add("host", Utils.Utils.UrlEncode(item.RequestHost));
-                }
-                if (item.Path.IsNotEmpty())
-                {
-                    dicQuery.Add("path", Utils.Utils.UrlEncode(item.Path));
-                }
-                break;
-
-            case nameof(ETransport.kcp):
-                dicQuery.Add("headerType", item.HeaderType.IsNotEmpty() ? item.HeaderType : Constants.None);
-                if (transport.Kcp?.Mtu is { } mtu)
-                    dicQuery["mtu"] = mtu.ToString(CultureInfo.InvariantCulture);
-                if (transport.Kcp?.Tti is { } tti)
-                    dicQuery["tti"] = tti.ToString(CultureInfo.InvariantCulture);
-                if (item.RequestHost.IsNotEmpty())
-                {
-                    dicQuery.Add("host", Utils.Utils.UrlEncode(item.RequestHost));
-                }
-                if (item.Path.IsNotEmpty())
-                {
-                    dicQuery.Add("seed", Utils.Utils.UrlEncode(item.Path));
-                }
-                break;
-
-            case nameof(ETransport.ws):
-            case nameof(ETransport.httpupgrade):
-                if (transport.WsEarlyData is > 0)
-                    dicQuery["ed"] = transport.WsEarlyData.Value.ToString(System.Globalization.CultureInfo.InvariantCulture);
-                if (!string.IsNullOrEmpty(transport.WsEarlyDataHeader))
-                    dicQuery["eh"] = Utils.Utils.UrlEncode(transport.WsEarlyDataHeader);
-                if (item.RequestHost.IsNotEmpty())
-                {
-                    dicQuery.Add("host", Utils.Utils.UrlEncode(item.RequestHost));
-                }
-                if (item.Path.IsNotEmpty())
-                {
-                    dicQuery.Add("path", Utils.Utils.UrlEncode(item.Path));
-                }
-                break;
-
-            case nameof(ETransport.xhttp):
-                if (item.RequestHost.IsNotEmpty())
-                {
-                    dicQuery.Add("host", Utils.Utils.UrlEncode(item.RequestHost));
-                }
-                if (item.Path.IsNotEmpty())
-                {
-                    dicQuery.Add("path", Utils.Utils.UrlEncode(item.Path));
-                }
-                if (item.HeaderType.IsNotEmpty() && Constants.XhttpMode.Contains(item.HeaderType))
-                {
-                    dicQuery.Add("mode", Utils.Utils.UrlEncode(item.HeaderType));
-                }
-                if (item.Extra.IsNotEmpty())
-                {
-                    var node = JsonUtils.ParseJson(item.Extra);
-                    var extra = node != null
-                        ? JsonUtils.Serialize(node, new JsonSerializerOptions
-                        {
-                            WriteIndented = false,
-                            DefaultIgnoreCondition = JsonIgnoreCondition.Never,
-                            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-                        })
-                        : item.Extra;
-                    dicQuery.Add("extra", Utils.Utils.UrlEncode(extra));
-                }
-                break;
-
-            case nameof(ETransport.http):
-            case nameof(ETransport.h2):
-                dicQuery["type"] = nameof(ETransport.http);
-                if (item.RequestHost.IsNotEmpty())
-                {
-                    dicQuery.Add("host", Utils.Utils.UrlEncode(item.RequestHost));
-                }
-                if (item.Path.IsNotEmpty())
-                {
-                    dicQuery.Add("path", Utils.Utils.UrlEncode(item.Path));
-                }
-                break;
-
-            case nameof(ETransport.quic):
-                dicQuery.Add("headerType", item.HeaderType.IsNotEmpty() ? item.HeaderType : Constants.None);
-                dicQuery.Add("quicSecurity", Utils.Utils.UrlEncode(item.RequestHost));
-                dicQuery.Add("key", Utils.Utils.UrlEncode(item.Path));
-                break;
-
-            case nameof(ETransport.grpc):
-                if (transport.GrpcUserAgent.IsNotEmpty())
-                    dicQuery["grpc-user-agent"] = Utils.Utils.UrlEncode(transport.GrpcUserAgent);
-                if (item.RequestHost.IsNotEmpty())
-                {
-                    dicQuery.Add("authority", Utils.Utils.UrlEncode(item.RequestHost));
-                }
-                if (item.Path.IsNotEmpty())
-                {
-                    dicQuery.Add("serviceName", Utils.Utils.UrlEncode(item.Path));
-                }
-                if (item.HeaderType is Constants.GrpcGunMode or Constants.GrpcMultiMode)
-                {
-                    dicQuery.Add("mode", Utils.Utils.UrlEncode(item.HeaderType));
-                }
-                break;
-        }
-        return 0;
+            WriteIndented = indented,
+            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
+        });
     }
 
-    protected static int ToUriQueryLite(Server item, ref Dictionary<string, string> dicQuery)
+    protected static string ReadServerName(NameValueCollection query)
     {
-        if (item.Sni.IsNotEmpty())
-        {
-            dicQuery.Add("sni", Utils.Utils.UrlEncode(item.Sni));
-        }
-        if (item.Alpn.IsNotEmpty())
-        {
-            dicQuery.Add("alpn", Utils.Utils.UrlEncode(item.Alpn));
-        }
-        if (item.Fingerprint.IsNotEmpty() && item.Fingerprint != Constants.None)
-        {
-            dicQuery.Add("fp", Utils.Utils.UrlEncode(item.Fingerprint));
-        }
-
-        ToUriQueryAllowInsecure(item, ref dicQuery);
-
-        return 0;
-    }
-
-    private static int ToUriQueryAllowInsecure(Server item, ref Dictionary<string, string> dicQuery)
-    {
-        if (item.AllowInsecure == true)
-        {
-            // Add two for compatibility
-            dicQuery.Add("insecure", "1");
-            dicQuery.Add("allowInsecure", "1");
-        }
-        else if (item.AllowInsecure == false)
-        {
-            dicQuery.Add("insecure", "0");
-            dicQuery.Add("allowInsecure", "0");
-        }
-
-        return 0;
+        if (query["sni"] is { Length: > 0 } sni && query["servername"] is { Length: > 0 } name &&
+            !string.Equals(sni, name, StringComparison.OrdinalIgnoreCase))
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "sni", "Conflicting SNI and servername values.");
+        return GetFirstQueryValue(query, "sni", "servername");
     }
 
     protected static void ResolveTlsQueryOnly(NameValueCollection query, Server item)
@@ -253,30 +171,27 @@ public class ServerUtilBase
                 throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "tls", "Conflicting TLS and security modes.");
             item.StreamSecurity = mode;
         }
-        if (item.StreamSecurity == Constants.StreamSecurityReality &&
-            item.ConfigType is not (EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan))
+        var isV2Ray = item.ConfigType is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan;
+        if (item.StreamSecurity == Constants.StreamSecurityReality && !isV2Ray)
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "security", "This protocol cannot use REALITY.");
-        if (!string.IsNullOrEmpty(query["vcn"]) && item.ConfigType is not (EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan))
+        if (!string.IsNullOrEmpty(query["vcn"]) && !isV2Ray)
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "vcn", "This protocol does not support a certificate name override.");
-        if (query["sni"] is { Length: > 0 } sni && query["servername"] is { Length: > 0 } name &&
-            !string.Equals(sni, name, StringComparison.OrdinalIgnoreCase))
-            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "sni", "Conflicting SNI and servername values.");
-        item.Sni = GetFirstQueryValue(query, "sni", "servername");
-        item.Alpn = GetQueryDecoded(query, "alpn");
-        item.Fingerprint = GetQueryDecoded(query, "fp");
-        item.PublicKey = GetQueryDecoded(query, "pbk");
-        item.ShortId = GetQueryDecoded(query, "sid");
-        item.SpiderX = GetQueryDecoded(query, "spx");
-        item.Mldsa65Verify = GetQueryDecoded(query, "pqv");
+        item.Sni = ReadServerName(query);
+        item.Alpn = GetQueryValue(query, "alpn");
+        item.Fingerprint = GetQueryValue(query, "fp");
+        item.PublicKey = GetQueryValue(query, "pbk");
+        item.ShortId = GetQueryValue(query, "sid");
+        item.SpiderX = GetQueryValue(query, "spx");
+        item.Mldsa65Verify = GetQueryValue(query, "pqv");
         ReadRealityFlag(item, QueryAlias(query, "support-x25519mlkem768", "support_x25519mlkem768", "supportX25519Mlkem768"));
-        item.EchConfigList = GetQueryDecoded(query, "ech");
+        item.EchConfigList = GetQueryValue(query, "ech");
         if (item.ConfigType is EConfigType.Hysteria2 or EConfigType.TUIC && item.EchConfigList is "0" or "1")
         {
             item.EchEnabled = item.EchConfigList == "1";
             item.EchConfigList = string.Empty;
         }
         item.EchForceQuery = GetFirstQueryValue(query, "echForceQuery", "ech_force_query");
-        item.CertSha = GetQueryDecoded(query, "pcs");
+        item.CertSha = GetQueryValue(query, "pcs");
         var pinKey = item.ConfigType switch
         {
             EConfigType.AnyTLS => "hpkp",
@@ -406,105 +321,67 @@ public class ServerUtilBase
         return total <= int.MaxValue && total == decimal.Truncate(total) ? (int)total : throw Invalid(field);
     }
 
-    protected static int ResolveUriQuery<T>(NameValueCollection query, ref T item) where T : Server
+    protected static void ResolveUriQuery(NameValueCollection query, Server item)
     {
         ResolveTlsQueryOnly(query, item);
 
-        var rawType = GetQueryValue(query, "type", nameof(ETransport.tcp));
-        item.Network = rawType.Trim().ToLowerInvariant() switch
-        {
-            "raw" => nameof(ETransport.tcp),
-            "websocket" => nameof(ETransport.ws),
-            "mkcp" => nameof(ETransport.kcp),
-            "splithttp" => nameof(ETransport.xhttp),
-            var value => value
-        };
+        var extra = item.ProtoExtra;
         bool? Flag(string key) => string.IsNullOrWhiteSpace(query[key]) ? null :
             ParseBoolFlag(query[key]) ?? throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, key, "Expected a boolean flag.");
-        item.ProtoExtra.Udp = Flag("udp");
-        item.ProtoExtra.TcpFastOpen = Flag("tfo");
-        item.ProtoExtra.MultiPathTcp = Flag("mptcp");
+        extra.Udp = Flag("udp");
+        extra.TcpFastOpen = Flag("tfo");
+        extra.MultiPathTcp = Flag("mptcp");
         if (QueryAlias(query, "grpc-user-agent", "grpc_user_agent", "grpcUserAgent") is { Length: > 0 } agent)
-            item.ProtoExtra.GrpcUserAgent = agent;
+            extra.GrpcUserAgent = agent;
         if (item.ConfigType is EConfigType.VLESS or EConfigType.VMess)
-            item.ProtoExtra.PacketEncoding = SubscriptionTransport.PacketEncoding(query["packetEncoding"], Flag("packetAddr"), Flag("xudp"));
-        switch (item.Network)
-        {
-            case nameof(ETransport.tcp):
-                item.HeaderType = GetQueryValue(query, "headerType", Constants.None);
-                if (item.HeaderType.Equals(Constants.TcpHeaderHttp, StringComparison.OrdinalIgnoreCase))
-                    item.HeaderType = Constants.TcpHeaderHttp;
-                item.RequestHost = GetQueryDecoded(query, "host");
-                item.Path = GetQueryDecoded(query, "path");
-                break;
+            extra.PacketEncoding = SubscriptionTransport.PacketEncoding(query["packetEncoding"], Flag("packetAddr"), Flag("xudp"));
 
-            case nameof(ETransport.kcp):
-                item.HeaderType = GetQueryValue(query, "headerType", Constants.None);
-                item.RequestHost = GetQueryDecoded(query, "host");
-                item.Path = GetQueryDecoded(query, "seed");
-                break;
-
-            case nameof(ETransport.ws):
-            case nameof(ETransport.httpupgrade):
-                item.RequestHost = GetQueryDecoded(query, "host");
-                item.Path = GetQueryDecoded(query, "path", "/");
-                SubscriptionTransport.ReadUriEarlyData(item, query["ed"], query["eh"]);
-                break;
-
-            case nameof(ETransport.xhttp):
-                item.RequestHost = GetQueryDecoded(query, "host");
-                item.Path = GetQueryDecoded(query, "path", "/");
-                item.HeaderType = GetQueryDecoded(query, "mode");
-                var extraDecoded = GetQueryDecoded(query, "extra");
-                if (extraDecoded.IsNotEmpty())
-                {
-                    var node = JsonUtils.ParseJson(extraDecoded);
-                    if (node != null)
-                    {
-                        extraDecoded = JsonUtils.Serialize(node, new JsonSerializerOptions
-                        {
-                            WriteIndented = true,
-                            DefaultIgnoreCondition = JsonIgnoreCondition.Never,
-                            Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping
-                        });
-                    }
-                }
-                item.Extra = extraDecoded;
-                break;
-
-            case nameof(ETransport.http):
-            case nameof(ETransport.h2):
-                item.Network = nameof(ETransport.h2);
-                item.RequestHost = GetQueryDecoded(query, "host");
-                item.Path = GetQueryDecoded(query, "path", "/");
-                break;
-
-            case nameof(ETransport.quic):
-                item.HeaderType = GetQueryValue(query, "headerType", Constants.None);
-                item.RequestHost = GetQueryValue(query, "quicSecurity", Constants.None);
-                item.Path = GetQueryDecoded(query, "key");
-                break;
-
-            case nameof(ETransport.grpc):
-                item.RequestHost = GetQueryDecoded(query, "authority");
-                item.Path = GetQueryDecoded(query, "serviceName");
-                item.HeaderType = GetQueryDecoded(query, "mode", Constants.GrpcGunMode);
-                break;
-
-            default:
-                break;
-        }
-
+        ReadTransportQuery(query, item);
         if (query["method"] is { Length: > 0 } method)
         {
             if (!SubscriptionTransport.IsTcpHttp(item))
                 throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "method", "An HTTP method requires HTTP camouflage.");
-            item.ProtoExtra.TcpHttpMethod = method;
+            extra.TcpHttpMethod = method;
         }
         ReadKcpQuery(item, query["mtu"], query["tti"], QueryAlias(query, "fm", "finalmask"));
         ApplyCertificateName(item, query["vcn"], query["peer"]);
-        AddServerCommon(item);
-        return 0;
+    }
+
+    private static void ReadTransportQuery(NameValueCollection query, Server item)
+    {
+        item.Network = NormalizeTransport(query["type"]);
+
+        switch (item.Network)
+        {
+            case "tcp" or "kcp":
+                item.HeaderType = GetQueryValue(query, "headerType", Constants.None);
+                if (item.Network == "tcp" && item.HeaderType.Equals(Constants.TcpHeaderHttp, StringComparison.OrdinalIgnoreCase))
+                    item.HeaderType = Constants.TcpHeaderHttp;
+                item.RequestHost = GetQueryValue(query, "host");
+                item.Path = GetQueryValue(query, item.Network == "kcp" ? "seed" : "path");
+                break;
+            case "ws" or "httpupgrade" or "xhttp" or "h2":
+                item.RequestHost = GetQueryValue(query, "host");
+                item.Path = GetQueryValue(query, "path", "/");
+                if (item.Network is "ws" or "httpupgrade")
+                    SubscriptionTransport.ReadUriEarlyData(item, query["ed"], query["eh"]);
+                if (item.Network == "xhttp")
+                {
+                    item.HeaderType = GetQueryValue(query, "mode");
+                    item.Extra = FormatXhttpExtra(query["extra"], indented: true);
+                }
+                break;
+            case "quic":
+                item.HeaderType = GetQueryValue(query, "headerType", Constants.None);
+                item.RequestHost = GetQueryValue(query, "quicSecurity", Constants.None);
+                item.Path = GetQueryValue(query, "key");
+                break;
+            case "grpc":
+                item.RequestHost = GetQueryValue(query, "authority");
+                item.Path = GetQueryValue(query, "serviceName");
+                item.HeaderType = GetQueryValue(query, "mode", Constants.GrpcGunMode);
+                break;
+        }
     }
 
     internal static void ReadKcpQuery(Server server, string? mtu, string? tti, string? finalMask)
@@ -580,12 +457,7 @@ public class ServerUtilBase
         item.AllowInsecure = false;
     }
 
-    /// <summary>
-    /// Common server addition logic used by all server types
-    /// Sets common properties and handles sorting and persistence
-    /// </summary>
-    /// <param name="profileItem">Profile item to add</param>
-    /// <returns>0 if successful</returns>
+    /// <summary>Set the node format version and normalize its transport security.</summary>
     public static int AddServerCommon<T>(T profileItem) where T : Server
     {
         profileItem.ConfigVersion = 3;
@@ -623,17 +495,6 @@ public class ServerUtilBase
         return fileName;
     }
 
-    protected static string ToUri(EConfigType eConfigType, string address, object port, string userInfo, Dictionary<string, string>? dicQuery, string? remark)
-    {
-        var query = dicQuery is { Count: > 0 }
-            ? ("?" + string.Join("&", dicQuery.Select(x => x.Key + "=" + x.Value).ToArray()))
-            : string.Empty;
-
-        var auth = string.IsNullOrEmpty(userInfo) ? string.Empty : $"{Utils.Utils.UrlEncode(userInfo)}@";
-        var url = $"{auth}{GetIpv6(address)}:{port}";
-        return $"{Constants.ProtocolShares[eConfigType]}{url}{query}{remark}";
-    }
-
     protected static (string User, string Pass, bool HasSeparator) SplitUserInfo(string rawUserInfo)
     {
         if (string.IsNullOrEmpty(rawUserInfo))
@@ -646,10 +507,9 @@ public class ServerUtilBase
         return (Utils.Utils.UrlDecode(rawUserInfo[..idx]), Utils.Utils.UrlDecode(rawUserInfo[(idx + 1)..]), true);
     }
 
-    protected static string GetQueryValue(NameValueCollection query, string key, string defaultValue = "")
-    {
-        return query[key] ?? defaultValue;
-    }
+    // ParseQueryString has already decoded each value once.
+    protected static string GetQueryValue(NameValueCollection query, string key, string defaultValue = "") =>
+        query[key] ?? defaultValue;
 
     protected static string GetFirstQueryValue(NameValueCollection query, params string[] keys)
     {
@@ -660,11 +520,5 @@ public class ServerUtilBase
                 return value;
         }
         return string.Empty;
-    }
-
-    protected static string GetQueryDecoded(NameValueCollection query, string key, string defaultValue = "")
-    {
-        // ParseQueryString already URL-decodes query values once.
-        return GetQueryValue(query, key, defaultValue);
     }
 }

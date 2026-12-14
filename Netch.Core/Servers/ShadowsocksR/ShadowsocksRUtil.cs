@@ -16,6 +16,15 @@ public sealed class ShadowsocksRUtil : IServerUtil
     public string[] UriScheme => ["ssr"];
     public Type ServerType => typeof(ShadowsocksRServer);
 
+    internal const string UnsupportedByMihomo =
+        "The bundled Mihomo core does not support this ShadowsocksR cipher, protocol or obfuscation.";
+
+    internal static bool SupportsBuiltIn(ShadowsocksRServer server) =>
+        (string.Equals(server.EncryptMethod, "dummy", StringComparison.OrdinalIgnoreCase) ||
+         Constants.SsrEncryptMethods.Contains(server.EncryptMethod, StringComparer.OrdinalIgnoreCase)) &&
+        Constants.SsrProtocols.Contains(server.Protocol, StringComparer.OrdinalIgnoreCase) &&
+        Constants.SsrObfs.Contains(server.OBFS, StringComparer.OrdinalIgnoreCase);
+
     public string GetShareLink(Server s)
     {
         var server = (ShadowsocksRServer)s;
@@ -55,11 +64,9 @@ public sealed class ShadowsocksRUtil : IServerUtil
             Remarks = Read("remarks"),
             Group = Read("group") is { Length: > 0 } group ? group : Constants.DefaultGroup
         };
-        return CheckServer(server) ? [server] : [];
+        // The subscription's selected core is not known until import finishes matching IDs.
+        return ServerValidator.Validate(server, importing: true) == null ? [server] : [];
     }
 
-    public bool CheckServer(Server s) => s is ShadowsocksRServer server
-        && server.Address.IsNotEmpty() && ServerValidator.IsValidPort(server.Port)
-        && server.EncryptMethod.IsNotEmpty() && server.Password.IsNotEmpty()
-        && server.Protocol.IsNotEmpty() && server.OBFS.IsNotEmpty();
+    public bool CheckServer(Server s) => s is ShadowsocksRServer && ServerValidator.Validate(s) == null;
 }

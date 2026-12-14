@@ -131,21 +131,10 @@ public static class ServerValidator
         return true;
     }
 
-    public static bool IsValidPortRange(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return true;
-
-        return text.Split(',').All(entry =>
-        {
-            var range = entry.Trim().Replace(':', '-').Split('-');
-            return ushort.TryParse(range[0].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var start) && start > 0 &&
-                (range.Length == 1 ||
-                    (range.Length == 2 &&
-                        ushort.TryParse(range[1].Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var end) &&
-                        end >= start));
-        });
-    }
+    public static bool IsValidPortRange(string? text) =>
+        string.IsNullOrWhiteSpace(text) || text.Split(',').All(entry =>
+            ushort.TryParse(entry.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var port) && port > 0 ||
+            IsValidSinglePortRange(entry, out _, out _));
 
     public static bool IsValidSinglePortRange(string? text, out int startPort, out int endPort)
     {
@@ -319,11 +308,8 @@ public static class ServerValidator
 
         foreach (var line in text.GetLines())
         {
-            if (string.IsNullOrWhiteSpace(line))
-                continue;
             var colon = line.IndexOf(':');
-            var name = colon > 0 ? line[..colon].Trim() : string.Empty;
-            if (name.Length == 0 || !name.All(c => char.IsAsciiLetterOrDigit(c) || "!#$%&'*+-.^_`|~".Contains(c)))
+            if (colon <= 0 || !ProxyHeaders.IsValidName(line[..colon].Trim()) || !ProxyHeaders.IsValidValue(line))
                 return false;
         }
 
@@ -407,7 +393,10 @@ public static class ServerValidator
             (normalized is "http" or "h2" && type is EConfigType.VLESS or EConfigType.VMess);
     }
 
-    private static bool IsRawKey(string value, int length) =>
+    internal static bool IsValidRealityShortId(string? value) =>
+        string.IsNullOrEmpty(value) || value.Length <= 16 && value.Length % 2 == 0 && value.All(Uri.IsHexDigit);
+
+    internal static bool IsRawKey(string value, int length) =>
         value.Length == (length * 8 + 5) / 6 &&
         value.All(c => char.IsAsciiLetterOrDigit(c) || c is '-' or '_') &&
         System.Buffers.Text.Base64Url.IsValid(value, out var decoded) && decoded == length;
@@ -457,282 +446,305 @@ public static class ServerValidator
         if (!importing && SubscriptionTransport.IsTcpHttp(server) && SubscriptionTransport.ReadTcpHttp(server) == null)
             return "Check the transport settings.";
 
+        if (ValidateProtocol(server, importing) is { } error) return error;
+        if (SupportsTls(server.ConfigType) && ValidateSecurity(server, importing) is { } securityError)
+            return securityError;
+
+        // Subscription and node overrides are only known after matching the previous settings.
+        return importing ? null : ValidateLegacyMux(server);
+    }
+
+    private const string RequiredFields = "Check the required protocol fields.";
+    private const string InvalidHeaders = "HTTP headers must use 'Name: Value' format.";
+    private const string InvalidBbrProfile = "BBR profile must be standard, conservative, or aggressive.";
+
+    private static bool IsOptionalMode(string? value, IEnumerable<string> supported) =>
+        string.IsNullOrWhiteSpace(value) || supported.Contains(value.Trim(), StringComparer.OrdinalIgnoreCase);
+
+    private static string? ValidateProtocol(Server server, bool importing)
+    {
         var extra = server.ProtoExtra;
         switch (server.ConfigType)
         {
             case EConfigType.SOCKS:
-                if (string.IsNullOrWhiteSpace(server.Username) != string.IsNullOrWhiteSpace(server.Password))
-                    return "Enter both a SOCKS username and password, or leave both empty.";
-                break;
-
+                return string.IsNullOrWhiteSpace(server.Username) != string.IsNullOrWhiteSpace(server.Password)
+                    ? "Enter both a SOCKS username and password, or leave both empty." : null;
             case EConfigType.HTTP:
-                if (!IsValidHeaders(extra.HttpHeaders))
-                    return "HTTP headers must use 'Name: Value' format.";
-                break;
-
-            case EConfigType.VLESS:
-                if (string.IsNullOrWhiteSpace(server.Password))
-                    return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(extra.VlessEncryption) && !IsVlessEncryption(extra.VlessEncryption))
-                    return "Invalid VLESS encryption setting.";
-                if (extra.Flow is not (null or "" or "none" or "xtls-rprx-vision" or "xtls-rprx-vision-udp443"))
-                    return "Invalid VLESS flow.";
-                break;
-
-            case EConfigType.VMess:
-                if (string.IsNullOrWhiteSpace(server.Password))
-                    return "Check the required protocol fields.";
-                if (extra.VmessSecurity.IsNotEmpty())
-                {
-                    var cipher = extra.VmessSecurity.ToLowerInvariant();
-                    if (!Constants.VmessSecurities.Contains(cipher))
-                        return "Invalid VMess cipher.";
-                    if (importing) extra.VmessSecurity = cipher;
-                }
-                if (extra.AlterId is < 0 or > ushort.MaxValue)
-                    return "Check the required protocol fields.";
-                break;
-
-            case EConfigType.Trojan:
-                if (string.IsNullOrWhiteSpace(server.Password))
-                    return "Check the required protocol fields.";
-                break;
-
-            case EConfigType.Shadowsocks:
-                if (!ShadowsocksUtil.IsSupportedCipher(extra.SsMethod) ||
-                    !IsValidShadowsocksPassword(extra.SsMethod, server.Password))
-                    return "Check the Shadowsocks encryption method and password.";
-                break;
-
-            case EConfigType.ShadowsocksR:
-                if (server is not ShadowsocksRServer ssr ||
-                    string.IsNullOrWhiteSpace(ssr.Password) ||
-                    string.IsNullOrWhiteSpace(ssr.EncryptMethod) ||
-                    string.IsNullOrWhiteSpace(ssr.Protocol) ||
-                    string.IsNullOrWhiteSpace(ssr.OBFS))
-                    return "Check the required protocol fields.";
-                break;
-
-            case EConfigType.WireGuard:
-                if (ValidateWireGuardCore(server) is { } wgError)
-                    return wgError;
-                break;
-
-            case EConfigType.AmneziaWG:
-                if (ValidateWireGuardCore(server) is { } awgCoreError)
-                    return awgCoreError;
-                if (HasDuplicateWireGuardAddressFamily(extra.WgInterfaceAddress))
-                    return "AmneziaWG supports at most one IPv4 and one IPv6 local address.";
-                if (extra.AwgVersion is not (null or 1 or 2 or 3))
-                    return "Check the required protocol fields.";
-                if (extra.AwgJc is < 0 || extra.AwgJmin is < 0 || extra.AwgJmax is < 0 ||
-                    extra.AwgS1 is < 0 || extra.AwgS2 is < 0 || extra.AwgS3 is < 0 || extra.AwgS4 is < 0)
-                    return "Check the required protocol fields.";
-                if (extra.AwgJmin is { } jmin && extra.AwgJmax is { } jmax && jmin > jmax)
-                    return "AmneziaWG Jmin cannot exceed Jmax.";
-                if (!IsValidAwgHeaderValue(extra.AwgH1) || !IsValidAwgHeaderValue(extra.AwgH2) ||
-                    !IsValidAwgHeaderValue(extra.AwgH3) || !IsValidAwgHeaderValue(extra.AwgH4))
-                    return "AmneziaWG H1-H4 must be unsigned integers or min-max ranges.";
-                if (!string.IsNullOrWhiteSpace(extra.AwgHeaderProtectionKey) &&
-                    !IsValidWireGuardKey(extra.AwgHeaderProtectionKey))
-                    return "Enter valid Base64 WireGuard keys.";
-                if (!IsValidAwgPaddingRange(extra.AwgContentPaddingAddition))
-                    return "AmneziaWG content padding addition must be a non-negative integer or min-max range.";
-                break;
-
-            case EConfigType.Hysteria2:
-                if (extra.Obfs is not (null or "" or Constants.None or "salamander" or "gecko"))
-                    return "Unsupported Hysteria2 obfuscation.";
-                if (extra.Obfs is "salamander" or "gecko" && string.IsNullOrWhiteSpace(extra.SalamanderPass))
-                    return "Enter an obfuscation password.";
-                if ((extra.Obfs is null or "" or Constants.None && !string.IsNullOrEmpty(extra.SalamanderPass)) ||
-                    (extra.Obfs != "gecko" && (!string.IsNullOrWhiteSpace(extra.GeckoMinPacketSize) ||
-                                              !string.IsNullOrWhiteSpace(extra.GeckoMaxPacketSize))))
-                    return "Check the Hysteria2 obfuscation settings.";
-                if (extra.Obfs == "gecko")
-                {
-                    int? minSize = null;
-                    int? maxSize = null;
-                    if (!string.IsNullOrWhiteSpace(extra.GeckoMinPacketSize))
-                    {
-                        if (!int.TryParse(extra.GeckoMinPacketSize, NumberStyles.Integer, CultureInfo.InvariantCulture, out var min) || min <= 0)
-                            return "Gecko packet sizes must be positive integers.";
-                        minSize = min;
-                    }
-                    if (!string.IsNullOrWhiteSpace(extra.GeckoMaxPacketSize))
-                    {
-                        if (!int.TryParse(extra.GeckoMaxPacketSize, NumberStyles.Integer, CultureInfo.InvariantCulture, out var max) || max <= 0)
-                            return "Gecko packet sizes must be positive integers.";
-                        maxSize = max;
-                    }
-                    if (minSize.HasValue && maxSize.HasValue && minSize > maxSize)
-                        return "Gecko min packet size cannot exceed max packet size.";
-                }
-                if (!IsValidPortRange(extra.Ports))
-                    return "Port hopping range is invalid.";
-                uint parsedHopMin = 0;
-                var hasHopMin = !string.IsNullOrWhiteSpace(extra.Ports) && !string.IsNullOrWhiteSpace(extra.HopInterval);
-                if (hasHopMin && (!Hysteria2Util.TryParseHopSeconds(extra.HopInterval, out parsedHopMin) || parsedHopMin < 5))
-                    return "Hop interval must be at least 5 seconds.";
-                if (!string.IsNullOrWhiteSpace(extra.HopIntervalMax))
-                {
-                    if (string.IsNullOrWhiteSpace(extra.Ports))
-                        return "Maximum hop interval requires a port hopping range.";
-                    if (!Hysteria2Util.TryParseHopSeconds(extra.HopIntervalMax, out var maxInterval) || maxInterval < 5)
-                        return "Hop interval must be at least 5 seconds.";
-                    if (hasHopMin && maxInterval < parsedHopMin)
-                        return "Maximum hop interval cannot be smaller than minimum hop interval.";
-                }
-                if (!string.IsNullOrWhiteSpace(extra.BbrProfile) &&
-                    !Constants.Hysteria2BbrProfiles.Contains(extra.BbrProfile.Trim().ToLowerInvariant()))
-                    return "BBR profile must be standard, conservative, or aggressive.";
-                if (extra.UpMbps is < 0 || extra.DownMbps is < 0)
-                    return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(server.EchConfigList) && !IsValidBase64(server.EchConfigList))
-                    return "ECH configuration must be valid Base64.";
-                break;
-
-            case EConfigType.ShadowTLS:
-                if (server.StreamSecurity == Constants.StreamSecurityReality)
-                    return "ShadowTLS does not support REALITY.";
-                if (!ShadowsocksUtil.IsSupportedCipher(extra.SsMethod) ||
-                    !IsValidShadowsocksPassword(extra.SsMethod, server.Password))
-                    return "Check the Shadowsocks encryption method and password.";
-                if (extra.ShadowTlsVersion is not (1 or 2 or 3) ||
-                    (extra.ShadowTlsVersion >= 2 && string.IsNullOrEmpty(extra.ShadowTlsPassword)))
-                    return "Check the required protocol fields.";
-                break;
-
-            case EConfigType.SSH:
-                if (string.IsNullOrWhiteSpace(server.Username) ||
-                    (string.IsNullOrEmpty(server.Password) && string.IsNullOrWhiteSpace(extra.SshPrivateKey)))
-                    return "Enter an SSH username and either a password or private key.";
-                if (!string.IsNullOrWhiteSpace(extra.SshPrivateKey) && !IsValidSshPrivateKey(extra.SshPrivateKey))
-                    return "SSH private key must be inline PEM text.";
-                break;
-
-            case EConfigType.TUIC:
-                if (!Guid.TryParse(server.Username, out var tuicUuid) || tuicUuid == Guid.Empty || string.IsNullOrEmpty(server.Password))
-                    return "Enter a valid TUIC UUID and password.";
-                break;
-
-            case EConfigType.AnyTLS:
-                if (string.IsNullOrEmpty(server.Password) ||
-                    extra.AnyTlsIdleSessionCheckIntervalSeconds is < 0 ||
-                    extra.AnyTlsIdleSessionTimeoutSeconds is < 0 ||
-                    extra.AnyTlsMinIdleSession is < 0)
-                    return "Check the required protocol fields.";
-                break;
-
-            case EConfigType.Naive:
-                if (string.IsNullOrEmpty(server.Password) || extra.InsecureConcurrency is < 0)
-                    return "Check the required protocol fields.";
-                break;
-
+                return IsValidHeaders(extra.HttpHeaders) ? null : InvalidHeaders;
             case EConfigType.MASQUE:
                 if (!string.IsNullOrWhiteSpace(extra.MasquePath) && !extra.MasquePath.Trim().StartsWith('/'))
                     return "URI template must start with '/'.";
-                if (!IsValidHeaders(extra.MasqueHeaders))
-                    return "HTTP headers must use 'Name: Value' format.";
-                break;
+                return IsValidHeaders(extra.MasqueHeaders) ? null : InvalidHeaders;
 
+            case EConfigType.VLESS:
+            case EConfigType.VMess:
+            case EConfigType.Trojan:
+                if (string.IsNullOrWhiteSpace(server.Password)) return RequiredFields;
+                return server.ConfigType switch
+                {
+                    EConfigType.VLESS => ValidateVless(extra),
+                    EConfigType.VMess => ValidateVmess(extra, importing),
+                    _ => null
+                };
+
+            case EConfigType.Shadowsocks:
+            case EConfigType.ShadowTLS:
+                return ValidateShadowsocks(server);
+            case EConfigType.ShadowsocksR:
+                return ValidateShadowsocksR(server, importing);
+            case EConfigType.WireGuard:
+                return ValidateWireGuardCore(server);
+            case EConfigType.AmneziaWG:
+                return ValidateWireGuardCore(server) ?? ValidateAmneziaOptions(extra);
+            case EConfigType.Hysteria2:
+                return ValidateHysteria2(server);
             case EConfigType.TrustTunnel:
-                var trustTunnelSecurity = server.StreamSecurity?.Trim().ToLowerInvariant();
-                if (trustTunnelSecurity == Constants.StreamSecurityReality)
-                    return "TrustTunnel does not support REALITY.";
-                if (trustTunnelSecurity is not (null or "" or Constants.None or Constants.StreamSecurity))
-                    return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(server.EchForceQuery) &&
-                    !string.Equals(server.EchForceQuery.Trim(), Constants.None, StringComparison.OrdinalIgnoreCase))
-                    return "Mihomo cannot preserve this custom ECH configuration.";
-                if (extra.TrustTunnelMaxConnections is < 0 || extra.TrustTunnelMinStreams is < 0 || extra.TrustTunnelMaxStreams is < 0)
-                    return "Check the required protocol fields.";
-                if (extra.TrustTunnelMaxConnections is > 0 && extra.TrustTunnelMaxStreams is > 0)
-                    return "Max connections and max streams cannot both be set.";
-                if (!string.IsNullOrWhiteSpace(extra.CongestionControl) &&
-                    !Constants.TrustTunnelCongestionControls.Contains(extra.CongestionControl.Trim().ToLowerInvariant()))
-                    return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(extra.BbrProfile) &&
-                    !Constants.Hysteria2BbrProfiles.Contains(extra.BbrProfile.Trim().ToLowerInvariant()))
-                    return "BBR profile must be standard, conservative, or aggressive.";
-                if (!string.IsNullOrWhiteSpace(server.EchConfigList) && !IsValidBase64(server.EchConfigList))
-                    return "ECH configuration must be valid Base64.";
-                break;
-
+                return ValidateTrustTunnel(server);
             case EConfigType.Mieru:
-                if (string.IsNullOrWhiteSpace(server.Username) || string.IsNullOrEmpty(server.Password))
-                    return "Check the required protocol fields.";
-                if (string.IsNullOrWhiteSpace(extra.MieruTransport) ||
-                    !Constants.MieruTransports.Contains(extra.MieruTransport.Trim(), StringComparer.OrdinalIgnoreCase))
-                    return "Mieru transport must be TCP or UDP.";
-                if (!string.IsNullOrWhiteSpace(extra.MieruMultiplexing) &&
-                    !Constants.MieruMultiplexingModes.Contains(extra.MieruMultiplexing.Trim(), StringComparer.OrdinalIgnoreCase))
-                    return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(extra.MieruHandshakeMode) &&
-                    !Constants.MieruHandshakeModes.Contains(extra.MieruHandshakeMode.Trim(), StringComparer.OrdinalIgnoreCase))
-                    return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(extra.MieruTrafficPattern) &&
-                    !IsValidBase64(extra.MieruTrafficPattern))
-                    return "Mieru traffic pattern must be valid Base64.";
-                break;
-
+                return ValidateMieru(server);
             case EConfigType.ShadowQUIC:
-                if (string.IsNullOrWhiteSpace(server.Username) || string.IsNullOrEmpty(server.Password))
-                    return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(extra.ShadowQuicVersions) &&
-                    extra.ShadowQuicVersions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
-                        .Any(v => !v.Equals("v1", StringComparison.OrdinalIgnoreCase) && !v.Equals("v2", StringComparison.OrdinalIgnoreCase)))
-                    return "ShadowQUIC versions must be v1 or v2.";
-                if (!string.IsNullOrWhiteSpace(extra.CongestionControl) &&
-                    !Constants.ShadowQuicCongestionControls.Contains(extra.CongestionControl.Trim().ToLowerInvariant()))
-                    return "Check the required protocol fields.";
-                if (!string.IsNullOrWhiteSpace(extra.BbrProfile) &&
-                    !Constants.Hysteria2BbrProfiles.Contains(extra.BbrProfile.Trim().ToLowerInvariant()))
-                    return "BBR profile must be standard, conservative, or aggressive.";
-                if (extra.UpMbps is < 0 || extra.DownMbps is < 0 ||
-                    extra.ShadowQuicKeepAliveInterval is < 0 || extra.ShadowQuicCwnd is < 0 ||
-                    extra.ShadowQuicMaxDatagramFrameSize is < 0 || extra.ShadowQuicMaxOpenStreams is < 0 ||
-                    extra.ShadowQuicRecvWindowConn is < 0 || extra.ShadowQuicRecvWindow is < 0)
-                    return "Check the required protocol fields.";
-                break;
+                return ValidateShadowQuic(server);
 
+            case EConfigType.SSH:
+                if (string.IsNullOrWhiteSpace(server.Username) ||
+                    string.IsNullOrEmpty(server.Password) && string.IsNullOrWhiteSpace(extra.SshPrivateKey))
+                    return "Enter an SSH username and either a password or private key.";
+                return !string.IsNullOrWhiteSpace(extra.SshPrivateKey) && !IsValidSshPrivateKey(extra.SshPrivateKey)
+                    ? "SSH private key must be inline PEM text." : null;
+            case EConfigType.TUIC:
+                return Guid.TryParse(server.Username, out var uuid) && uuid != Guid.Empty && !string.IsNullOrEmpty(server.Password)
+                    ? null : "Enter a valid TUIC UUID and password.";
+            case EConfigType.AnyTLS:
+                return string.IsNullOrEmpty(server.Password) || extra.AnyTlsIdleSessionCheckIntervalSeconds is < 0 ||
+                    extra.AnyTlsIdleSessionTimeoutSeconds is < 0 || extra.AnyTlsMinIdleSession is < 0 ? RequiredFields : null;
+            case EConfigType.Naive:
+                return string.IsNullOrEmpty(server.Password) || extra.InsecureConcurrency is < 0 ? RequiredFields : null;
             case EConfigType.ExternalCli:
-                if (string.IsNullOrWhiteSpace(CustomCoreHelper.NormalizeExecutableInput(extra.CliExecutable)))
-                    return "Enter the CLI executable path.";
-                break;
+                return string.IsNullOrWhiteSpace(CustomCoreHelper.NormalizeExecutableInput(extra.CliExecutable))
+                    ? "Enter the CLI executable path." : null;
+            default:
+                return null;
         }
+    }
 
-        if (server.ConfigType is not (EConfigType.WireGuard or EConfigType.AmneziaWG or EConfigType.ShadowsocksR or EConfigType.SOCKS or EConfigType.SSH or EConfigType.Mieru or EConfigType.ShadowQUIC or EConfigType.ExternalCli))
+    private static string? ValidateVless(ProtocolExtraItem extra)
+    {
+        if (!string.IsNullOrWhiteSpace(extra.VlessEncryption) && !IsVlessEncryption(extra.VlessEncryption))
+            return "Invalid VLESS encryption setting.";
+        if (extra.Flow is not (null or "" or "none" or "xtls-rprx-vision" or "xtls-rprx-vision-udp443"))
+            return "Invalid VLESS flow.";
+        return null;
+    }
+
+    private static string? ValidateVmess(ProtocolExtraItem extra, bool importing)
+    {
+        if (extra.VmessSecurity.IsNotEmpty())
         {
-            if (!importing && ValidateTlsSettings(server, false) is { } tlsError)
-                return tlsError;
-            if (!IsValidPemChain(server.Cert))
-                return "Invalid PEM certificate.";
-
-            if (server.StreamSecurity == Constants.StreamSecurityReality)
-            {
-                if (string.IsNullOrWhiteSpace(server.PublicKey))
-                    return "Enter a Reality public key.";
-                if (!string.IsNullOrEmpty(server.ShortId) &&
-                    (server.ShortId.Length > 16 || server.ShortId.Length % 2 != 0 || !server.ShortId.All(Uri.IsHexDigit)))
-                    return "Short ID must be an even-length hex string up to 16 characters.";
-                if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan &&
-                    !SupportsReality(server.ConfigType, server.Network))
-                    return "Choose a transport that supports REALITY or change the TLS security mode.";
-                if (!IsRawKey(server.PublicKey, 32))
-                    return "Invalid REALITY public key.";
-            }
-            else if (server is VMessServer or TrojanServer && !string.IsNullOrEmpty(server.PublicKey))
-                return "A REALITY public key requires REALITY.";
-
-            if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan or EConfigType.Shadowsocks &&
-                server.GetNetwork() == nameof(ETransport.xhttp) &&
-                !IsValidJsonObject(server.Extra, importing))
-                return "XHTTP extra must be a valid JSON object.";
+            var cipher = extra.VmessSecurity.ToLowerInvariant();
+            if (!Constants.VmessSecurities.Contains(cipher))
+                return "Invalid VMess cipher.";
+            if (importing) extra.VmessSecurity = cipher;
         }
+        if (extra.AlterId is < 0 or > ushort.MaxValue)
+            return RequiredFields;
+        return null;
+    }
 
-        // A subscription can override the protocol default during ID inheritance or core selection.
-        return importing ? null : ValidateLegacyMux(server);
+    private static string? ValidateShadowsocks(Server server)
+    {
+        var extra = server.ProtoExtra;
+        var shadowTls = server.ConfigType == EConfigType.ShadowTLS;
+        if (shadowTls && server.StreamSecurity == Constants.StreamSecurityReality)
+            return "ShadowTLS does not support REALITY.";
+        if (!ShadowsocksUtil.IsSupportedCipher(extra.SsMethod) || !IsValidShadowsocksPassword(extra.SsMethod, server.Password))
+            return "Check the Shadowsocks encryption method and password.";
+        if (shadowTls && (extra.ShadowTlsVersion is not (1 or 2 or 3) ||
+            extra.ShadowTlsVersion >= 2 && string.IsNullOrEmpty(extra.ShadowTlsPassword)))
+            return RequiredFields;
+        return null;
+    }
+
+    private static string? ValidateShadowsocksR(Server server, bool importing)
+    {
+        if (server is not ShadowsocksRServer ssr ||
+            string.IsNullOrWhiteSpace(ssr.Password) ||
+            string.IsNullOrWhiteSpace(ssr.EncryptMethod) ||
+            string.IsNullOrWhiteSpace(ssr.Protocol) ||
+            string.IsNullOrWhiteSpace(ssr.OBFS))
+            return RequiredFields;
+        // Import first inherits the node ID and custom core from the previous subscription.
+        if (!importing && CustomCoreHelper.ResolveForServer(ssr) == null && !ShadowsocksRUtil.SupportsBuiltIn(ssr))
+            return ShadowsocksRUtil.UnsupportedByMihomo;
+        return null;
+    }
+
+    private static string? ValidateAmneziaOptions(ProtocolExtraItem extra)
+    {
+        if (HasDuplicateWireGuardAddressFamily(extra.WgInterfaceAddress))
+            return "AmneziaWG supports at most one IPv4 and one IPv6 local address.";
+        if (extra.AwgVersion is not (null or 1 or 2 or 3))
+            return RequiredFields;
+        if (extra.AwgJc is < 0 || extra.AwgJmin is < 0 || extra.AwgJmax is < 0 ||
+            extra.AwgS1 is < 0 || extra.AwgS2 is < 0 || extra.AwgS3 is < 0 || extra.AwgS4 is < 0)
+            return RequiredFields;
+        if (extra.AwgJmin is { } jmin && extra.AwgJmax is { } jmax && jmin > jmax)
+            return "AmneziaWG Jmin cannot exceed Jmax.";
+        if (!IsValidAwgHeaderValue(extra.AwgH1) || !IsValidAwgHeaderValue(extra.AwgH2) ||
+            !IsValidAwgHeaderValue(extra.AwgH3) || !IsValidAwgHeaderValue(extra.AwgH4))
+            return "AmneziaWG H1-H4 must be unsigned integers or min-max ranges.";
+        if (!string.IsNullOrWhiteSpace(extra.AwgHeaderProtectionKey) &&
+            !IsValidWireGuardKey(extra.AwgHeaderProtectionKey))
+            return "Enter valid Base64 WireGuard keys.";
+        if (!IsValidAwgPaddingRange(extra.AwgContentPaddingAddition))
+            return "AmneziaWG content padding addition must be a non-negative integer or min-max range.";
+        return null;
+    }
+
+    private static string? ValidateHysteria2(Server server)
+    {
+        var extra = server.ProtoExtra;
+        if (extra.Obfs is not (null or "" or Constants.None or "salamander" or "gecko"))
+            return "Unsupported Hysteria2 obfuscation.";
+        if (extra.Obfs is "salamander" or "gecko" && string.IsNullOrWhiteSpace(extra.SalamanderPass))
+            return "Enter an obfuscation password.";
+        if ((extra.Obfs is null or "" or Constants.None && !string.IsNullOrEmpty(extra.SalamanderPass)) ||
+            (extra.Obfs != "gecko" && (!string.IsNullOrWhiteSpace(extra.GeckoMinPacketSize) ||
+                                      !string.IsNullOrWhiteSpace(extra.GeckoMaxPacketSize))))
+            return "Check the Hysteria2 obfuscation settings.";
+        if (extra.Obfs == "gecko" && ValidateGecko(extra) is { } error)
+            return error;
+
+        if (!IsValidPortRange(extra.Ports))
+            return "Port hopping range is invalid.";
+        uint parsedHopMin = 0;
+        var hasHopMin = !string.IsNullOrWhiteSpace(extra.Ports) && !string.IsNullOrWhiteSpace(extra.HopInterval);
+        if (hasHopMin && (!Hysteria2Util.TryParseHopSeconds(extra.HopInterval, out parsedHopMin) || parsedHopMin < 5))
+            return "Hop interval must be at least 5 seconds.";
+        if (!string.IsNullOrWhiteSpace(extra.HopIntervalMax))
+        {
+            if (string.IsNullOrWhiteSpace(extra.Ports))
+                return "Maximum hop interval requires a port hopping range.";
+            if (!Hysteria2Util.TryParseHopSeconds(extra.HopIntervalMax, out var maxInterval) || maxInterval < 5)
+                return "Hop interval must be at least 5 seconds.";
+            if (hasHopMin && maxInterval < parsedHopMin)
+                return "Maximum hop interval cannot be smaller than minimum hop interval.";
+        }
+        if (!IsOptionalMode(extra.BbrProfile, Constants.Hysteria2BbrProfiles))
+            return InvalidBbrProfile;
+        if (extra.UpMbps is < 0 || extra.DownMbps is < 0)
+            return RequiredFields;
+        if (!string.IsNullOrWhiteSpace(server.EchConfigList) && !IsValidBase64(server.EchConfigList))
+            return "ECH configuration must be valid Base64.";
+        return null;
+    }
+
+    private static string? ValidateGecko(ProtocolExtraItem extra)
+    {
+        // Both bundled cores use these defaults when only one bound is provided.
+        static int Size(string? text, int fallback) =>
+            string.IsNullOrWhiteSpace(text) ? fallback :
+            int.TryParse(text, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value) ? value : 0;
+
+        var min = Size(extra.GeckoMinPacketSize, 512);
+        var max = Size(extra.GeckoMaxPacketSize, 1200);
+        if (min <= 0 || max <= 0) return "Gecko packet sizes must be positive integers.";
+        if (min > 2048 || max > 2048) return "Gecko packet sizes must not exceed 2048 bytes.";
+        return min > max ? "Gecko min packet size cannot exceed max packet size." : null;
+    }
+
+    private static string? ValidateTrustTunnel(Server server)
+    {
+        var extra = server.ProtoExtra;
+        var trustTunnelSecurity = server.StreamSecurity?.Trim().ToLowerInvariant();
+        if (trustTunnelSecurity == Constants.StreamSecurityReality)
+            return "TrustTunnel does not support REALITY.";
+        if (trustTunnelSecurity is not (null or "" or Constants.None or Constants.StreamSecurity))
+            return RequiredFields;
+        if (!string.IsNullOrWhiteSpace(server.EchForceQuery) &&
+            !string.Equals(server.EchForceQuery.Trim(), Constants.None, StringComparison.OrdinalIgnoreCase))
+            return "Mihomo cannot preserve this custom ECH configuration.";
+        if (extra.TrustTunnelMaxConnections is < 0 || extra.TrustTunnelMinStreams is < 0 || extra.TrustTunnelMaxStreams is < 0)
+            return RequiredFields;
+        if (extra.TrustTunnelMaxConnections is > 0 && extra.TrustTunnelMaxStreams is > 0)
+            return "Max connections and max streams cannot both be set.";
+        if (!IsOptionalMode(extra.CongestionControl, Constants.TrustTunnelCongestionControls))
+            return RequiredFields;
+        if (!IsOptionalMode(extra.BbrProfile, Constants.Hysteria2BbrProfiles))
+            return InvalidBbrProfile;
+        if (!string.IsNullOrWhiteSpace(server.EchConfigList) && !IsValidBase64(server.EchConfigList))
+            return "ECH configuration must be valid Base64.";
+        return null;
+    }
+
+    private static string? ValidateMieru(Server server)
+    {
+        var extra = server.ProtoExtra;
+        if (extra.MieruMtu is not (null or 0 or (>= 1280 and <= 1500)))
+            return "Mieru MTU must be between 1280 and 1500.";
+        if (string.IsNullOrWhiteSpace(server.Username) || string.IsNullOrEmpty(server.Password))
+            return RequiredFields;
+        if (string.IsNullOrWhiteSpace(extra.MieruTransport) ||
+            !Constants.MieruTransports.Contains(extra.MieruTransport.Trim(), StringComparer.OrdinalIgnoreCase))
+            return "Mieru transport must be TCP or UDP.";
+        if (!IsOptionalMode(extra.MieruMultiplexing, Constants.MieruMultiplexingModes) ||
+            !IsOptionalMode(extra.MieruHandshakeMode, Constants.MieruHandshakeModes))
+            return RequiredFields;
+        return MieruTrafficPattern.Validate(extra.MieruTrafficPattern);
+    }
+
+    private static string? ValidateShadowQuic(Server server)
+    {
+        var extra = server.ProtoExtra;
+        if (string.IsNullOrWhiteSpace(server.Username) || string.IsNullOrEmpty(server.Password))
+            return RequiredFields;
+        if (!string.IsNullOrWhiteSpace(extra.ShadowQuicVersions) &&
+            extra.ShadowQuicVersions.Split(',', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)
+                .Any(v => !v.Equals("v1", StringComparison.OrdinalIgnoreCase) && !v.Equals("v2", StringComparison.OrdinalIgnoreCase)))
+            return "ShadowQUIC versions must be v1 or v2.";
+        if (!IsOptionalMode(extra.CongestionControl, Constants.ShadowQuicCongestionControls))
+            return RequiredFields;
+        if (!IsOptionalMode(extra.BbrProfile, Constants.Hysteria2BbrProfiles))
+            return InvalidBbrProfile;
+        if (extra.UpMbps is < 0 || extra.DownMbps is < 0 ||
+            extra.ShadowQuicKeepAliveInterval is < 0 || extra.ShadowQuicCwnd is < 0 ||
+            extra.ShadowQuicMaxDatagramFrameSize is < 0 || extra.ShadowQuicMaxOpenStreams is < 0 ||
+            extra.ShadowQuicRecvWindowConn is < 0 || extra.ShadowQuicRecvWindow is < 0)
+            return RequiredFields;
+        return null;
+    }
+
+    // Shadowsocks exposes TLS in its plugin options rather than in the common TLS editor.
+    public static bool SupportsTls(EConfigType type) => type is not
+        (EConfigType.WireGuard or EConfigType.AmneziaWG or EConfigType.ShadowsocksR or EConfigType.SOCKS or
+         EConfigType.SSH or EConfigType.Mieru or EConfigType.ShadowQUIC or EConfigType.ExternalCli);
+
+    private static string? ValidateSecurity(Server server, bool importing)
+    {
+        if (!importing && ValidateTlsSettings(server, false) is { } tlsError)
+            return tlsError;
+        if (!IsValidPemChain(server.Cert))
+            return "Invalid PEM certificate.";
+
+        if (server.StreamSecurity == Constants.StreamSecurityReality)
+        {
+            if (string.IsNullOrWhiteSpace(server.PublicKey))
+                return "Enter a Reality public key.";
+            if (!IsValidRealityShortId(server.ShortId))
+                return "Short ID must be an even-length hex string up to 16 characters.";
+            if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan &&
+                !SupportsReality(server.ConfigType, server.Network))
+                return "Choose a transport that supports REALITY or change the TLS security mode.";
+            if (!IsRawKey(server.PublicKey, 32))
+                return "Invalid REALITY public key.";
+        }
+        else if (server is VMessServer or TrojanServer && !string.IsNullOrEmpty(server.PublicKey))
+            return "A REALITY public key requires REALITY.";
+
+        if (server.ConfigType is EConfigType.VLESS or EConfigType.VMess or EConfigType.Trojan or EConfigType.Shadowsocks &&
+            server.GetNetwork() == nameof(ETransport.xhttp) &&
+            !IsValidJsonObject(server.Extra, importing))
+            return "XHTTP extra must be a valid JSON object.";
+        return null;
     }
 
     internal static void ValidateImportedCore(Server server, Subscription? subscription)
@@ -746,14 +758,14 @@ public static class ServerValidator
                 "The selected core cannot preserve the REALITY extension.");
         if (ValidateLegacyMux(server, core) is { } error)
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "mux", error);
-        SubscriptionTransport.ValidateCore(server, core);
+        TransportCompatibility.Validate(server, core, subscription);
         // Exercise the same in-memory builder as launch. Never start a core or resolve hosts on import.
         try
         {
             switch (core)
             {
                 case CoreSelector.CoreKind.Mihomo:
-                    MihomoConfig.BuildProxy(server, server.Address);
+                    MihomoConfig.BuildProxyForSubscription(server, server.Address, subscription);
                     break;
                 case CoreSelector.CoreKind.Singbox:
                     SingboxController.BuildOutbounds(server);

@@ -29,30 +29,18 @@ public sealed class TrustTunnelUtil : SingboxUtilBase, IServerUtil
 
         var extra = server.ProtoExtra;
         var query = TlsQuery(server);
-        if (!string.IsNullOrWhiteSpace(extra.TrustTunnelNameCertVerify))
-            query["name-cert-verify"] = Utils.Utils.UrlEncode(extra.TrustTunnelNameCertVerify.Trim());
-        if (extra.TrustTunnelHealthCheck is { } healthCheck)
-            query["health-check"] = healthCheck ? "1" : "0";
+        query.Add("name-cert-verify", extra.TrustTunnelNameCertVerify?.Trim());
+        query.AddFlag("health-check", extra.TrustTunnelHealthCheck);
         if (extra.TrustTunnelQuic == true)
         {
-            query["quic"] = "1";
-            if (!string.IsNullOrWhiteSpace(extra.CongestionControl))
-                query["congestion-controller"] = Utils.Utils.UrlEncode(extra.CongestionControl.Trim());
-            if (!string.IsNullOrWhiteSpace(extra.BbrProfile))
-                query["bbr-profile"] = Utils.Utils.UrlEncode(extra.BbrProfile.Trim());
+            query.Add("quic", "1");
+            query.Add("congestion-controller", extra.CongestionControl?.Trim());
+            query.Add("bbr-profile", extra.BbrProfile?.Trim());
         }
-        if (extra.TrustTunnelMaxConnections is > 0)
-            query["max-connections"] = extra.TrustTunnelMaxConnections.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.TrustTunnelMinStreams is > 0)
-            query["min-streams"] = extra.TrustTunnelMinStreams.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.TrustTunnelMaxStreams is > 0)
-            query["max-streams"] = extra.TrustTunnelMaxStreams.Value.ToString(CultureInfo.InvariantCulture);
-
-        var userInfo = server.Username.IsNotEmpty() || server.Password.IsNotEmpty()
-            ? $"{Utils.Utils.UrlEncode(server.Username ?? string.Empty)}:{Utils.Utils.UrlEncode(server.Password ?? string.Empty)}"
-            : string.Empty;
-
-        return ToShareUri(EConfigType.TrustTunnel, server, userInfo, query);
+        query.AddNumber("max-connections", extra.TrustTunnelMaxConnections, minimum: 1);
+        query.AddNumber("min-streams", extra.TrustTunnelMinStreams, minimum: 1);
+        query.AddNumber("max-streams", extra.TrustTunnelMaxStreams, minimum: 1);
+        return query.BuildWithCredentials();
     }
 
     public IEnumerable<Server> ParseUri(string text)
@@ -93,23 +81,19 @@ public sealed class TrustTunnelUtil : SingboxUtilBase, IServerUtil
             server.Password = pass;
         }
 
-        var query = Utils.Utils.ParseQueryString(url.Query);
+        var query = ParseTransportQuery(url.Query);
         ResolveTlsQuery(query, server);
 
         var extra = server.ProtoExtra;
-        extra.TrustTunnelNameCertVerify = GetFirstQueryValue(query, "name-cert-verify", "name_cert_verify");
-        extra.TrustTunnelHealthCheck = ParseBoolFlag(GetFirstQueryValue(query, "health-check", "health_check"));
-        extra.TrustTunnelQuic = ParseBoolFlag(GetQueryValue(query, "quic"));
-        var cc = GetFirstQueryValue(query, "congestion-controller", "congestion_controller", "congestion_control", "congestion-control");
-        extra.CongestionControl = cc.IsNotEmpty() ? cc.Trim().ToLowerInvariant() : string.Empty;
-        var bbr = GetFirstQueryValue(query, "bbr-profile", "bbr_profile");
-        extra.BbrProfile = bbr.IsNotEmpty() ? bbr.Trim().ToLowerInvariant() : string.Empty;
-        if (!TryParseOptionalInt(GetFirstQueryValue(query, "max-connections", "max_connections"), out var maxConnections) ||
-            !TryParseOptionalInt(GetFirstQueryValue(query, "min-streams", "min_streams"), out var minStreams) ||
-            !TryParseOptionalInt(GetFirstQueryValue(query, "max-streams", "max_streams"), out var maxStreams))
-        {
+        extra.TrustTunnelNameCertVerify = QueryOption(query, "name-cert-verify", raw => raw.Trim(), StringComparer.OrdinalIgnoreCase);
+        extra.TrustTunnelHealthCheck = QueryFlag(query, "health-check");
+        extra.TrustTunnelQuic = QueryFlag(query, "quic");
+        extra.CongestionControl = QueryMode(query, "congestion-controller");
+        extra.BbrProfile = QueryMode(query, "bbr-profile");
+        if (!TryQueryNumber(query, "max-connections", out var maxConnections) ||
+            !TryQueryNumber(query, "min-streams", out var minStreams) ||
+            !TryQueryNumber(query, "max-streams", out var maxStreams))
             return [];
-        }
         extra.TrustTunnelMaxConnections = maxConnections;
         extra.TrustTunnelMinStreams = minStreams;
         extra.TrustTunnelMaxStreams = maxStreams;
@@ -326,23 +310,5 @@ public sealed class TrustTunnelUtil : SingboxUtilBase, IServerUtil
 
         host = raw;
         return host.Length > 0 && Uri.CheckHostName(host) != UriHostNameType.Unknown;
-    }
-
-    private static bool TryParseOptionalInt(string? value, out int? result)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            result = null;
-            return true;
-        }
-
-        if (int.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-        {
-            result = parsed;
-            return true;
-        }
-
-        result = null;
-        return false;
     }
 }

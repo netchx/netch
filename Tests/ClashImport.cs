@@ -581,7 +581,7 @@ public class ClashImport
     public void ClashImportParsesTrustTunnelMieruShadowQuicAndAmneziaWgAndRejectsInvalidVariants()
     {
         var wgKey = Convert.ToBase64String(Enumerable.Range(1, 32).Select(n => (byte)n).ToArray());
-        var patternB64 = Convert.ToBase64String([10, 20, 30, 40]);
+        var patternB64 = Convert.ToBase64String([8, 1]); // TrafficPattern.seed = 1
 
         var yaml = $"""
             proxies:
