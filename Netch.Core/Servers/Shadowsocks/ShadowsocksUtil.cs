@@ -355,12 +355,7 @@ public class ShadowsocksUtil : ServerUtilBase, IServerUtil
                 return null;
             ApplyPlugin(item, pluginParts[0], pluginParts.Length == 2 ? pluginParts[1].TrimEnd(';') : string.Empty);
         }
-        var uot = GetFirstQueryValue(queryParameters, "uot", "udp-over-tcp", "udp_over_tcp");
-        if (uot is "1" or "2" || uot.Equals("true", StringComparison.OrdinalIgnoreCase))
-            item.ProtoExtra.Uot = true;
-        else if (uot is "0" || uot.Equals("false", StringComparison.OrdinalIgnoreCase))
-            item.ProtoExtra.Uot = false;
-
+        item.ProtoExtra.Uot = ParseUdpOverTcp(queryParameters);
         item.AllowInsecure = ParseAllowInsecure(queryParameters);
         return item;
     }

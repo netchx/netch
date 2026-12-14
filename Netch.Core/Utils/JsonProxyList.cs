@@ -75,6 +75,10 @@ internal static class JsonProxyList
                 server.Address = server.Address.Trim().Trim('[', ']');
                 if (Uri.CheckHostName(server.Address) == UriHostNameType.Unknown)
                     throw Invalid("server");
+                // sing-box defaults TLS verification to the server address even with a custom transport Host.
+                if (!xray && server is VMessServer or TrojanServer && server.StreamSecurity == "tls" &&
+                    server.Sni.IsNullOrEmpty() && server.RequestHost.IsNotEmpty())
+                    server.Sni = server.Address;
                 server.Remarks = string.IsNullOrWhiteSpace(tag) ? server.Address : tag;
                 issues.ValidateFields(server, source, index);
                 nodes.Add(server);

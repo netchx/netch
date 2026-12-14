@@ -17,6 +17,8 @@ namespace Tests;
 public sealed class SubscriptionDocumentTests
 {
     private const string Trojan = "trojan://example@first.example:443#One";
+    private const string AlignedTrojan = "trojan://abc@c.example:443#Two";
+    private static string MixedBase64 => ShareLink.URLSafeBase64Encode(AlignedTrojan) + "\nYWJj\n" + ShareLink.URLSafeBase64Encode(Trojan);
     private const string Vless = "vless://12345678-1234-4321-b123-123456789abc@second.example:443?";
     private const string Key = "6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA";
 
@@ -50,6 +52,94 @@ public sealed class SubscriptionDocumentTests
             var servers = ShareLink.ParseText(payload, out var skipped);
             Assert.AreEqual(0, skipped);
             CollectionAssert.AreEqual(new[] { "One", "Two" }, servers.Select(s => s.Remarks).ToArray());
+        }
+    }
+
+    [TestMethod]
+    public void BadBase64LinesCannotMergeCredentialsIntoAnotherRemark()
+    {
+        var servers = ShareLink.ParseText(MixedBase64, out var skipped);
+        Assert.AreEqual(1, skipped);
+        CollectionAssert.AreEqual(new[] { "Two", "One" }, servers.Select(s => s.Remarks).ToArray());
+        var only = ShareLink.ParseText("YWJj\n" + ShareLink.URLSafeBase64Encode(Trojan), out skipped).Single();
+        Assert.AreEqual(1, skipped);
+        Assert.AreEqual("One", only.Remarks);
+        foreach (var footer in new[] { "// footer", "test" })
+        {
+            var withFooter = ShareLink.ParseText(ShareLink.URLSafeBase64Encode(AlignedTrojan) + "\n" + footer, out skipped);
+            Assert.AreEqual("Two", withFooter.Single().Remarks);
+            Assert.AreEqual(footer == "test" ? 1 : 0, skipped);
+        }
+    }
+
+    [TestMethod]
+    public void Base64FoldingCanSplitAnIndentedUriOrItsScheme()
+    {
+        var text = Trojan + "\n   " + AlignedTrojan + "\r\n\t" + Vless + "type=ws#Three";
+        var encoded = ShareLink.URLSafeBase64Encode(text);
+        for (var i = 1; i < encoded.Length; i++)
+        {
+            var nodes = ShareLink.ParseText(encoded.Insert(i, "\r\n"), out var skipped);
+            Assert.AreEqual(0, skipped, $"Fold at {i}");
+            CollectionAssert.AreEqual(new[] { "One", "Two", "Three" }, nodes.Select(n => n.Remarks).ToArray(), $"Fold at {i}");
+        }
+        var start = ShareLink.URLSafeBase64Encode(Trojan + "\n   ").Length;
+        var folded = encoded[..start] + "\n" + encoded[start..(start + 16)] + "\n" + encoded[(start + 16)..];
+        Assert.HasCount(3, ShareLink.ParseText(folded));
+    }
+
+    [TestMethod]
+    public void FoldedDocumentsKeepUriBoundariesAndEmbeddedUrls()
+    {
+        // Fold at the beginning of a scheme and again within that URI.
+        var prefix = Trojan + "\n";
+        var encoded = ShareLink.URLSafeBase64Encode(prefix + AlignedTrojan);
+        var start = ShareLink.URLSafeBase64Encode(prefix).Length;
+        var folded = encoded[..start] + "\n" + encoded[start..(start + 16)] + "\n" + encoded[(start + 16)..];
+        var nodes = ShareLink.ParseText(folded, out var skipped);
+        Assert.AreEqual(0, skipped);
+        CollectionAssert.AreEqual(new[] { "One", "Two" }, nodes.Select(s => s.Remarks).ToArray());
+
+        const string jsonPrefix = "{\"url\":\" ";
+        var json = jsonPrefix + Trojan + "\"}";
+        var wrapped = ShareLink.URLSafeBase64Encode(json).Insert(ShareLink.URLSafeBase64Encode(jsonPrefix).Length, "\n");
+        Assert.AreEqual(json, ShareLink.UnwrapDocument(wrapped));
+        Assert.IsEmpty(ShareLink.ParseText(wrapped));
+        for (var i = 1; i < wrapped.IndexOf('\n'); i++)
+            Assert.AreEqual(json, ShareLink.UnwrapDocument(wrapped.Insert(i, "\n")), $"JSON fold at {i}");
+    }
+
+    [TestMethod]
+    public void LinkListHeadingsDoNotTurnEveryLineIntoInvalidJson()
+    {
+        foreach (var heading in new[] { "[US]", "{bad}" })
+        {
+            var body = heading + "\n  " + Trojan + "\n" + ShareLink.URLSafeBase64Encode(AlignedTrojan);
+            var nodes = ShareLink.ParseText(body, out var skipped);
+            Assert.AreEqual(1, skipped);
+            CollectionAssert.AreEqual(new[] { "One", "Two" }, nodes.Select(s => s.Remarks).ToArray());
+        }
+        foreach (var label in new[] { "[Test]", "[US]", "[中国香港]" })
+        {
+            var separate = ShareLink.URLSafeBase64Encode(label) + "\n" + ShareLink.URLSafeBase64Encode(AlignedTrojan + "A");
+            Assert.AreEqual("TwoA", ShareLink.ParseText(separate, out var ignored).Single().Remarks);
+            Assert.AreEqual(1, ignored);
+            var withBadLine = separate.Replace("\n", "\nYWJj\n");
+            Assert.AreEqual("TwoA", ShareLink.ParseText(withBadLine, out ignored).Single().Remarks);
+            Assert.AreEqual(2, ignored);
+        }
+        var annotated = "[US]\n# site: demo\n[West]\n" + Trojan + "-proxies";
+        Assert.AreEqual("One-proxies", ShareLink.ParseText(annotated).Single().Remarks);
+        foreach (var badJson in new[]
+        {
+            "{\"servers\": [\n" + Trojan + "\n]}", "[\n" + Trojan + "\n]", "{\"url\":\"bad\"}\n" + Trojan,
+            "[US]\n{\"servers\":[\n" + Trojan + "\n]}", "[US]\n# list\n[\n" + Trojan + "\n]"
+        })
+        {
+            var issues = new NodeImportIssues();
+            Assert.IsEmpty(ShareLink.ParseText(badJson, issues));
+            Assert.AreEqual(0, issues.Skipped);
+            Assert.AreEqual(i18N.Translate("Invalid JSON."), issues.Summary);
         }
     }
 
@@ -308,6 +398,12 @@ public sealed class SubscriptionDocumentTests
             Assert.AreEqual(original.Id, Netch.Global.Settings.Server[0].Id);
             Assert.IsFalse(sub.UpdateFailed);
             Assert.AreEqual("", sub.LastImportIssue);
+
+            Assert.AreEqual(2, await Refresh(MixedBase64));
+            Assert.IsFalse(sub.UpdateFailed);
+            Assert.AreNotEqual("", sub.LastImportIssue);
+            CollectionAssert.AreEqual(new[] { "Two", "One" }, Netch.Global.Settings.Server.Select(s => s.Remarks).ToArray());
+            Assert.AreEqual(original.Id, Netch.Global.Settings.Server[1].Id);
         }
         finally
         {

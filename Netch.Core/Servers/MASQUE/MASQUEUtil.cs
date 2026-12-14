@@ -39,7 +39,7 @@ public sealed class MASQUEUtil : SingboxUtilBase, IServerUtil
         var server = new MASQUEServer()
         {
             Address = url.IdnHost,
-            Port = url.Port > 0 ? url.Port : 443,
+            Port = url.Port < 0 ? 443 : url.Port,
             Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped),
             StreamSecurity = Constants.StreamSecurity,
             Password = string.Empty

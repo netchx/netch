@@ -49,9 +49,9 @@ public class HttpUtil : ServerUtilBase, IServerUtil
             foreach (var part in url.Query[1..].Split('&', StringSplitOptions.RemoveEmptyEntries))
             {
                 var equals = part.IndexOf('=');
-                if (equals <= 0 || Utils.Utils.UrlDecode(part[..equals]).ToLowerInvariant() is not
-                    ("headers" or "tls" or "security" or "sni" or "servername" or "fp" or "alpn" or "insecure"
-                        or "allowinsecure" or "allow_insecure" or "skip-cert-verify" or "pcs" or "ech" or "echforcequery" or "ech_force_query"))
+                var key = equals > 0 ? Utils.Utils.UrlDecode(part[..equals]).ToLowerInvariant() : "";
+                if (key is not ("headers" or "tls" or "security" or "sni" or "servername" or "fp" or "alpn"
+                        or "pcs" or "ech" or "echforcequery" or "ech_force_query") && !IsCertificateFlag(key))
                     throw new SubscriptionParseException(SubscriptionIssueKind.InvalidFormat, "http", "Unexpected HTTP proxy URL parameters.");
             }
         }

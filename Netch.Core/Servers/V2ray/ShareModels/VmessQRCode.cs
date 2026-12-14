@@ -79,8 +79,28 @@ public class VmessQRCode
 
     public string fp { get; set; } = string.Empty;
 
+    // Collect every spelling, including repeated JSON keys, before resolving conflicts.
+    internal List<string> CertificateFlags { get; } = [];
     [JsonConverter(typeof(FlexibleStringConverter))]
-    public string? insecure { get; set; }
+    public string? insecure
+    {
+        get => CertificateFlags.FirstOrDefault();
+        set { if (!string.IsNullOrEmpty(value)) CertificateFlags.Add(value); }
+    }
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? allowInsecure { set => insecure = value; }
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? allow_insecure { set => insecure = value; }
+    [JsonPropertyName("allow-insecure")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? allowInsecureHyphen { set => insecure = value; }
+    [JsonPropertyName("skip-cert-verify")]
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? skipCertVerifyHyphen { set => insecure = value; }
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? skipCertVerify { set => insecure = value; }
+    [JsonConverter(typeof(FlexibleStringConverter))]
+    public string? skip_cert_verify { set => insecure = value; }
 
     public string? extra { get; set; }
     public string? pbk { get; set; }

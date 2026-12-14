@@ -138,6 +138,16 @@ internal static class SubscriptionTransport
             server.Network?.Trim().ToLowerInvariant() is not (null or "" or "raw" or "tcp" or "kcp" or "ws" or
                 "httpupgrade" or "xhttp" or "splithttp" or "http" or "h2" or "quic" or "grpc"))
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "network", "Unknown V2Ray transport.");
+        // VMess QR codes also use "none" as a placeholder for an unspecified transport mode.
+        if (server is VMessServer or TrojanServer && server.GetNetwork() is "xhttp" or "grpc" &&
+            server.HeaderType is { Length: > 0 })
+        {
+            var mode = server.HeaderType.Trim().ToLowerInvariant();
+            if (mode is not ("" or Constants.None) && (server.GetNetwork() == "xhttp" ? !Constants.XhttpMode.Contains(mode)
+                : mode is not (Constants.GrpcGunMode or Constants.GrpcMultiMode)))
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "mode", "Invalid XHTTP or gRPC transport mode.");
+            server.HeaderType = mode;
+        }
         if (extra.PacketEncoding is not (null or "" or "packet" or "xudp" or "none") ||
             extra.PacketEncoding.IsNotEmpty() && server is not VMessServer)
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "packet-encoding", "Invalid UDP packet encoding for this protocol.");
@@ -169,6 +179,9 @@ internal static class SubscriptionTransport
     private static string? UnsupportedField(Server server, CoreSelector.CoreKind kind)
     {
         var extra = server.ProtoExtra;
+        if (extra.Uot == true && (kind == CoreSelector.CoreKind.Xray ||
+            kind == CoreSelector.CoreKind.Mihomo && server is SocksServer))
+            return "udp-over-tcp";
         if (extra.RealitySupportX25519Mlkem768 == true &&
             (server.StreamSecurity != "reality" || kind is CoreSelector.CoreKind.Singbox or CoreSelector.CoreKind.Xray))
             return "support-x25519mlkem768";

@@ -159,6 +159,111 @@ public class ProtocolImport
     }
 
     [TestMethod]
+    public void SocksUsernameWithColonSurvivesSharing()
+    {
+        var node = ShareLink.ParseText("socks5://foo%3Abar:p%40ss%3A1@node.example:1080?uot=1#Proxy").Single();
+        var restored = ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+        Assert.AreEqual("foo:bar", restored.Username);
+        Assert.AreEqual("p@ss:1", restored.Password);
+        Assert.AreEqual("Proxy", restored.Remarks);
+        Assert.AreEqual(true, restored.ProtoExtra.Uot);
+
+        var ordinary = ShareLink.ParseText("socks5://user:pass@node.example:1080").Single();
+        Assert.AreEqual("socks://dXNlcjpwYXNz@node.example:1080", ShareLink.GetShareLink(ordinary));
+    }
+
+    [TestMethod]
+    public void LegacySocksSeparatesQueryFromBase64Credentials()
+    {
+        var link = "socks://" + ShareLink.URLSafeBase64Encode("user:p@ss:?#%2F@[2001:db8::1]:1080");
+        var node = ShareLink.ParseText(link + "?uot=2&tls=0#Legacy%20Proxy").Single();
+        var restored = ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+        Assert.AreEqual("2001:db8::1", restored.Address);
+        Assert.AreEqual(1080, restored.Port);
+        Assert.AreEqual("user", restored.Username);
+        Assert.AreEqual("p@ss:?#%2F", restored.Password);
+        Assert.AreEqual("Legacy Proxy", restored.Remarks);
+        Assert.AreEqual(true, SingboxController.BuildProxy(restored)["udp_over_tcp"]);
+        Assert.AreEqual("p@ss:?#%2F", ShareLink.ParseText(link).Single().Password);
+        var withSlash = ShareLink.ParseText(link + "/?uot=1&note=user@other.example:8080").Single();
+        Assert.AreEqual("2001:db8::1", withSlash.Address);
+        Assert.AreEqual(1080, withSlash.Port);
+        Assert.AreEqual("p@ss:?#%2F", withSlash.Password);
+        Assert.AreEqual(true, withSlash.ProtoExtra.Uot);
+        foreach (var query in new[] { "tls=1", "security=tls", "uot=2&uot-version=1", "uot=1&udp-over-tcp=0" })
+            Assert.IsEmpty(ShareLink.ParseText(link + "?" + query));
+    }
+
+    [TestMethod]
+    public void LegacySocksKeepsQuestionMarksInPlainPasswords()
+    {
+        const string link = "socks5://u:p?abc@node.example:1080";
+        Assert.AreEqual("p?abc", ShareLink.ParseText(link + "#Proxy").Single().Password);
+        var numeric = ShareLink.ParseText("socks5://u:123?abc@node.example:1080?uot=2").Single();
+        Assert.AreEqual("123?abc", numeric.Password);
+        Assert.AreEqual("node.example", numeric.Address);
+        Assert.AreEqual(1080, numeric.Port);
+        Assert.AreEqual(true, numeric.ProtoExtra.Uot);
+        var anonymous = ShareLink.ParseText("socks5://node.example:1080?note=user@other.example:8080").Single();
+        Assert.AreEqual("node.example", anonymous.Address);
+        Assert.AreEqual(1080, anonymous.Port);
+        var node = ShareLink.ParseText(link + "?uot=2&note=user@other.example:8080#Proxy").Single();
+        var restored = ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+        Assert.AreEqual("node.example", restored.Address);
+        Assert.AreEqual(1080, restored.Port);
+        Assert.AreEqual("u", restored.Username);
+        Assert.AreEqual("p?abc", restored.Password);
+        Assert.AreEqual(true, restored.ProtoExtra.Uot);
+        Assert.IsEmpty(ShareLink.ParseText(link + "?tls=1"));
+        Assert.IsEmpty(ShareLink.ParseText("socks5://u:p?note=user@other.example:8080"));
+        Assert.IsEmpty(ShareLink.ParseText("socks5://u:p/path@other.example:8080"));
+    }
+
+    [TestMethod]
+    public void IncompatibleCoreCannotSilentlyDropUdpOverTcp()
+    {
+        var socks = ShareLink.ParseText("socks5://user:pass@node.example:1080?uot=2").Single();
+        var ss = ShareLink.ParseText("ss://aes-128-gcm:test@node.example:443/?uot=2").Single();
+        Assert.ThrowsExactly<MessageException>(() => MihomoConfig.BuildProxy(socks, socks.Address));
+        foreach (var node in new[] { socks, ss })
+        {
+            Assert.AreEqual(true, SingboxController.BuildProxy(node)["udp_over_tcp"]);
+            Assert.ThrowsExactly<MessageException>(() => V2rayConfigUtils.GenerateOutbound(node));
+            node.ProtoExtra.Uot = false;
+            Assert.IsNotNull(V2rayConfigUtils.GenerateOutbound(node));
+            Assert.IsFalse(MihomoConfig.BuildProxy(node, node.Address).ContainsKey("udp-over-tcp"));
+        }
+    }
+
+    [TestMethod]
+    [DataRow("ss://aes-128-gcm:test@node.example:443/?")]
+    [DataRow("ss://aes-128-gcm:test@node.example:443/?plugin=shadow-tls&plugin-opts=version%3D3%3Bpassword%3Dsecret&")]
+    [DataRow("socks5://user:pass@node.example:1080?")]
+    [DataRow("tg://socks?server=node.example&port=1080&")]
+    [DataRow("https://t.me/socks?server=node.example&port=1080&")]
+    public void UdpOverTcpLinksPreserveVersionTwoAndRejectConflicts(string prefix)
+    {
+        var node = ShareLink.ParseText(prefix + "uot=2&udp_over_tcp=true&udp-over-tcp-version=2").Single();
+        var restored = ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+        Assert.AreEqual(true, restored.ProtoExtra.Uot);
+        if (restored is SocksServer)
+            Assert.AreEqual(true, SingboxController.BuildProxy(restored)["udp_over_tcp"]);
+        else
+            Assert.AreEqual(2, MihomoConfig.BuildProxy(restored, restored.Address)["udp-over-tcp-version"]);
+
+        Assert.AreEqual(false, ShareLink.ParseText(prefix + "uot=false&udpOverTcp=0").Single().ProtoExtra.Uot);
+        foreach (var invalid in new[]
+        {
+            "uot=1&udp-over-tcp-version=1", "udp-over-tcp=true&udp_over_tcp_version=1",
+            "uot=1&uotVersion=1&udpOverTcpVersion=2", "uot=1&udp_over_tcp=false", "uot=bad"
+        })
+        {
+            Assert.IsEmpty(ShareLink.ParseText(prefix + invalid, out var skipped));
+            Assert.AreEqual(1, skipped);
+        }
+    }
+
+    [TestMethod]
     public void SsSsdSsrTrojanVmessAndWireGuardEdgeCasesParseCleanly()
     {
         var ssdJson = """

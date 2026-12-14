@@ -26,6 +26,76 @@ public sealed class SubscriptionUriCompatibilityTests
         JsonSerializer.SerializeToElement(MihomoConfig.BuildProxy(node, node.Address));
 
     [TestMethod]
+    [DataRow("trojan://pw@node.example")]
+    [DataRow("anytls://pw@node.example")]
+    [DataRow("naive+https://user:pw@node.example")]
+    [DataRow("masque://user:pw@node.example")]
+    public void OnlyOmittedPortsUseTheDefault(string link)
+    {
+        Assert.AreEqual(443, ShareLink.ParseText(link).Single().Port);
+        Assert.AreEqual(8443, ShareLink.ParseText(link + ":8443").Single().Port);
+        Assert.IsEmpty(ShareLink.ParseText(link + ":0", out var skipped));
+        Assert.AreEqual(1, skipped);
+    }
+
+    [TestMethod]
+    public void TuicCanReimportTheMihomoVerificationNameWithoutChangingTheTarget()
+    {
+        var node = ShareLink.ParseText(Tuic + "disable_sni=true&insecure=0&sni=verify.example").Single();
+        var proxy = MihomoConfig.BuildProxy(node, node.Address);
+        string Export() => JsonSerializer.Serialize(new { proxies = new[] { proxy } });
+        var restored = RoundTrip(Export());
+        Assert.IsTrue(restored.ProtoExtra.TuicDisableSni);
+        Assert.AreEqual("verify.example", Mihomo(restored).GetProperty("name-cert-verify").GetString());
+        proxy["name-cert-verify"] = "unrelated.example";
+        Assert.IsEmpty(ShareLink.ParseText(Export()));
+    }
+
+    [TestMethod]
+    public void DuplicateTransportFieldsRetainIdenticalValuesAndRejectConflicts()
+    {
+        var node = RoundTrip(Vless + "type=WS&type=ws&path=%2FChat&Path=/Chat&security=tls");
+        Assert.AreEqual("ws", node.Network);
+        Assert.AreEqual("/Chat", node.Path);
+        foreach (var bad in new[]
+        {
+            Vless + "type=tcp&type=ws", Vmess + "type=ws&host=a.example&host=b.example",
+            "trojan://pw@node.example:443?type=ws&path=/Chat&path=/chat",
+            Vless + "type=grpc&serviceName=Foo&servicename=Bar",
+            Vless + "type=xhttp&mode=auto&mode=stream-up",
+            "socks5://user:pw@node.example:1080?uot=1&uot_version=2&uot_version=1"
+        })
+        {
+            var good = ShareLink.ParseText(bad + "\n" + Vless + "type=ws#kept", out var skipped).Single();
+            Assert.AreEqual("kept", good.Remarks);
+            Assert.AreEqual(1, skipped);
+        }
+    }
+
+    [TestMethod]
+    public void InvalidModesCannotSilentlySelectADefaultTransport()
+    {
+        foreach (var protocol in new[] { Vless, Vmess, "trojan://pw@node.example:443?" })
+        {
+            Assert.IsEmpty(ShareLink.ParseText(protocol + "type=xhttp&mode=stream-upp"));
+            Assert.IsEmpty(ShareLink.ParseText(protocol + "type=grpc&mode=oops"));
+            Assert.AreEqual("none", ShareLink.ParseText(protocol + "type=xhttp&mode=NONE").Single().HeaderType);
+            Assert.AreEqual("none", ShareLink.ParseText(protocol + "type=grpc&mode=%20None%20").Single().HeaderType);
+        }
+        Assert.AreEqual("stream-up", RoundTrip(Vless + "type=xhttp&mode=STREAM-UP").HeaderType);
+        Assert.AreEqual("gun", RoundTrip(Vless + "type=grpc&mode=gun&serviceName=Chat").HeaderType);
+        var qr = "vmess://" + ShareLink.URLSafeBase64Encode(
+            $$"""{"add":"node.example","port":443,"id":"{{Id}}","net":"grpc","type":"oops"}""");
+        Assert.IsEmpty(ShareLink.ParseText(qr));
+        var placeholder = "vmess://" + ShareLink.URLSafeBase64Encode(
+            $$"""{"add":"node.example","port":443,"id":"{{Id}}","net":"grpc","type":" NONE "}""");
+        Assert.AreEqual("none", RoundTrip(placeholder).HeaderType);
+        var native = ShareLink.ParseText(Vless + "type=xhttp").Single();
+        native.HeaderType = "stream-upp";
+        Assert.IsEmpty(ShareLink.ParseText(ShareLink.GetNetchLink(native)));
+    }
+
+    [TestMethod]
     public void ShadowsocksSharesUseTheSamePluginOptionsForLegacyAndSip002()
     {
         const string options = "obfs%3Dtls%3Bobfs-host%3Dcdn.example";

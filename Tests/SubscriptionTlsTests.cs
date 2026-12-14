@@ -139,6 +139,48 @@ public sealed class SubscriptionTlsTests
         $$"""{"add":"node.example","port":443,"id":"{{Id}}","tls":{{tls}}}""");
 
     [TestMethod]
+    [DoNotParallelize]
+    public void VmessCertificateFlagsOverrideGlobalDefaultsAndRejectConflicts()
+    {
+        static string Link(string fields) => "vmess://" + ShareLink.URLSafeBase64Encode(
+            $$"""{"add":"node.example","port":443,"id":"{{Id}}","net":"ws","tls":true,{{fields}}}""");
+
+        var settings = Netch.Global.Settings.V2RayConfig.CoreBasicItem;
+        var previous = settings.DefAllowInsecure;
+        try
+        {
+            settings.DefAllowInsecure = true;
+            const string uri = $"vmess://{Id}@node.example:443?security=tls&";
+            foreach (var link in new[]
+            {
+                Link("\"allowInsecure\":false"), Link("\"allow_insecure\":0"), Link("\"allow-insecure\":false"),
+                Link("\"skip-cert-verify\":\"false\""), Link("\"skipCertVerify\":false"), Link("\"skip_cert_verify\":0"),
+                Link("\"insecure\":0,\"insecure\":false"), Link("\"insecure\":\"0\",\"allowInsecure\":false"),
+                uri + "skipCertVerify=false", uri + "skip_cert_verify=0", uri + "allow-insecure=false",
+                uri + "skipCertVerify=0&allow-insecure=false", "https://node.example:443?skipCertVerify=0"
+            })
+            {
+                var node = ShareLink.ParseText(link).Single();
+                Assert.AreEqual(false, node.AllowInsecure);
+                var restored = ShareLink.ParseText(ShareLink.GetShareLink(node)).Single();
+                Assert.AreEqual(false, MihomoConfig.BuildProxy(restored, restored.Address)["skip-cert-verify"]);
+            }
+            Assert.AreEqual(true, ShareLink.ParseText(Link("\"allowInsecure\":1")).Single().AllowInsecure);
+            Assert.IsEmpty(ShareLink.ParseText(uri + "insecure=1&skipCertVerify=0"));
+            Assert.IsEmpty(ShareLink.ParseText(uri + "allow-insecure=false&skip_cert_verify=true"));
+            Assert.IsEmpty(ShareLink.ParseText(Link("\"allow-insecure\":true,\"skipCertVerify\":false")));
+            Assert.IsEmpty(ShareLink.ParseText(Link("\"insecure\":1,\"allowInsecure\":false")));
+            Assert.IsEmpty(ShareLink.ParseText(Link("\"allowInsecure\":false,\"allowinsecure\":true")));
+            Assert.IsEmpty(ShareLink.ParseText(Link("\"insecure\":false,\"insecure\":1")));
+            Assert.IsEmpty(ShareLink.ParseText(Link("\"skip-cert-verify\":\"invalid\"")));
+        }
+        finally
+        {
+            settings.DefAllowInsecure = previous;
+        }
+    }
+
+    [TestMethod]
     public void CertificatePinsSurviveImportExportAndConfigGeneration()
     {
         var colonPin = string.Join(":", Enumerable.Repeat("ab", 32));

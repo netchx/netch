@@ -40,7 +40,7 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
         var server = new NaiveServer()
         {
             Address = url.IdnHost,
-            Port = url.Port > 0 ? url.Port : 443,
+            Port = url.Port < 0 ? 443 : url.Port,
             Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped),
             StreamSecurity = Constants.StreamSecurity
         };
@@ -60,7 +60,7 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
         if (int.TryParse(GetFirstQueryValue(query, "insecure-concurrency", "insecure_concurrency"), out var concurrency) && concurrency > 0)
             server.ProtoExtra.InsecureConcurrency = concurrency;
         server.ProtoExtra.CongestionControl = GetFirstQueryValue(query, "quic-congestion-control", "quic_congestion_control", "congestion_control", "congestion-control");
-        server.ProtoExtra.Uot = ParseBoolFlag(GetFirstQueryValue(query, "uot", "udp-over-tcp", "udp_over_tcp"));
+        server.ProtoExtra.Uot = ParseUdpOverTcp(query);
         return [server];
     }
 
