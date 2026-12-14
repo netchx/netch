@@ -42,6 +42,31 @@ public class CoreConfigAndValidation
     }
 
     [TestMethod]
+    [DataRow("192.0.2.10")]
+    [DataRow("2001:db8::10")]
+    public void ClientConfigsDialResolvedIpAndPreserveTlsAndTransportHost(string dialAddress)
+    {
+        const string domain = "proxy.example";
+        var node = new VLESSServer
+        {
+            Address = domain, Port = 443, Password = Uuid, Network = "ws", StreamSecurity = "tls", MuxEnabled = false
+        };
+        using var config = BuildSingboxJson(node, dialAddress);
+        var proxy = config.RootElement.GetProperty("outbounds")[0];
+        Assert.AreEqual(dialAddress, proxy.GetProperty("server").GetString());
+        Assert.AreEqual(domain, proxy.GetProperty("tls").GetProperty("server_name").GetString());
+        Assert.AreEqual(domain, proxy.GetProperty("transport").GetProperty("headers").GetProperty("Host").GetString());
+        Assert.AreEqual(domain, node.Address);
+
+        node.Network = "xhttp";
+        var xray = V2rayConfigUtils.GenerateClientConfig(node, "127.0.0.1", 19081, dialAddress).outbounds[0];
+        Assert.AreEqual(dialAddress, xray.settings.vnext[0].address);
+        Assert.AreEqual(domain, xray.streamSettings.tlsSettings.serverName);
+        Assert.AreEqual(domain, xray.streamSettings.xhttpSettings.host);
+        Assert.AreEqual(domain, node.Address);
+    }
+
+    [TestMethod]
     public void ServerValidatorAcceptsValidNodesForAllThirteenProtocols()
     {
         var pem = SelfSignedPem.Value;
@@ -788,7 +813,7 @@ public class CoreConfigAndValidation
     private static JsonDocument BuildMihomoJson(Server server) =>
         JsonDocument.Parse(JsonSerializer.Serialize(InvokeMihomoBuild(server), Netch.Global.NewCustomJsonSerializerOptions()));
 
-    private static object InvokeSingboxBuild(Server server)
+    private static object InvokeSingboxBuild(Server server, string serverAddress = null)
     {
         try
         {
@@ -796,7 +821,7 @@ public class CoreConfigAndValidation
             controller.LocalAddress = "127.0.0.1";
             controller.Socks5LocalPort = 19081;
             return typeof(SingboxController).GetMethod("BuildConfig", BindingFlags.Instance | BindingFlags.NonPublic)!
-                .Invoke(controller, [server, null])!;
+                .Invoke(controller, [server, serverAddress])!;
         }
         catch (TargetInvocationException ex) when (ex.InnerException != null)
         {
@@ -804,8 +829,8 @@ public class CoreConfigAndValidation
         }
     }
 
-    private static JsonDocument BuildSingboxJson(Server server) =>
-        JsonDocument.Parse(JsonSerializer.Serialize(InvokeSingboxBuild(server), Netch.Global.NewCustomJsonSerializerOptions()));
+    private static JsonDocument BuildSingboxJson(Server server, string serverAddress = null) =>
+        JsonDocument.Parse(JsonSerializer.Serialize(InvokeSingboxBuild(server, serverAddress), Netch.Global.NewCustomJsonSerializerOptions()));
 
     private static string FindRepoRoot()
     {

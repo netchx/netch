@@ -1,6 +1,7 @@
 using System;
 using System.Buffers.Binary;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -131,9 +132,9 @@ public class NatDiscovery
                 Assert.AreEqual(1, request[3]);
                 await stream.WriteAsync(new byte[] { 5, 0, 0, 1, 127, 0, 0, 1, 0, 80 }, timeout.Token);
 
-                var buffer = new byte[4096];
-                var received = await stream.ReadAsync(buffer, timeout.Token);
-                StringAssert.StartsWith(Encoding.ASCII.GetString(buffer, 0, received), "GET /generate_204 HTTP/1.1\r\n");
+                using var reader = new StreamReader(stream, Encoding.ASCII, leaveOpen: true);
+                Assert.AreEqual("GET /generate_204 HTTP/1.1", await reader.ReadLineAsync(timeout.Token));
+                while (await reader.ReadLineAsync(timeout.Token) is { Length: > 0 }) { }
                 await stream.WriteAsync("HTTP/1.1 204 No Content\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"u8.ToArray(), timeout.Token);
             }
             catch (OperationCanceledException) when (timeout.IsCancellationRequested)
