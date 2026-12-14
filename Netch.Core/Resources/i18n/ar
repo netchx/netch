@@ -1205,5 +1205,6 @@
   "Enter a unique name.": "أدخل اسمًا فريدًا.",
   "This User-Agent is already in the list.": "قيمة User-Agent هذه موجودة في القائمة بالفعل.",
   "The subscription contains no supported nodes. Try a different User-Agent.": "لا يحتوي الاشتراك على أي عقد مدعومة. جرّب قيمة أخرى لـ User-Agent.",
-  "Check the subscription URL or try a different User-Agent.": "تحقق من رابط الاشتراك أو جرّب قيمة أخرى لـ User-Agent."
+  "Check the subscription URL or try a different User-Agent.": "تحقق من رابط الاشتراك أو جرّب قيمة أخرى لـ User-Agent.",
+  "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "أدخل عنوان IP لخادم DNS مع منفذ اختياري ونقل UDP أو TCP أو TLS أو HTTPS، مثل tls://1.1.1.1:853."
 }

@@ -172,6 +172,9 @@ public class SettingsAndPresetsTests
         Assert.AreEqual("tcp://127.0.0.1:53", DnsEndpoint.NormalizeOutbound("tcp://127.0.0.1"));
         Assert.AreEqual("udp://[::1]:5353", DnsEndpoint.NormalizeOutbound("[::1]:5353"));
         Assert.AreEqual("udp://127.0.0.1:5353", DnsEndpoint.NormalizeOutbound("127.0.0.1:5353"));
+        Assert.AreEqual("tls://127.0.0.1:10853", DnsEndpoint.NormalizeOutbound("tls://127.0.0.1:10853"));
+        Assert.IsNotNull(DnsEndpoint.ParseOutbound("tls://127.0.0.1:10853"));
+        Assert.AreEqual("https://[::1]:8443/dns-query", DnsEndpoint.NormalizeOutbound("https://[::1]:8443/dns-query"));
         Assert.AreEqual("223.5.5.5", DnsEndpoint.NormalizeOutbound("udp://223.5.5.5:53"));
         Assert.AreEqual("2606:4700:4700::1111", DnsEndpoint.NormalizeOutbound("2606:4700:4700::1111"));
         foreach (var invalid in new[] { "127.0.0.1:0", "tcp://[::1]:65536", "udp://8888", "tcp://localhost",

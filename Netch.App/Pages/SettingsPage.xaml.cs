@@ -1991,8 +1991,8 @@ public sealed partial class SettingsPage : Page
                 return (true, endpoint, null);
 
             return (false, string.Empty, T(
-                "Enter a DNS IP with an optional port, such as 127.0.0.1:5353 or tcp://[::1]:5353.",
-                "请输入 DNS IP，可指定端口，例如 127.0.0.1:5353 或 tcp://[::1]:5353。"));
+                "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.",
+                "请输入 DNS IP，可指定端口，支持 UDP、TCP、TLS 或 HTTPS，例如 tls://1.1.1.1:853。"));
         }
 
         var chinaChoice = CustomizableChoice(

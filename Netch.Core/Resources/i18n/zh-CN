@@ -1206,5 +1206,6 @@
   "Enter a unique name.": "请输入不重复的名称。",
   "This User-Agent is already in the list.": "此 User-Agent 已在列表中。",
   "The subscription contains no supported nodes. Try a different User-Agent.": "订阅中没有可用的节点，请尝试其他 User-Agent。",
-  "Check the subscription URL or try a different User-Agent.": "请检查订阅链接，或尝试其他 User-Agent。"
+  "Check the subscription URL or try a different User-Agent.": "请检查订阅链接，或尝试其他 User-Agent。",
+  "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "请输入 DNS IP，可指定端口，支持 UDP、TCP、TLS 或 HTTPS，例如 tls://1.1.1.1:853。"
 }

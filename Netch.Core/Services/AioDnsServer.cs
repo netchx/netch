@@ -649,7 +649,7 @@ public sealed class AioDnsServer : IAsyncDisposable
         }
     }
 
-    private sealed class AioDnsUpstreamClient : IDisposable
+    internal sealed class AioDnsUpstreamClient : IDisposable
     {
         private readonly IReadOnlyList<IPAddress>? _bootstrapIps;
         private readonly SocksServer? _socks5Proxy;

@@ -54,20 +54,9 @@ public sealed record DnsEndpoint(
     // Bootstrap DNS must be reachable without first resolving another hostname.
     internal static DnsEndpoint? ParseOutbound(string? raw)
     {
-        if (string.IsNullOrWhiteSpace(raw))
-            return null;
-
-        var value = raw.Trim();
-        var tcp = value.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase);
-        if (tcp || value.StartsWith("udp://", StringComparison.OrdinalIgnoreCase))
-            value = value[6..];
-
-        if (value.Any(char.IsWhiteSpace) || !TryParseBareIp(value, out var endpoint))
-            return null;
-
-        return tcp
-            ? endpoint with { Transport = DnsTransport.Tcp, Normalized = $"tcp://{FormatHost(endpoint.Host)}:{endpoint.Port}" }
-            : endpoint;
+        return TryParse(raw, out var endpoint) && endpoint.IsIpAddress
+            ? endpoint
+            : null;
     }
 
     public static string? NormalizeOutbound(string? raw)

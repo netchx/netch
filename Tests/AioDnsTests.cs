@@ -154,6 +154,25 @@ public class AioDnsTests
     }
 
     [TestMethod]
+    public async Task OutboundDnsQueriesDoHAndParsesAddress()
+    {
+        Assert.IsTrue(DnsEndpoint.TryParse("https://127.0.0.1/dns-query", out var endpoint));
+        var addresses = await DnsUtils.QueryEncryptedDnsAsync("outbound-doh.test", AddressFamily.InterNetwork, 3000,
+            endpoint, () => new StubDohHandler(body =>
+            {
+                Assert.IsTrue(DnsWireMessage.TryParseQuestion(body, out var qname, out var qtype, out _));
+                Assert.AreEqual("outbound-doh.test", qname);
+                Assert.AreEqual((ushort)1, qtype);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(BuildSimpleAResponse(body, [192, 0, 2, 53]))
+                };
+            }));
+
+        CollectionAssert.AreEqual(new[] { IPAddress.Parse("192.0.2.53") }, addresses);
+    }
+
+    [TestMethod]
     public async Task AioDnsServerRoutesChinaUdpWithTcpFallbackAndOtherDohEndToEnd()
     {
         var tempDir = Directory.CreateTempSubdirectory("netch-aiodns-test-");

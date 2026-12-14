@@ -1,7 +1,11 @@
-﻿using System.Collections.Concurrent;
+﻿using System.Buffers.Binary;
+using System.Collections.Concurrent;
+using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
+using System.Text;
 using DnsClient;
+using Netch.Services;
 
 namespace Netch.Utils;
 
@@ -171,6 +175,9 @@ public static class DnsUtils
 
     private static async Task<IPAddress[]> QueryCustomDnsAsync(string hostname, AddressFamily inet, int timeout, DnsEndpoint endpoint)
     {
+        if (endpoint.Transport is DnsTransport.Tls or DnsTransport.Https)
+            return await QueryEncryptedDnsAsync(hostname, inet, timeout, endpoint);
+
         var client = Clients.GetOrAdd(endpoint.Normalized, _ => new LookupClient(new LookupClientOptions(
             new IPEndPoint(IPAddress.Parse(endpoint.Host), endpoint.Port))
         {
@@ -201,6 +208,85 @@ public static class DnsUtils
         catch (Exception e)
         {
             Log.Verbose(e, "Custom DNS lookup for {Hostname} via {Dns} failed, falling back to system DNS", hostname, endpoint);
+            return [];
+        }
+    }
+
+    internal static async Task<IPAddress[]> QueryEncryptedDnsAsync(string hostname, AddressFamily inet, int timeout,
+        DnsEndpoint endpoint, Func<HttpMessageHandler>? dohHandlerFactory = null)
+    {
+        using var cts = new CancellationTokenSource(Math.Max(500, timeout));
+        Func<DnsEndpoint, IReadOnlyList<IPAddress>?, Netch.Servers.SocksServer?, HttpMessageHandler>? handlerFactory = dohHandlerFactory == null
+            ? null
+            : (_, _, _) => dohHandlerFactory();
+        using var upstream = new AioDnsServer.AioDnsUpstreamClient("outbound", endpoint, null, null, handlerFactory);
+        try
+        {
+            var queries = new List<Task<IPAddress[]>>();
+            if (inet is AddressFamily.Unspecified or AddressFamily.InterNetwork)
+                queries.Add(QueryWireAsync(upstream, hostname, QueryType.A, cts.Token));
+            if (inet is AddressFamily.Unspecified or AddressFamily.InterNetworkV6)
+                queries.Add(QueryWireAsync(upstream, hostname, QueryType.AAAA, cts.Token));
+
+            return (await Task.WhenAll(queries)).SelectMany(addresses => addresses).ToArray();
+        }
+        catch (Exception e)
+        {
+            Log.Verbose(e, "Custom DNS lookup for {Hostname} via {Dns} failed", hostname, endpoint.Normalized);
+            return [];
+        }
+    }
+
+    private static async Task<IPAddress[]> QueryWireAsync(AioDnsServer.AioDnsUpstreamClient upstream,
+        string hostname, QueryType type, CancellationToken ct)
+    {
+        try
+        {
+            using var stream = new MemoryStream();
+            var id = (ushort)Random.Shared.Next(ushort.MaxValue + 1);
+            var header = new byte[12];
+            BinaryPrimitives.WriteUInt16BigEndian(header, id);
+            header[2] = 1;
+            header[5] = 1;
+            stream.Write(header);
+            var asciiHost = new IdnMapping().GetAscii(hostname.TrimEnd('.'));
+            foreach (var label in asciiHost.Split('.'))
+            {
+                stream.WriteByte((byte)label.Length);
+                stream.Write(Encoding.ASCII.GetBytes(label));
+            }
+            stream.Write([0, 0, (byte)type, 0, 1]);
+            var response = await upstream.ExchangeAsync(stream.ToArray(), ct);
+            if (response.Length < 12 || BinaryPrimitives.ReadUInt16BigEndian(response) != id ||
+                (response[2] & 0x82) != 0x80 || (response[3] & 0x0f) != 0 ||
+                BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(4)) != 1 ||
+                !DnsWireMessage.TryParseQuestion(response, out var question, out var questionType, out var end) ||
+                questionType != (ushort)type ||
+                !question.Equals(asciiHost, StringComparison.OrdinalIgnoreCase))
+            {
+                return [];
+            }
+
+            var reader = new DnsDatagramReader(response, end);
+            var count = BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(6));
+            var addresses = new List<IPAddress>();
+            for (var i = 0; i < count; i++)
+            {
+                reader.ReadDnsName();
+                var recordType = reader.ReadUInt16NetworkOrder();
+                var recordClass = reader.ReadUInt16NetworkOrder();
+                reader.ReadUInt32NetworkOrder();
+                var length = reader.ReadUInt16NetworkOrder();
+                if (recordType == (ushort)type && recordClass == 1 && length == (type == QueryType.A ? 4 : 16))
+                    addresses.Add(new IPAddress(reader.ReadBytes(length).AsSpan()));
+                else
+                    reader.Advance(length);
+            }
+            return addresses.ToArray();
+        }
+        catch (Exception e)
+        {
+            Log.Verbose(e, "DNS {Type} query for {Hostname} via {Dns} failed", type, hostname, upstream.Endpoint.Normalized);
             return [];
         }
     }

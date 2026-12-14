@@ -969,5 +969,6 @@
     "Enter a unique name.": "重複しない名前を入力してください。",
     "This User-Agent is already in the list.": "この User-Agent はすでにリストにあります。",
     "The subscription contains no supported nodes. Try a different User-Agent.": "サブスクリプションに対応するノードがありません。別の User-Agent をお試しください。",
-    "Check the subscription URL or try a different User-Agent.": "サブスクリプション URL を確認するか、別の User-Agent をお試しください。"
+    "Check the subscription URL or try a different User-Agent.": "サブスクリプション URL を確認するか、別の User-Agent をお試しください。",
+    "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "DNS IP を入力してください。ポートと UDP、TCP、TLS、HTTPS のトランスポートを指定できます（例：tls://1.1.1.1:853）。"
 }

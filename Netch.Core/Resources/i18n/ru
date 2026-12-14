@@ -1205,5 +1205,6 @@
   "Enter a unique name.": "Введите уникальное название.",
   "This User-Agent is already in the list.": "Этот User-Agent уже есть в списке.",
   "The subscription contains no supported nodes. Try a different User-Agent.": "В подписке нет поддерживаемых узлов. Попробуйте другой User-Agent.",
-  "Check the subscription URL or try a different User-Agent.": "Проверьте URL подписки или попробуйте другой User-Agent."
+  "Check the subscription URL or try a different User-Agent.": "Проверьте URL подписки или попробуйте другой User-Agent.",
+  "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "Введите IP-адрес DNS с необязательным портом и транспортом UDP, TCP, TLS или HTTPS, например tls://1.1.1.1:853."
 }

@@ -969,5 +969,6 @@
     "Enter a unique name.": "نامی غیرتکراری وارد کنید.",
     "This User-Agent is already in the list.": "این User-Agent از قبل در فهرست است.",
     "The subscription contains no supported nodes. Try a different User-Agent.": "اشتراک هیچ گره پشتیبانی‌شده‌ای ندارد. User-Agent دیگری را امتحان کنید.",
-    "Check the subscription URL or try a different User-Agent.": "نشانی اشتراک را بررسی کنید یا User-Agent دیگری را امتحان کنید."
+    "Check the subscription URL or try a different User-Agent.": "نشانی اشتراک را بررسی کنید یا User-Agent دیگری را امتحان کنید.",
+    "Enter a DNS IP with an optional port and UDP, TCP, TLS, or HTTPS transport, such as tls://1.1.1.1:853.": "نشانی IP سرور DNS را با درگاه اختیاری و انتقال UDP، TCP، TLS یا HTTPS وارد کنید، مانند tls://1.1.1.1:853."
 }
