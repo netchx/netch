@@ -4,12 +4,52 @@ using Netch.Models;
 
 namespace Netch.Services;
 
-public readonly record struct ModeRuleBlobs(string? Raw, string? Normalized)
+public sealed class ModeRuleBlobs(byte[]? bytes)
 {
-    internal IReadOnlySet<string>? TextVariants { get; init; }
+    public string? Raw { get; } = bytes == null ? null : ModeRuleSource.GitBlobId(bytes);
 
-    public bool Matches(string? blobId) => blobId != null &&
-        (Raw == blobId || Normalized == blobId || TextVariants?.Contains(blobId) == true);
+    // Latin1 round-trips every byte, including UTF-8 BOMs and non-ASCII rule text.
+    private string Lf => field ??= Encoding.Latin1.GetString(bytes ?? []).Replace("\r\n", "\n", StringComparison.Ordinal);
+    public string? Normalized => bytes == null || Lf.Length == bytes.Length ? Raw : field ??= Blob(Lf);
+
+    private static string Blob(string text) => ModeRuleSource.GitBlobId(Encoding.Latin1.GetBytes(text));
+
+    // A single final newline is optional. Never collapse extra blank lines.
+    private string? Alternate => !Lf.EndsWith('\n') ? Lf + "\n" :
+        Lf.EndsWith("\n\n", StringComparison.Ordinal) ? null : Lf[..^1];
+
+    private HashSet<string>? _variants;
+    public bool Matches(string? blobId)
+    {
+        if (blobId == null || bytes == null)
+            return false;
+        if (Raw == blobId || Normalized == blobId)
+            return true;
+        if (_variants == null)
+        {
+            _variants = [];
+            var crlf = Lf.Replace("\n", "\r\n", StringComparison.Ordinal);
+            if (crlf.Length != Lf.Length && crlf.Length != bytes.Length)
+                _variants.Add(Blob(crlf));
+            if (Alternate is { } alternate)
+            {
+                _variants.Add(Blob(alternate));
+                if (alternate.Contains('\n'))
+                    _variants.Add(Blob(alternate.Replace("\n", "\r\n", StringComparison.Ordinal)));
+            }
+        }
+        return _variants.Contains(blobId);
+    }
+
+    public bool HasMixedEndings => bytes != null && bytes.AsSpan().Contains((byte)'\r') &&
+        Lf.Length < bytes.Length && bytes.Length < Lf.Length + Lf.AsSpan().Count('\n');
+
+    public bool CouldMatchMixedEndings(long size)
+    {
+        // Mixed files are strictly between the all-LF and all-CRLF sizes.
+        bool Fits(string text) => size > text.Length && size < text.Length + text.AsSpan().Count('\n');
+        return Raw != null && (Fits(Lf) || (Alternate is { } alternate && Fits(alternate)));
+    }
 }
 
 public static class ModeRuleSource
@@ -38,41 +78,29 @@ public static class ModeRuleSource
         return Convert.ToHexStringLower(hash.GetHashAndReset());
     }
 
-    public static ModeRuleBlobs ReadBlobs(string path)
-    {
-        if (!File.Exists(path))
-            return default;
-
-        var bytes = File.ReadAllBytes(path);
-        var raw = GitBlobId(bytes);
-        // Windows checkouts can expand LF to CRLF while GitHub keeps the LF blob.
-        // 仅将 0/1 个终止换行视为等价，保留额外的尾空行。
-        var lf = Encoding.Latin1.GetString(bytes).Replace("\r\n", "\n", StringComparison.Ordinal);
-        var textVariants = new HashSet<string>(StringComparer.Ordinal) { lf };
-        if (lf.EndsWith('\n'))
-        {
-            if (!lf.EndsWith("\n\n", StringComparison.Ordinal))
-                textVariants.Add(lf[..^1]);
-        }
-        else
-        {
-            textVariants.Add(lf + "\n");
-        }
-
-        var variants = new HashSet<string>(StringComparer.Ordinal);
-        foreach (var text in textVariants)
-        {
-            variants.Add(GitBlobId(Encoding.Latin1.GetBytes(text)));
-            variants.Add(GitBlobId(Encoding.Latin1.GetBytes(text.Replace("\n", "\r\n", StringComparison.Ordinal))));
-        }
-        return new ModeRuleBlobs(raw, GitBlobId(Encoding.Latin1.GetBytes(lf))) { TextVariants = variants };
-    }
+    public static ModeRuleBlobs ReadBlobs(string path) =>
+        new(File.Exists(path) ? File.ReadAllBytes(path) : null);
 }
 
 public sealed class ModeRuleManifest
 {
     public string? Source { get; set; }
     public DateTimeOffset? SynchronizedAt { get; set; }
+
+    // Mixed line endings cannot be reconstructed from a tree SHA alone.
+    public Dictionary<string, string> MixedLineEndings { get; init; } = new();
+
+    public bool Matches(ModeRuleBlobs local, string sha) =>
+        local.Raw == sha || local.Matches(MixedLineEndings.GetValueOrDefault(sha, sha));
+
+    public void RecordBaseline(string path, ModeRuleBlobs remote)
+    {
+        if (remote.Raw is not { } sha)
+            return;
+        Blobs[path] = sha;
+        if (remote.HasMixedEndings && remote.Normalized is { } normalized)
+            MixedLineEndings[sha] = normalized;
+    }
 
     private Dictionary<string, string> _blobs = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> Blobs

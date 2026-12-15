@@ -1128,10 +1128,17 @@ internal static partial class Downloads
     {
         try
         {
+            var source = SourceKey;
             var apiResult = await FetchApiCachedAsync(RulesTreeApiUrl());
+            if (source != SourceKey)
+                return false;
             if (apiResult.Body != null)
             {
-                ApplyRulesTreeJson(apiResult.Body);
+                var candidates = ApplyRulesTreeJson(apiResult.Body);
+                if (candidates.Count > 0)
+                    await CheckMixedEndingsAsync(candidates, source);
+                if (source != SourceKey)
+                    return false;
                 lock (CacheLock)
                 {
                     _cache.RulesSourceKey = SourceKey;
@@ -1150,7 +1157,34 @@ internal static partial class Downloads
         }
     }
 
-    private static void ApplyRulesTreeJson(string json)
+    private static async Task CheckMixedEndingsAsync(List<RuleChange> candidates, string source)
+    {
+        using var client = CreateClient();
+        var changed = false;
+        foreach (var rule in candidates)
+        {
+            byte[] content;
+            try { content = await FetchAsync(RuleUrl(rule.Path), client.GetByteArrayAsync); }
+            catch (Exception ex)
+            {
+                // Keep the pending change if we cannot prove equivalence.
+                Log.Debug(ex, "Could not compare line endings for {Rule}", rule.Path);
+                break;
+            }
+            if (source != SourceKey)
+                return;
+            var remote = new ModeRuleBlobs(content);
+            if (remote.Raw != rule.Sha || !LocalBlobs(rule.Path).Matches(remote.Normalized))
+                continue;
+            _manifest.RecordBaseline(rule.Path, remote);
+            Rules.Remove(rule);
+            changed = true;
+        }
+        if (changed)
+            WriteJson(BaseRulesPath, _manifest);
+    }
+
+    private static List<RuleChange> ApplyRulesTreeJson(string json)
     {
         using var response = JsonDocument.Parse(json);
         if (response.RootElement.GetProperty("truncated").GetBoolean())
@@ -1159,9 +1193,10 @@ internal static partial class Downloads
         var tree = response.RootElement.GetProperty("tree");
         var files = tree.EnumerateArray()
             .Where(item => item.GetProperty("type").GetString() == "blob")
-            .Select(item => (Path: item.GetProperty("path").GetString()!, Sha: item.GetProperty("sha").GetString()!))
+            .Select(item => (Path: item.GetProperty("path").GetString()!, Sha: item.GetProperty("sha").GetString()!,
+                Size: item.TryGetProperty("size", out var size) ? size.GetInt64() : -1))
             .Where(item => item.Path.StartsWith(prefix, StringComparison.Ordinal))
-            .Select(item => (Path: item.Path[prefix.Length..].Replace('/', Path.DirectorySeparatorChar), item.Sha))
+            .Select(item => (Path: item.Path[prefix.Length..].Replace('/', Path.DirectorySeparatorChar), item.Sha, item.Size))
             .Where(item => Path.GetExtension(item.Path).ToLowerInvariant() is ".txt" or ".json" && !Path.IsPathRooted(item.Path)
                 && item.Path.Split(Path.DirectorySeparatorChar).All(part => part is not ("." or "..") && part.IndexOfAny(Path.GetInvalidFileNameChars()) < 0))
             .ToArray();
@@ -1172,23 +1207,35 @@ internal static partial class Downloads
         var next = new List<RuleChange>();
         if (_manifest.Source != SourceKey)
             _manifest = new ModeRuleManifest { Source = SourceKey };
-        foreach (var (path, sha) in files)
+        var candidates = new List<RuleChange>();
+        foreach (var (path, sha, size) in files)
         {
             var localBlobs = LocalBlobs(path);
-            if (localBlobs.Matches(sha))
+            if (_manifest.Matches(localBlobs, sha))
             {
-                _manifest.Blobs[path] = sha;
+                if (localBlobs.Raw == sha)
+                    _manifest.RecordBaseline(path, localBlobs);
+                else
+                    _manifest.Blobs[path] = sha;
                 continue;
             }
 
             _manifest.Blobs.TryGetValue(path, out var baseline);
-            var local = baseline != null && localBlobs.Matches(baseline) ? baseline : localBlobs.Raw;
+            var local = baseline != null && _manifest.Matches(localBlobs, baseline) ? baseline : localBlobs.Raw;
             var kind = Classify(local, sha, baseline);
             if (kind.HasValue)
-                next.Add(new RuleChange(path, sha, localBlobs.Raw, kind.Value));
+            {
+                var change = new RuleChange(path, sha, localBlobs.Raw, kind.Value);
+                next.Add(change);
+                // Official mode-v2 JSON is committed with eol=lf (.gitattributes).
+                if ((!ModeRuleSource.IsCurrent(Global.Settings) || !path.EndsWith(".json", StringComparison.OrdinalIgnoreCase)) &&
+                    localBlobs.CouldMatchMixedEndings(size))
+                    candidates.Add(change);
+            }
         }
         Rules = next;
         WriteJson(BaseRulesPath, _manifest);
+        return candidates;
     }
 
     internal static RuleChangeKind? Classify(string? local, string remote, string? baseline)
@@ -1205,7 +1252,7 @@ internal static partial class Downloads
         if (_manifest.Source == SourceKey && _manifest.Blobs.TryGetValue(path, out var baseline))
         {
             var localBlobs = LocalBlobs(path);
-            return localBlobs.Matches(baseline) ? ModeOrigin.Bundled : ModeOrigin.Modified;
+            return _manifest.Matches(localBlobs, baseline) ? ModeOrigin.Bundled : ModeOrigin.Modified;
         }
         return ModeOrigin.Custom;
     }
@@ -1240,7 +1287,7 @@ internal static partial class Downloads
         using var client = CreateClient();
         var remote = (await FetchAsync(RuleUrl(change.Path), client.GetStringAsync)).GetLines().ToHashSet(StringComparer.Ordinal);
         var path = ModeService.Instance.GetFullPath(change.Path);
-        var local = File.Exists(path) ? (await File.ReadAllLinesAsync(path)).Where(l => l.Length > 0).ToHashSet(StringComparer.Ordinal) : [];
+        var local = File.Exists(path) ? (await File.ReadAllLinesAsync(path)).Where(l => !string.IsNullOrWhiteSpace(l)).ToHashSet(StringComparer.Ordinal) : [];
         return (remote.Except(local).ToArray(), local.Except(remote).ToArray());
     }
 
@@ -1254,25 +1301,26 @@ internal static partial class Downloads
         try
         {
             using var client = CreateClient();
-            var ready = new List<(RuleChange Rule, ConflictAction Action, byte[] Content)>();
+            var ready = new List<(RuleChange Rule, ConflictAction Action, byte[] Content, ModeRuleBlobs Blobs)>();
             foreach (var (rule, action) in selection.Where(item => item.Action != ConflictAction.Keep))
             {
                 var bytes = await FetchAsync(RuleUrl(rule.Path), client.GetByteArrayAsync);
-                if (ModeRuleSource.GitBlobId(bytes) != rule.Sha)
+                var blobs = new ModeRuleBlobs(bytes);
+                if (blobs.Raw != rule.Sha)
                     throw new InvalidDataException($"The remote rule changed. Check for updates again: {rule.Path}");
-                ready.Add((rule, action, bytes));
+                ready.Add((rule, action, bytes, blobs));
             }
 
             if (ready.Count == 0)
                 return;
 
-            foreach (var (rule, action, _) in ready)
+            foreach (var (rule, action, _, _) in ready)
                 if (action == ConflictAction.Replace && LocalBlob(rule.Path) != rule.LocalSha)
                     throw new InvalidDataException($"The local rule changed. Check for updates again: {rule.Path}");
 
             try
             {
-                foreach (var (rule, action, content) in ready)
+                foreach (var (rule, action, content, blobs) in ready)
                 {
                     var path = ModeService.Instance.GetFullPath(rule.Path);
                     if (action == ConflictAction.Copy)
@@ -1289,7 +1337,7 @@ internal static partial class Downloads
                     written++;
                     if (action == ConflictAction.Replace)
                     {
-                        _manifest.Blobs[rule.Path] = rule.Sha;
+                        _manifest.RecordBaseline(rule.Path, blobs);
                         Rules.Remove(rule);
                     }
                     onApplied(rule.Path);
