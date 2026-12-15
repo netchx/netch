@@ -1,7 +1,6 @@
 using System.Diagnostics;
 using System.Text;
 using Netch.Utils;
-using Windows.Win32;
 
 namespace Netch.Interops
 {
@@ -107,7 +106,6 @@ namespace Netch.Interops
                     {
                         if (!_process.HasExited)
                         {
-                            //SendCtrlC(_process);
                             _process.Kill(entireProcessTree: true);
                             await _process.WaitForExitAsync().WaitAsync(TimeSpan.FromSeconds(5));
                             Log.Warning("[tun2socks] 已退出");
@@ -131,55 +129,6 @@ namespace Netch.Interops
                 _process = null;
             }
             return isSuccess;
-        }
-
-        private const int CTRL_C_EVENT = 0;
-
-        private static bool SendCtrlC(Process process)
-        {
-            if (process.HasExited) return true;
-
-            var consoleWindowHandle = PInvoke.GetConsoleWindow();
-            if (consoleWindowHandle == IntPtr.Zero)
-            {
-                Log.Error("输出类型为 Windows应用程序");
-            }
-            else
-            {
-                Log.Error("输出类型为 控制台应用程序");
-            }
-
-            var mainWindowHandle = Process.GetCurrentProcess().MainWindowHandle;
-            if (consoleWindowHandle == mainWindowHandle)
-            {
-                Log.Error("输出类型为 控制台应用程序,主窗口也是控制台窗口");
-            }
-
-            // 先释放当前进程可能关联的控制台
-            //FreeConsole();
-
-
-            // 绑定到 tun2socks 的控制台
-            if (!PInvoke.AttachConsole((uint)process.Id))
-            {
-
-                Log.Verbose("绑定失败");
-                return false;
-            }
-
-            try
-            {
-                // 防止 Ctrl+C 把自己干掉
-                PInvoke.SetConsoleCtrlHandler(null, true);
-
-                // 0 = 当前控制台的整个进程组
-                return PInvoke.GenerateConsoleCtrlEvent(CTRL_C_EVENT, 0);
-            }
-            finally
-            {
-                PInvoke.FreeConsole();
-                PInvoke.SetConsoleCtrlHandler(null, false);
-            }
         }
 
         public static ProcessStartInfo BuildStartInfo(string processPath, string interfaceName, string proxyHost, int proxyPort, string? username = null, string? password = null)
@@ -267,7 +216,7 @@ namespace Netch.Interops
                 }
             }
 
-            Task ReadStreamAsync(StreamReader reader, Action<string> logAction)
+            Task ReadStreamAsync(StreamReader reader)
             {
                 var prefix = "tun2socks";
                 return Task.Run(async () =>
@@ -278,7 +227,6 @@ namespace Netch.Interops
                         while ((line = await reader.ReadLineAsync()) != null)
                         {
                             await WriteLogLineAsync($"[{prefix}] {line}");
-                            //logAction?.Invoke($"[{prefix}] {line}");
                         }
                     }
                     catch (Exception ex)
@@ -288,8 +236,8 @@ namespace Netch.Interops
                     }
                 });
             }
-            var stdoutTask = ReadStreamAsync(p.StandardOutput, Log.Verbose);
-            var stderrTask = ReadStreamAsync(p.StandardError, Log.Verbose);
+            var stdoutTask = ReadStreamAsync(p.StandardOutput);
+            var stderrTask = ReadStreamAsync(p.StandardError);
 
             await Task.WhenAll(stdoutTask, stderrTask);
 

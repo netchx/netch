@@ -77,9 +77,21 @@ namespace RedirectorTester
             aio_dial(NameList.AIO_ADDNAME, "Telegram");
             aio_dial(NameList.AIO_ADDNAME, "NatTypeTester");
 
-            aio_init();
-            Console.ReadLine();
-            aio_free();
+            if (!aio_init())
+            {
+                Console.Error.WriteLine("Redirector initialization failed.");
+                Environment.ExitCode = 1;
+                return;
+            }
+
+            try
+            {
+                Console.ReadLine();
+            }
+            finally
+            {
+                aio_free();
+            }
         }
     }
 }

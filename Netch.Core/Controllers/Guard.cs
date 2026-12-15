@@ -24,14 +24,7 @@ public abstract class Guard
         RedirectOutput = redirectOutput;
         _encoding = encoding;
 
-        var fileName = Path.IsPathRooted(mainFile)
-            ? mainFile
-            : Path.Combine(Global.NetchDir, "bin", mainFile);
-
-        if (!File.Exists(fileName))
-            throw new MessageException(i18N.Translate($"bin\\{mainFile} file not found!"));
-
-        Instance = CreateProcess(fileName);
+        Instance = CreateProcess(ResolveMainFile(mainFile));
     }
 
     protected string LogPath => Path.Combine(Global.NetchDir, $"logging\\{Name}.log");
@@ -55,6 +48,13 @@ public abstract class Guard
         if (_started)
             throw new InvalidOperationException("Cannot change the guarded process after it has started.");
 
+        var fileName = ResolveMainFile(mainFile);
+        Instance.Dispose();
+        Instance = CreateProcess(fileName);
+    }
+
+    private static string ResolveMainFile(string mainFile)
+    {
         var fileName = Path.IsPathRooted(mainFile)
             ? mainFile
             : Path.Combine(Global.NetchDir, "bin", mainFile);
@@ -62,8 +62,7 @@ public abstract class Guard
         if (!File.Exists(fileName))
             throw new MessageException(i18N.Translate($"bin\\{mainFile} file not found!"));
 
-        Instance.Dispose();
-        Instance = CreateProcess(fileName);
+        return fileName;
     }
 
     private Process CreateProcess(string fileName) => new()

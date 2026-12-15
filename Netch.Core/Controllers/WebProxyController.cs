@@ -41,9 +41,13 @@ public sealed class WebProxyController : IModeController
         if (mode is not WebProxyMode webMode)
             throw new InvalidOperationException("Mode must be WebProxyMode.");
 
+        string? customPacTemplate = null;
         try
         {
-            PacScriptBuilder.ValidateMode(webMode, _baseDir);
+            if (webMode is { Strategy: WebProxyStrategy.Pac, PacPreset: PacRulePreset.CustomScript })
+                customPacTemplate = PacScriptBuilder.BuildPacScript(webMode, baseDir: _baseDir);
+            else
+                PacScriptBuilder.ValidateMode(webMode, _baseDir);
         }
         catch (InvalidDataException ex)
         {
@@ -83,16 +87,16 @@ public sealed class WebProxyController : IModeController
             }
 
             case WebProxyStrategy.Pac:
-                return StartPacAsync(webMode, mixedPort);
+                return StartPacAsync(webMode, mixedPort, customPacTemplate);
 
             default:
                 throw new ArgumentOutOfRangeException(nameof(mode), "Unsupported web proxy strategy.");
         }
     }
 
-    private async Task StartPacAsync(WebProxyMode webMode, ushort mixedPort)
+    private async Task StartPacAsync(WebProxyMode webMode, ushort mixedPort, string? pacTemplate)
     {
-        var pacTemplate = PacScriptBuilder.BuildPacScript(webMode, "__PROXY__", _baseDir);
+        pacTemplate ??= PacScriptBuilder.BuildPacScript(webMode, baseDir: _baseDir);
         var pacServer = new PacHttpServer();
         pacServer.Start(pacTemplate, mixedPort, Global.Settings.LocalAddress, Global.Settings.WebProxy.PacPort);
         _pacServer = pacServer;

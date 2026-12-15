@@ -161,17 +161,3 @@ bool IocpPool::Associate(HANDLE handle)
 	ReleaseActivePort();
 	return true;
 }
-
-bool IocpPool::Post(IocpOperation* op, DWORD bytes)
-{
-	if (op == nullptr)
-		return false;
-
-	const HANDLE port = AcquireActivePort();
-	if (port == NULL)
-		return false;
-
-	const bool ok = PostQueuedCompletionStatus(port, bytes, 0, &op->overlapped) != FALSE;
-	ReleaseActivePort();
-	return ok;
-}

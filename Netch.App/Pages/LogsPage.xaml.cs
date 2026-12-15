@@ -237,10 +237,12 @@ public sealed partial class LogsPage : Page
     private void Filter()
     {
         var source = _source.SelectedIndex <= 0 ? null : Sources[_source.SelectedIndex - 1];
+        var severity = _severity.SelectedIndex;
+        var query = _filter.Text;
         var next = _lines.Values.SelectMany(lines => lines)
-            .Where(line => line.Level >= _severity.SelectedIndex &&
+            .Where(line => line.Level >= severity &&
                            (source == null || line.Source.Equals(source, StringComparison.OrdinalIgnoreCase)) &&
-                           line.ToString().Contains(_filter.Text, StringComparison.OrdinalIgnoreCase))
+                           (query.Length == 0 || line.ToString().Contains(query, StringComparison.OrdinalIgnoreCase)))
             .OrderBy(line => line.Time, StringComparer.Ordinal).TakeLast(2000).ToArray();
         if (_previous != null && _previous.SequenceEqual(next))
         {

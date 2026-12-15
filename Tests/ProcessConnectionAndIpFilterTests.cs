@@ -4,6 +4,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Net;
+using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
 using System.Threading.Tasks;
@@ -35,6 +36,137 @@ public class ProcessConnectionAndIpFilterTests
         Assert.IsFalse(IsBypassed(@"D:\Apps\Netch\bin_backup\game.exe"));
         Assert.IsFalse(IsBypassed(@"D:\Cores\other.exe"));
         Assert.IsFalse(IsBypassed(@"D:\Cores\mihomo.exe.old"));
+    }
+
+    [TestMethod]
+    public void ProcessRuleEscapingOnlyQuotesNativeRegexMetacharacters()
+    {
+        Assert.AreEqual(@"C:\\游戏 1#\\a\*\+\?\|\{\}\[\]\(\)\^\$\.exe", @"C:\游戏 1#\a*+?|{}[]()^$.exe".ToRegexString());
+        Assert.AreEqual("", "".ToRegexString());
+    }
+
+    [TestMethod]
+    public void FillingRouteKeepsTheTemplateAndExplicitZeroMetric()
+    {
+        var template = NetRoute.TemplateBuilder("192.0.2.1", 42, 7);
+        var first = template.FillTemplate("192.0.2.0", 24);
+        var second = template.FillTemplate("198.51.100.0", 25, 0);
+        Assert.AreEqual(1, first.Metric);
+        Assert.AreEqual("192.0.2.0", first.Network);
+        Assert.AreEqual(0, second.Metric);
+        Assert.AreEqual((byte)25, second.Cidr);
+        Assert.AreEqual(42, second.InterfaceIndex);
+        Assert.AreEqual(template.Gateway, second.Gateway);
+        Assert.AreEqual(7, template.Metric);
+        Assert.IsNull(template.Network);
+    }
+
+    [TestMethod]
+    public void NativeJsonRetriesExactFitAndGrowthThenReusesTheLastSuccessfulSize()
+    {
+        var capacity = 0;
+        var calls = 0;
+        string json = "";
+        int Read(byte[] buffer, int size)
+        {
+            Assert.AreEqual(buffer.Length, size);
+            if (++calls == 1)
+                return size;
+            if (calls == 2)
+            {
+                json = "{\"name\":\"游戏🎮\",\"detail\":\"" + new string('x', size) + "\"}";
+                return Encoding.UTF8.GetByteCount(json);
+            }
+            var written = Encoding.UTF8.GetBytes(json, buffer);
+            buffer[written] = 0;
+            return written;
+        }
+
+        var first = Netch.Interops.Redirector.ReadJsonUtf8(Read, ref capacity);
+        Assert.AreEqual(3, calls);
+        Assert.AreEqual(json, first);
+        Assert.AreEqual(json, Netch.Interops.Redirector.ReadJsonUtf8(Read, ref capacity));
+        Assert.AreEqual(4, calls);
+    }
+
+    [TestMethod]
+    public void NativeJsonBoundsRetriesAndKeepsConcurrentBuffersSeparate()
+    {
+        var capacity = 0;
+        var calls = 0;
+        Assert.AreEqual("", Netch.Interops.Redirector.ReadJsonUtf8((_, size) => { calls++; return size; }, ref capacity));
+        Assert.AreEqual(5, calls);
+        Assert.AreEqual("", Netch.Interops.Redirector.ReadJsonUtf8((_, _) => -1, ref capacity));
+        Assert.AreEqual("", Netch.Interops.Redirector.ReadJsonUtf8((_, _) => 0, ref capacity));
+
+        var outer = Netch.Interops.Redirector.ReadJsonUtf8((first, _) =>
+        {
+            first[0] = (byte)'1';
+            var nested = Netch.Interops.Redirector.ReadJsonUtf8((second, _) =>
+            {
+                Assert.AreNotSame(first, second);
+                second[0] = (byte)'2';
+                return 1;
+            }, ref capacity);
+            Assert.AreEqual("2", nested);
+            return 1;
+        }, ref capacity);
+        Assert.AreEqual("1", outer);
+    }
+
+    [TestMethod]
+    public void ConnectionEventCountTracksEvictionAndClearWithoutChangingSnapshots()
+    {
+        var tracker = new ConnectionTrackerService();
+        Assert.AreEqual(0, tracker.EventCount);
+        tracker.IngestEvents(new ProcessConnectionEventBatch
+        {
+            Events = Enumerable.Range(1, 5001).Select(i => new ProcessConnectionEvent { Seq = (ulong)i }).ToList()
+        }, writeToFileLog: false);
+        var snapshot = tracker.GetEventSnapshot(out var sequence);
+        Assert.AreEqual(5001UL, sequence);
+        Assert.AreEqual(5000, tracker.EventCount);
+        Assert.AreEqual(2UL, snapshot[0].Seq);
+        tracker.ClearEvents();
+        Assert.AreEqual(0, tracker.EventCount);
+        Assert.HasCount(5000, snapshot);
+        Assert.IsEmpty(tracker.GetEventSnapshot(out var clearedThrough));
+        Assert.AreEqual(sequence, clearedThrough);
+        var added = tracker.IngestEvents(new ProcessConnectionEventBatch { Events = [new()] }, writeToFileLog: false);
+        Assert.IsTrue(added.Single().Seq > clearedThrough);
+    }
+
+    [TestMethod]
+    public void EditorNormalizesEachIpListIndependentlyAndReportsAllErrorsInOrder()
+    {
+        var (handle, bypass) = NFController.NormalizeIpRules(
+            ["192.0.2.4/24", "[::ffff:192.0.2.1]", "192.0.2.9/24", "192.0.2.1"],
+            ["192.0.2.2/24", "2001:db8::5/64", "2001:DB8::/64"]);
+        CollectionAssert.AreEqual(new[] { "192.0.2.0/24", "192.0.2.1/32" }, handle);
+        CollectionAssert.AreEqual(new[] { "192.0.2.0/24", "2001:db8::/64" }, bypass);
+
+        var error = Assert.ThrowsExactly<InvalidDataException>(() => NFController.NormalizeIpRules(
+            ["bad", "127.0.0.1", "::/129"], ["bad", "192.0.2.1/33"]));
+        Assert.AreEqual(NFController.GenerateInvalidIpRulesMessage(["bad", "::/129", "bad", "192.0.2.1/33"]), error.Message);
+    }
+
+    [TestMethod]
+    public void TunRoutesKeepHostBitsAndRequireExplicitValidPrefixes()
+    {
+        foreach (var rule in new[] { "192.0.2.1/0", "192.0.2.1/32", "2001:db8::1/64", "::/0", "::ffff:192.0.2.1/128" })
+        {
+            Assert.IsTrue(RouteUtils.TryParseRoute(rule, out var address, out var prefix), rule);
+            Assert.IsTrue(RouteUtils.TryParseIPNetwork(rule, out var network, out var cidr));
+            Assert.AreEqual(IPAddress.Parse(rule.Split('/')[0]), address);
+            Assert.AreEqual(address.ToString(), network);
+            Assert.AreEqual(int.Parse(rule.Split('/')[1]), prefix);
+            Assert.AreEqual(prefix, cidr);
+        }
+        foreach (var rule in new[] { "", "::", "127.0.0.1", "/24", "192.0.2.1/33", "::/129", "::/ 1", "::/1/2", "::/-1" })
+        {
+            Assert.IsFalse(RouteUtils.TryParseIPNetwork(rule, out var network, out _), rule);
+            Assert.IsNull(network);
+        }
     }
 
     [TestMethod]
@@ -206,6 +338,44 @@ public class ProcessConnectionAndIpFilterTests
         {
             File.Delete(tempLog);
         }
+    }
+
+    [TestMethod]
+    public void IncrementalLogFilterMergesOnlyConsecutiveVisibleEventsAcrossBatches()
+    {
+        static ProcessConnectionEvent Entry(ulong seq, string action = "DNS_PROXY", string process = "game.exe", uint pid = 1) =>
+            new() { Seq = seq, Action = action, ProcessName = process, Pid = pid };
+
+        var filter = new ConnectionTrackerService.EventFilter(@" ^GAME\.exe$ ", useRegex: true);
+        var first = Entry(1);
+        ProcessConnectionEvent[] next = [Entry(2, "DIRECT"), Entry(3, process: "other.exe"), Entry(4), Entry(5, pid: 2), Entry(6)];
+        next[2].RuleSource = "IP.Handle";
+        var appended = filter.Match(next, "proxy", true, first).ToArray();
+        CollectionAssert.AreEqual(new[] { (next[2], true), (next[3], false), (next[4], false) }, appended);
+        Assert.IsFalse(filter.Match(next, "PROXY", false, first).Any(row => row.Merge));
+
+        var full = filter.Filter([first, .. next], "PROXY", true);
+        Assert.HasCount(3, full);
+        Assert.AreEqual(new FilteredConnectionEventRow(next[2], 2), full[0]);
+        Assert.AreEqual(new FilteredConnectionEventRow(next[3], 1), full[1]);
+        Assert.AreEqual(new FilteredConnectionEventRow(next[4], 1), full[2]);
+        Assert.AreSame(next[0], filter.Filter(next, "BYPASS", true).Single().Event);
+    }
+
+    [TestMethod]
+    public void LogFilterPreservesTextOnlyFieldsAndRejectsInvalidRegexOnAppend()
+    {
+        var ev = new ProcessConnectionEvent { Pid = 4242, ParentName = "launcher", RuleSource = "Overlay" };
+        foreach (var term in new[] { "4242", "LAUNCHER", "overlay" })
+        {
+            Assert.IsTrue(new ConnectionTrackerService.EventFilter(term, false).Match([ev], "ALL", false).Any());
+            Assert.IsFalse(new ConnectionTrackerService.EventFilter(term, true).Match([ev], "ALL", false).Any());
+        }
+
+        var invalid = new ConnectionTrackerService.EventFilter("[", true);
+        Assert.IsNotNull(invalid.RegexError);
+        Assert.IsEmpty(invalid.Filter([ev], null, true));
+        Assert.IsFalse(invalid.Match([ev], "ALL", true, ev).Any());
     }
 
     [TestMethod]

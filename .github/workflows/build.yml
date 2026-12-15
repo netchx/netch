@@ -27,7 +27,9 @@ jobs:
       - name: Cache Other
         uses: actions/cache@v6.1.0
         with:
-          key: Netch-windows-2025-Other-${{ hashFiles('Other/cores.psd1', 'Other/build.ps1', 'Other/clean.ps1') }}
+          key: Netch-windows-2025-Other-${{ hashFiles('build.ps1', 'Other/build.ps1', 'Other/clean.ps1') }}-${{ hashFiles('Other/cores.psd1') }}
+          restore-keys: |
+            Netch-windows-2025-Other-${{ hashFiles('build.ps1', 'Other/build.ps1', 'Other/clean.ps1') }}-
           path: |
             .\Other\release
 
@@ -51,9 +53,10 @@ jobs:
       - name: Build
         shell: pwsh
         run: |
-          .\build.ps1 -Configuration Release -OutputPath release -UseCache
+          $assets = @{}
+          .\build.ps1 -Configuration Release -OutputPath release -UseCache -DownloadedAssets $assets
           if ($LASTEXITCODE -ne 0) { throw 'WinUI self-contained build failed.' }
-          .\build.ps1 -Configuration Release -OutputPath artifacts/release-framework-dependent -SelfContained $false -UseCache
+          .\build.ps1 -Configuration Release -OutputPath artifacts/release-framework-dependent -SelfContained $false -UseCache -DownloadedAssets $assets
           if ($LASTEXITCODE -ne 0) { throw 'WinUI framework-dependent build failed.' }
 
       - name: Build RedirectorTester

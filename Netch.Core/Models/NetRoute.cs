@@ -53,11 +53,11 @@ public struct NetRoute
 
     public NetRoute FillTemplate(string network, byte cidr, int? metric = null)
     {
-        var o = (NetRoute)MemberwiseClone();
+        var o = this;
         o.Network = network;
         o.Cidr = cidr;
         //about why metric cannot be ZERO :) https://docs.microsoft.com/en-us/windows-server/administration/windows-commands/route_ws2008
-        o.Metric = (int)(metric == null ? 1 : metric);
+        o.Metric = metric ?? 1;
 
         return o;
     }

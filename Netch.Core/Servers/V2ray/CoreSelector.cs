@@ -15,10 +15,8 @@ public static class CoreSelector
         ExternalCli
     }
 
-    internal static CoreKind SelectCore(Server server, Subscription? importing = null)
-    {
-        return ResolveProbeCore(server, importing).Kind;
-    }
+    internal static CoreKind SelectCore(Server server, Subscription? importing = null, XhttpOptions? xhttp = null) =>
+        ResolveProbeCore(server, importing, xhttp).Kind;
 
     public static string GetCoreDisplayName(Server server)
     {
@@ -37,7 +35,8 @@ public static class CoreSelector
         };
     }
 
-    internal static (CoreKind Kind, string? CustomExecutablePath) ResolveProbeCore(Server server, Subscription? importing = null)
+    internal static (CoreKind Kind, string? CustomExecutablePath) ResolveProbeCore(
+        Server server, Subscription? importing = null, XhttpOptions? xhttp = null)
     {
         if (server.ConfigType == EConfigType.ExternalCli)
             return (CoreKind.ExternalCli, null);
@@ -54,13 +53,13 @@ public static class CoreSelector
             return (kind, CustomCoreHelper.NormalizeExecutableInput(customCore.ExecutablePath));
         }
 
-        return (SelectBuiltInCore(server), null);
+        return (SelectBuiltInCore(server, xhttp), null);
     }
 
-    private static CoreKind SelectBuiltInCore(Server server)
+    private static CoreKind SelectBuiltInCore(Server server, XhttpOptions? xhttp = null)
     {
         if (UsesXhttp(server))
-            return CanUseMihomoXhttp(server) ? CoreKind.Mihomo : CoreKind.Xray;
+            return CanUseMihomoXhttp(server, xhttp) ? CoreKind.Mihomo : CoreKind.Xray;
 
         return UsesSingbox(server) ? CoreKind.Singbox : CoreKind.Mihomo;
     }
@@ -88,7 +87,7 @@ public static class CoreSelector
             };
         }
 
-        return SelectCore(server) switch
+        return SelectBuiltInCore(server) switch
         {
             CoreKind.Xray => new XrayController(),
             CoreKind.Singbox => new SingboxController(),
@@ -96,11 +95,11 @@ public static class CoreSelector
         };
     }
 
-    private static bool CanUseMihomoXhttp(Server server)
+    private static bool CanUseMihomoXhttp(Server server, XhttpOptions? xhttp)
     {
         return server.ConfigType == EConfigType.VLESS &&
             (server.Extra.IsNullOrWhiteSpace() || server.Extra.Trim() == "{}" ||
-                server.ProtoExtra.PreferMihomoXhttp && XhttpOptions.Read(server.Extra).Mihomo != null) &&
+                server.ProtoExtra.PreferMihomoXhttp && (xhttp ?? XhttpOptions.ForServer(server))?.Mihomo != null) &&
             (server.HeaderType is null or "" or "none" || Constants.XhttpMode.Contains(server.HeaderType)) &&
             server.StreamSecurity?.Trim().ToLowerInvariant() is null or "" or "none" or "tls" &&
             server.Cert.IsNullOrEmpty() && server.CertSha.IsNullOrEmpty() &&

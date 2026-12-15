@@ -123,15 +123,6 @@ public sealed class SingboxController : Guard, IServerController
     }
 
     internal static Dictionary<string, object?> BuildBatchProbeConfig(
-        IReadOnlyList<(string Tag, Server Server, Dictionary<string, object?> Proxy)> entries,
-        ushort listenPort,
-        string secret)
-    {
-        var built = entries.Select(e => (e.Tag, e.Server, (IReadOnlyList<Dictionary<string, object?>>)[e.Proxy])).ToList();
-        return BuildBatchProbeConfig(built, listenPort, secret);
-    }
-
-    internal static Dictionary<string, object?> BuildBatchProbeConfig(
         IReadOnlyList<(string Tag, Server Server, IReadOnlyList<Dictionary<string, object?>> Outbounds)> entries,
         ushort listenPort,
         string secret)
@@ -227,7 +218,7 @@ public sealed class SingboxController : Guard, IServerController
                 ["server"] = dialAddress,
                 ["server_port"] = server.Port,
                 ["version"] = version,
-                ["tls"] = BuildTls(server, fallbackToAddress: true)
+                ["tls"] = BuildTls(server)
             };
             if (version >= 2 && extra.ShadowTlsPassword.IsNotEmpty())
                 shadowTlsOutbound["password"] = extra.ShadowTlsPassword;
@@ -597,7 +588,7 @@ public sealed class SingboxController : Guard, IServerController
             throw new MessageException(i18N.Translate("This Hysteria2 Realm configuration is missing separate credentials required by sing-box."));
     }
 
-    private static Dictionary<string, object?>? BuildTls(Server server, bool fallbackToAddress = false)
+    private static Dictionary<string, object?>? BuildTls(Server server)
     {
         var security = server.StreamSecurity?.Trim().ToLowerInvariant();
         var reality = security == Constants.StreamSecurityReality;
@@ -624,7 +615,7 @@ public sealed class SingboxController : Guard, IServerController
         var tls = new Dictionary<string, object?>
         {
             ["enabled"] = true,
-            ["server_name"] = server.Sni.IsNotEmpty() ? server.Sni : host ?? (fallbackToAddress ? server.Address : server.Address)
+            ["server_name"] = server.Sni.IsNotEmpty() ? server.Sni : host ?? server.Address
         };
         if (certs.Count > 0) tls["certificate"] = certs;
         if (server.ConfigType == EConfigType.Naive)

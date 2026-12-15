@@ -19,11 +19,6 @@ WINDOW_STYLE
 
 // Kernel32.dll
 AllocConsole
-GetConsoleWindow
-AttachConsole
-FreeConsole
-GenerateConsoleCtrlEvent
-SetConsoleCtrlHandler
 GlobalFree
 IsWow64Process2
 IMAGE_FILE_MACHINE

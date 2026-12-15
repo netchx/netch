@@ -119,12 +119,11 @@ internal static partial class Downloads
     public static int PendingCount =>
         Rules.Count + Cores.Count(core => AvailableCore(core) != null) + (IsAppUpdateAvailable ? 1 : 0) + PendingPacCount;
     private static bool _proxyChannelBlocked;
-    private static readonly Dictionary<CorePackage, DateTime> CoreChecked = [];
     private static readonly object CacheLock = new();
     private static readonly UpdateCacheStore CacheStore = new(Path.Combine(Configuration.DataDirectoryFullName, "update-cache.json"));
     private static UpdateCacheState _cache = new();
     private static bool _cacheLoaded;
-    private sealed record ApiFetchResult(string? Body, bool FromCache, bool NotModified, string? RateLimitError);
+    private sealed record ApiFetchResult(string? Body, string? RateLimitError);
     private static string HistoryPath => Path.Combine(Configuration.DataDirectoryFullName, "downloads.json");
     private static string BaseRulesPath => Path.Combine(ModeService.Instance.ModeDirectoryFullName, ModeService.ManifestFileName);
     private static string PacManifestPath => Path.Combine(PacRuleService.GetUserRuleDirectory(), ModeService.ManifestFileName);
@@ -191,16 +190,11 @@ internal static partial class Downloads
             {
                 var restored = new List<UpdateChoice>();
                 if (_cache.CoreLatest.TryGetValue(core.Name, out var latestEntry))
-                {
                     restored.Add(FromCachedEntry(latestEntry));
-                    CoreChecked[core] = latestEntry.CheckedAtUtc.LocalDateTime;
-                }
                 if (_cache.CoreHistory.TryGetValue(core.Name, out var history))
                 {
                     foreach (var entry in history.Entries)
                         restored.Add(FromCachedEntry(entry));
-                    if (!CoreChecked.ContainsKey(core))
-                        CoreChecked[core] = history.FetchedAtUtc.LocalDateTime;
                 }
                 if (restored.Count > 0)
                     Versions[core] = MergeChoices(restored);
@@ -244,8 +238,7 @@ internal static partial class Downloads
 
     public static async Task CheckOnStartupAsync()
     {
-        EnsureCacheLoaded();
-        await PopulateInstalledAsync();
+        var startupProbes = await PopulateInstalledAsync();
 
         DateTimeOffset? lastAuto;
         lock (CacheLock)
@@ -257,12 +250,12 @@ internal static partial class Downloads
         if (Global.Settings.DownloadChannel == DownloadChannel.Proxy && MainController.Socks5Server == null)
             return;
 
-        await CheckAsync(isAuto: true);
+        await CheckAsync(startupProbes);
     }
 
-    public static Task CheckAsync() => CheckAsync(isAuto: false);
+    public static Task CheckAsync() => CheckAsync(null);
 
-    public static async Task CheckAsync(bool isAuto)
+    private static async Task CheckAsync(CorePackage[]? startupProbes)
     {
         EnsureCacheLoaded();
         if (Checking || Applying)
@@ -285,7 +278,10 @@ internal static partial class Downloads
 
             var results = await Task.WhenAll(Cores.Select(async core =>
             {
-                var version = await ReadVersionAsync(core);
+                // Only successful reads from this startup can skip a fresh probe.
+                var version = startupProbes?.Contains(core) == true && Installed.TryGetValue(core, out var installed) && installed.Length > 0
+                    ? installed
+                    : await ReadVersionAsync(core);
                 try { return (Core: core, Version: version, Result: await FetchCoreAsync(core), Error: (string?)null); }
                 catch (Exception e) { return (Core: core, Version: version, Result: ((List<UpdateChoice>? Choices, string? Warning)?)null, Error: (string?)e.Message); }
             }));
@@ -297,7 +293,6 @@ internal static partial class Downloads
                 if (result.Result is { Choices: { } choices })
                 {
                     Versions[result.Core] = choices;
-                    CoreChecked[result.Core] = DateTime.Now;
                     var latestStable = choices.FirstOrDefault(c => !c.Prerelease);
                     if (latestStable != null)
                     {
@@ -329,7 +324,7 @@ internal static partial class Downloads
                 }
                 SaveCache();
             }
-            else if (isAuto && IsApiRateLimited)
+            else if (startupProbes != null && IsApiRateLimited)
             {
                 lock (CacheLock)
                     _cache.LastAutoCheckUtc = nowUtc;
@@ -636,11 +631,11 @@ internal static partial class Downloads
             && IsNewer(latest.Version, installed) ? latest : null;
     }
 
-    public static async Task PopulateInstalledAsync()
+    public static async Task<CorePackage[]> PopulateInstalledAsync()
     {
         EnsureCacheLoaded();
         if (Checking || Applying)
-            return;
+            return [];
 
         Checking = true;
         try
@@ -651,6 +646,7 @@ internal static partial class Downloads
             var values = await Task.WhenAll(pending.Select(ReadVersionAsync));
             for (var i = 0; i < pending.Length; i++)
                 Installed[pending[i]] = values[i];
+            return pending;
         }
         finally
         {
@@ -988,7 +984,7 @@ internal static partial class Downloads
             _cache.ApiResponses.TryGetValue(url, out cached);
 
         if (IsApiRateLimited)
-            return new ApiFetchResult(cached?.Body, FromCache: cached != null, NotModified: false, FormatRateLimitError());
+            return new ApiFetchResult(cached?.Body, FormatRateLimitError());
 
         using var client = CreateClient(isGitHubApi: true);
         using var request = new HttpRequestMessage(HttpMethod.Get, Request(url));
@@ -1012,13 +1008,13 @@ internal static partial class Downloads
             lock (CacheLock)
                 cached.FetchedAtUtc = nowUtc;
             SaveCache();
-            return new ApiFetchResult(cached.Body, FromCache: true, NotModified: true, null);
+            return new ApiFetchResult(cached.Body, null);
         }
 
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
         {
             var err = FormatRateLimitError() ?? $"GitHub API rate limit reached (HTTP {(int)response.StatusCode}).";
-            return new ApiFetchResult(cached?.Body, FromCache: cached != null, NotModified: false, err);
+            return new ApiFetchResult(cached?.Body, err);
         }
 
         response.EnsureSuccessStatusCode();
@@ -1041,7 +1037,7 @@ internal static partial class Downloads
             };
         }
         SaveCache();
-        return new ApiFetchResult(body, FromCache: false, NotModified: false, null);
+        return new ApiFetchResult(body, null);
     }
 
     private static HttpClient CreateClient(bool isGitHubApi = false)

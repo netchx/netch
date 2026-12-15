@@ -259,15 +259,16 @@ public sealed partial class SceneEditorViewModel : ObservableObject
 
         var groups = new List<NodeOptionGroup>();
         var subGroups = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var bySubscription = filtered.Where(n => n.IsSubscription)
+            .ToLookup(n => n.GroupKey, StringComparer.OrdinalIgnoreCase);
         foreach (var sub in Global.Settings.Subscription)
         {
             var remark = NodeGroupHelper.NormalizeGroup(sub.Remark);
             if (NodeGroupHelper.IsManualGroup(remark) || !subGroups.Add(remark))
                 continue;
 
-            var items = filtered.Where(n => n.IsSubscription && NodeGroupHelper.GroupEquals(n.GroupKey, remark)).ToArray();
-            if (items.Length > 0)
-                groups.Add(new NodeOptionGroup(remark, remark, items));
+            if (bySubscription.Contains(remark))
+                groups.Add(new NodeOptionGroup(remark, remark, bySubscription[remark]));
         }
 
         foreach (var imported in filtered

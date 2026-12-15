@@ -1,12 +1,13 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Netch.Models;
 using Netch.Servers;
 
 namespace Netch.Utils;
 
 // Keep a single editable Xray "extra" object. Only translate fields with a Mihomo equivalent.
-internal readonly record struct XhttpOptions(Dictionary<string, object>? Mihomo, bool Xray)
+internal readonly record struct XhttpOptions(Dictionary<string, object>? Mihomo, bool Xray, JsonElement? Extra = null)
 {
     internal static readonly (string Native, string Json)[] ReuseRanges =
     [
@@ -106,7 +107,11 @@ internal readonly record struct XhttpOptions(Dictionary<string, object>? Mihomo,
         "serverMaxHeaderBytes", "xmux", "downloadSettings", "h2Params"
     };
 
-    internal static XhttpOptions Read(string? extra, string? mode = null)
+    // A single selection/build owns the translated options. Never attach them to an editable node.
+    internal static XhttpOptions? ForServer(Server server) =>
+        CoreSelector.UsesXhttp(server) ? Read(server.Extra, server.HeaderType) : null;
+
+    private static XhttpOptions Read(string? extra, string? mode)
     {
         var options = new Dictionary<string, object>();
         if (string.IsNullOrWhiteSpace(extra)) return new(options, true);
@@ -116,10 +121,10 @@ internal readonly record struct XhttpOptions(Dictionary<string, object>? Mihomo,
         (int Min, int Max) sessionLength = default;
         try
         {
-            using var doc = JsonDocument.Parse(extra, new JsonDocumentOptions { AllowDuplicateProperties = false });
-            if (doc.RootElement.ValueKind != JsonValueKind.Object) return default;
+            var root = JsonElement.Parse(extra, new JsonDocumentOptions { AllowDuplicateProperties = false });
+            if (root.ValueKind != JsonValueKind.Object) return default;
             var seen = new HashSet<string>();
-            foreach (var prop in doc.RootElement.EnumerateObject())
+            foreach (var prop in root.EnumerateObject())
             {
                 var value = prop.Value;
                 if (value.ValueKind == JsonValueKind.Null) continue;
@@ -165,7 +170,7 @@ internal readonly record struct XhttpOptions(Dictionary<string, object>? Mihomo,
                         break;
                 }
             }
-            return new(mihomo ? options : null, xray && ValidSessionIds(sessionTable, sessionLength));
+            return new(mihomo ? options : null, xray && ValidSessionIds(sessionTable, sessionLength), root);
         }
         catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException)
         {

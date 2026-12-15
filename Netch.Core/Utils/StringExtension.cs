@@ -63,11 +63,11 @@ public static class StringExtension
 
     public static string ToRegexString(this string value)
     {
-        var sb = new StringBuilder();
+        const string escapeCharacters = @"\*+?|{}[]()^$.";
+        var sb = new StringBuilder(value.Length);
         foreach (var t in value)
         {
-            var escapeCharacters = new[] { '\\', '*', '+', '?', '|', '{', '}', '[', ']', '(', ')', '^', '$', '.' };
-            if (escapeCharacters.Any(s => s == t))
+            if (escapeCharacters.Contains(t))
                 sb.Append('\\');
 
             sb.Append(t);

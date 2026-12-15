@@ -73,6 +73,47 @@ public class ClashImport
     }
 
     [TestMethod]
+    [DoNotParallelize]
+    public void ImportCandidatesReuseClashRecognitionAndPreserveGroupNames()
+    {
+        var previous = Netch.Global.Settings;
+        try
+        {
+            Netch.Global.Settings = new Setting
+            {
+                Subscription = [new Subscription { Remark = "clash yaml" }],
+                Server = [new SocksServer { Group = "custom", IsSub = false }]
+            };
+            var issues = new NodeImportIssues();
+            var (nodes, group) = ShareLink.ParseImportCandidates(ShareLink.URLSafeBase64Encode("\uFEFF" + ProxyList), issues);
+            Assert.AreEqual("Clash YAML (2)", group);
+            Assert.HasCount(2, nodes);
+            Assert.AreEqual(3, issues.Skipped);
+
+            const string link = "socks5://127.0.0.1:1080#proxies";
+            const string yaml = "    proxies:\n      - {type: socks5, name: One, server: one.example, port: 1080}";
+            const string inline = """{"proxy-providers":{"local":{"type":"inline","payload":[{"name":"x","type":"http","server":"p.example","port":80}]}}}""";
+            foreach (var input in new[] { link, "\uFEFF# source: https://example.org\n" + yaml, "// note\n" + yaml,
+                         "proxies: broken\n---\n" + inline, "<<: broken\n---\n" + yaml, inline })
+            {
+                foreach (var path in new string[] { null, "none.yaml", "custom.yml" })
+                {
+                    var result = ShareLink.ParseImportCandidates(input, new NodeImportIssues(), path);
+                    Assert.HasCount(1, result.Nodes);
+                    Assert.AreEqual(NodeGroupHelper.ResolveImportGroupName(input, path), result.Group);
+                }
+            }
+            var invalid = ShareLink.ParseImportCandidates("proxies: [\n" + link, new NodeImportIssues(), "custom.yml");
+            Assert.IsEmpty(invalid.Nodes);
+            Assert.AreEqual(Netch.Constants.DefaultGroup, invalid.Group);
+        }
+        finally
+        {
+            Netch.Global.Settings = previous;
+        }
+    }
+
+    [TestMethod]
     public void AnyTlsImportPreservesIdleSessionSettings()
     {
         const string yaml = """
@@ -381,6 +422,28 @@ public class ClashImport
             AppEvents.NotificationRequested -= OnNotify;
             Netch.Global.Settings = previous;
         }
+    }
+
+    [TestMethod]
+    public void NodeGroupCountsPreserveManualNodesAndSameNamedImports()
+    {
+        Server[] nodes =
+        [
+            new SocksServer { Group = " Shared ", IsSub = true },
+            new SocksServer { Group = "shared", IsSub = true },
+            new SocksServer { Group = " SHARED ", IsSub = false },
+            new SocksServer { Group = "zulu", IsSub = false },
+            new SocksServer { Group = "Alpha", IsSub = false },
+            new SocksServer { Group = "alpha", IsSub = false },
+            new SocksServer { Group = " ", IsSub = false },
+            new SocksServer { Group = " none ", IsSub = true }
+        ];
+        var counts = NodeGroupHelper.CountGroups(nodes);
+        Assert.AreEqual(2, counts.Subscriptions["Shared"]);
+        Assert.IsFalse(counts.Subscriptions.ContainsKey("empty"));
+        Assert.AreEqual(2, counts.Manual);
+        CollectionAssert.AreEqual(new[] { ("Alpha", 2), ("SHARED", 1), ("zulu", 1) },
+            counts.Imported.Select(pair => (pair.Key, pair.Value)).ToArray());
     }
 
     [TestMethod]

@@ -66,6 +66,7 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
+        Tray.RegisterHotkeys();
         LoadCards();
         DrawSparkline();
         Session.PropertyChanged += Session_PropertyChanged;
@@ -87,7 +88,6 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
     /// <summary>Rebuilds the wall after scenes were added, removed or edited.</summary>
     private void LoadCards()
     {
-        Tray.RegisterHotkeys();
         Cards.Clear();
         var scenes = SceneService.Scenes.AsEnumerable();
         if (SortByRecent.IsChecked == true)
@@ -318,10 +318,17 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
         if (await ShowDialogAsync(confirm) != ContentDialogResult.Primary)
             return;
 
-        if (Session.ActiveScene == scene && Session.IsRunning)
-            await Session.StopAsync();
+        if (Session.ActiveScene == scene)
+        {
+            if (Session.IsRunning)
+                await Session.StopAsync();
+            // Stopping can be cancelled while deciding what to do with unsaved rules.
+            if (!Session.IsIdle || Session.IsBusy)
+                return;
+        }
 
         SceneService.Scenes.Remove(scene);
+        Tray.RegisterHotkeys();
         LoadCards();
         if (Session.SceneToEdit == scene)
             Session.ClearError();

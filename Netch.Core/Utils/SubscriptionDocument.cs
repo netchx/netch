@@ -1,6 +1,7 @@
 using System.Text;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using Netch.Interfaces;
 using Netch.Models;
 
 namespace Netch.Utils;
@@ -8,8 +9,9 @@ namespace Netch.Utils;
 /// <summary>Unwrap a subscription, then choose a document reader before scanning for standalone links.</summary>
 internal static class SubscriptionDocument
 {
-    internal static List<Server> Read(string text, NodeImportIssues issues, SubscriptionMetadata? metadata)
+    internal static List<Server> Read(string text, NodeImportIssues issues, SubscriptionMetadata? metadata, out bool? isClashYaml)
     {
+        isClashYaml = false;
         text = Unwrap(text, metadata);
         var content = WithoutPreamble(text);
         if (content.Length == 0)
@@ -28,8 +30,15 @@ internal static class SubscriptionDocument
         // Preserve the indentation of the first YAML key.
         var start = text.Length - content.Length;
         while (start > 0 && text[start - 1] is ' ' or '\t') start--;
-        if (!labeledLinks && ClashProxyList.TryParse(text[start..], issues) is { } clash)
+        if (!labeledLinks && ClashProxyList.TryParse(text[start..], issues, out var groupAsClash) is { } clash)
+        {
+            isClashYaml = groupAsClash;
+            // A // preamble is stripped for import but is not a YAML comment for group detection.
+            foreach (var line in text.AsSpan(0, start).EnumerateLines())
+                if (line.TrimStart().StartsWith("//"))
+                    isClashYaml = null;
             return clash;
+        }
 
         // A provider can send real link lists as text/html. Only inspect markup
         // after the structured readers have consumed their own values.
@@ -81,6 +90,8 @@ internal static class SubscriptionDocument
     private static List<Server> ReadLinks(string text, NodeImportIssues issues, bool subscription)
     {
         var nodes = new List<Server>();
+        // The public protocol registry can change between imports.
+        var schemes = new Dictionary<string, IServerUtil?>(StringComparer.OrdinalIgnoreCase);
         var lineNumber = 0;
         foreach (var line in text.GetLines(removeEmptyLines: false))
         {
@@ -109,10 +120,10 @@ internal static class SubscriptionDocument
                 var split = delimiter;
                 while (split > offset && !char.IsWhiteSpace(value[split - 1])) split--;
                 if (split <= offset || !Uri.CheckSchemeName(value[split..delimiter])) continue;
-                ShareLink.ReadUri(value[offset..split].TrimEnd(), nodes, issues, lineNumber, subscription: true);
+                ShareLink.ReadUri(value[offset..split].TrimEnd(), nodes, issues, schemes, lineNumber, subscription: true);
                 offset = split;
             }
-            ShareLink.ReadUri(value[offset..], nodes, issues, lineNumber, subscription || offset > 0);
+            ShareLink.ReadUri(value[offset..], nodes, issues, schemes, lineNumber, subscription || offset > 0);
         }
     }
 

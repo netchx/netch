@@ -88,9 +88,10 @@ public static class V2rayConfigUtils
         return v2rayConfig;
     }
 
-    internal static Outbounds4Ray GenerateOutbound(Server server, string tag = "proxy", string? serverAddress = null)
+    internal static Outbounds4Ray GenerateOutbound(Server server, string tag = "proxy", string? serverAddress = null,
+        XhttpOptions? xhttp = null)
     {
-        TransportCompatibility.EnsureSupported(server, CoreSelector.CoreKind.Xray);
+        xhttp = TransportCompatibility.EnsureSupported(server, CoreSelector.CoreKind.Xray, xhttp);
         var dialAddress = string.IsNullOrWhiteSpace(serverAddress) ? server.Address : serverAddress;
         if (dialAddress != server.Address && TransportCompatibility.RequiresXrayEncryption(server, dialAddress))
             throw new MessageException(i18N.Translate("Xray requires encryption for this server."));
@@ -262,7 +263,7 @@ public static class V2rayConfigUtils
                 throw new MessageException(i18N.TranslateFormat("Xray does not support node type {0}.", server.ConfigType));
         }
 
-        outbound.streamSettings = GenBoundStreamSettings(server, outbound, !string.IsNullOrWhiteSpace(serverAddress));
+        outbound.streamSettings = GenBoundStreamSettings(server, outbound, !string.IsNullOrWhiteSpace(serverAddress), xhttp?.Extra);
         if (server.ProtoExtra.TcpFastOpen == true || server.ProtoExtra.MultiPathTcp == true)
         {
             outbound.streamSettings.sockopt ??= new Sockopt4Ray();
@@ -273,7 +274,8 @@ public static class V2rayConfigUtils
         return outbound;
     }
 
-    private static StreamSettings4Ray GenBoundStreamSettings(Server server, Outbounds4Ray outbound, bool preserveDomainFromAddress = false)
+    private static StreamSettings4Ray GenBoundStreamSettings(Server server, Outbounds4Ray outbound,
+        bool preserveDomainFromAddress, JsonElement? xhttpExtra)
     {
         if (server.EchEnabled && string.IsNullOrWhiteSpace(server.EchConfigList))
             throw new MessageException(i18N.Translate("Xray cannot preserve this custom ECH configuration."));
@@ -480,7 +482,7 @@ public static class V2rayConfigUtils
                     }
                     if (!string.IsNullOrWhiteSpace(server.Extra))
                     {
-                        xhttpSettings.extra = JsonUtils.ParseJson(server.Extra);
+                        xhttpSettings.extra = xhttpExtra is { } root ? JsonObject.Create(root) : JsonUtils.ParseJson(server.Extra);
                     }
 
                     streamSettings.xhttpSettings = xhttpSettings;

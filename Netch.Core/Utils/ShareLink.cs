@@ -1,6 +1,7 @@
 ﻿using System.Text;
 using System.Text.Json;
 using Netch.Enums;
+using Netch.Interfaces;
 using Netch.JsonConverter;
 using Netch.Models;
 using Netch.Servers;
@@ -45,16 +46,24 @@ public static class ShareLink
         ParseCandidates(text, issues, null);
 
     internal static List<Server> ParseCandidates(string text, NodeImportIssues issues, SubscriptionMetadata? metadata) =>
-        SubscriptionDocument.Read(text, issues, metadata);
+        SubscriptionDocument.Read(text, issues, metadata, out _);
 
-    internal static void ReadUri(string text, List<Server> nodes, NodeImportIssues issues, int line, bool subscription)
+    public static (List<Server> Nodes, string Group) ParseImportCandidates(string text, NodeImportIssues issues, string? filePath = null)
+    {
+        var nodes = SubscriptionDocument.Read(text, issues, null, out var isClashYaml);
+        var group = nodes.Count == 0 ? Constants.DefaultGroup : NodeGroupHelper.ResolveImportGroupName(text, filePath, isClashYaml);
+        return (nodes, group);
+    }
+
+    internal static void ReadUri(string text, List<Server> nodes, NodeImportIssues issues,
+        Dictionary<string, IServerUtil?> schemes, int line, bool subscription)
     {
         var protocol = "unknown";
         var skippedBefore = issues.Skipped;
         var countBefore = nodes.Count;
         try
         {
-            var parsed = ParseUri(UnescapeQuerySeparators(text), issues, line, subscription, ref protocol);
+            var parsed = ParseUri(UnescapeQuerySeparators(text), issues, schemes, line, subscription, ref protocol);
             foreach (var node in parsed ?? [])
             {
                 if (node == null) continue;
@@ -79,7 +88,8 @@ public static class ShareLink
         }
     }
 
-    private static IEnumerable<Server>? ParseUri(string text, NodeImportIssues issues, int line, bool subscription, ref string protocol)
+    private static IEnumerable<Server>? ParseUri(string text, NodeImportIssues issues,
+        Dictionary<string, IServerUtil?> schemes, int line, bool subscription, ref string protocol)
     {
         if (text.StartsWith("Netch://", StringComparison.OrdinalIgnoreCase))
         {
@@ -89,8 +99,15 @@ public static class ShareLink
 
         var telegram = text.StartsWith("tg://socks?", StringComparison.OrdinalIgnoreCase) ||
             text.StartsWith("https://t.me/socks?", StringComparison.OrdinalIgnoreCase);
-        var util = telegram ? ServerHelper.GetUtilByTypeName(nameof(EConfigType.SOCKS))
-            : ServerHelper.GetUtilByUriScheme(GetUriScheme(text));
+        IServerUtil? util;
+        if (telegram)
+            util = ServerHelper.GetUtilByTypeName(nameof(EConfigType.SOCKS));
+        else
+        {
+            var scheme = GetUriScheme(text);
+            if (!schemes.TryGetValue(scheme, out util))
+                schemes[scheme] = util = ServerHelper.GetUtilByUriScheme(scheme);
+        }
         if (util == null)
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedProtocol, "scheme", "Unknown URI scheme.");
         protocol = util.TypeName;

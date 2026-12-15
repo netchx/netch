@@ -217,84 +217,45 @@ public static class CoreDelayTester
 
         var secret = Convert.ToHexString(RandomNumberGenerator.GetBytes(12)).ToLowerInvariant();
         var port = AllocateLoopbackPort();
-        var validEntries = new List<(string Tag, Server Server, IPAddress PrimaryIp)>();
-        object? configObject = null;
-
-        switch (coreKind)
+        var validEntries = new List<(string Tag, Server Server, IPAddress PrimaryIp)>(items.Count);
+        var configObject = coreKind switch
         {
-            case CoreSelector.CoreKind.Mihomo:
-            {
-                var built = new List<(string Tag, Dictionary<string, object?> Proxy)>();
-                for (var i = 0; i < items.Count; i++)
-                {
-                    var (server, ip) = items[i];
-                    var tag = $"n{i}";
-                    try
-                    {
-                        var proxy = MihomoConfig.BuildProxy(server, ip.ToString(), tag);
-                        built.Add((tag, proxy));
-                        validEntries.Add((tag, server, ip));
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Debug(ex, "Skipping Mihomo node {Node} during delay test", server);
-                        onResult(server, DelayStatus.Unreachable);
-                    }
-                }
-                if (built.Count > 0)
-                    configObject = MihomoConfig.BuildBatchProbeConfig(built, port, secret);
-                break;
-            }
-            case CoreSelector.CoreKind.Singbox:
-            {
-                var built = new List<(string Tag, Server Server, IReadOnlyList<Dictionary<string, object?>> Outbounds)>();
-                for (var i = 0; i < items.Count; i++)
-                {
-                    var (server, ip) = items[i];
-                    var tag = $"n{i}";
-                    try
-                    {
-                        var outbounds = SingboxController.BuildOutbounds(server, tag, ip.ToString());
-                        built.Add((tag, server, outbounds));
-                        validEntries.Add((tag, server, ip));
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Debug(ex, "Skipping sing-box node {Node} during delay test", server);
-                        onResult(server, DelayStatus.Unreachable);
-                    }
-                }
-                if (built.Count > 0)
-                    configObject = SingboxController.BuildBatchProbeConfig(built, port, secret);
-                break;
-            }
-            case CoreSelector.CoreKind.Xray:
-            {
-                var built = new List<(string Tag, Server Server, Outbounds4Ray Outbound)>();
-                for (var i = 0; i < items.Count; i++)
-                {
-                    var (server, ip) = items[i];
-                    var tag = $"n{i}";
-                    try
-                    {
-                        var outbound = V2rayConfigUtils.GenerateOutbound(server, tag, ip.ToString());
-                        built.Add((tag, server, outbound));
-                        validEntries.Add((tag, server, ip));
-                    }
-                    catch (Exception ex)
-                    {
-                        Log.Debug(ex, "Skipping Xray node {Node} during delay test", server);
-                        onResult(server, DelayStatus.Unreachable);
-                    }
-                }
-                if (built.Count > 0)
-                    configObject = V2rayConfigUtils.GenerateBatchProbeConfig(built, port, secret);
-                break;
-            }
-        }
-
-        if (configObject == null || validEntries.Count == 0)
+            CoreSelector.CoreKind.Mihomo => BuildBatch(
+                static (server, tag, ip) => (tag, MihomoConfig.BuildProxy(server, ip, tag)),
+                MihomoConfig.BuildBatchProbeConfig),
+            CoreSelector.CoreKind.Singbox => BuildBatch(
+                static (server, tag, ip) => (tag, server, SingboxController.BuildOutbounds(server, tag, ip)),
+                SingboxController.BuildBatchProbeConfig),
+            CoreSelector.CoreKind.Xray => BuildBatch(
+                static (server, tag, ip) => (tag, server, V2rayConfigUtils.GenerateOutbound(server, tag, ip)),
+                static (entries, port, secret) => V2rayConfigUtils.GenerateBatchProbeConfig(entries, port, secret)),
+            _ => null
+        };
+        if (configObject == null)
             return;
+
+        object? BuildBatch<T>(Func<Server, string, string, T> buildEntry, Func<IReadOnlyList<T>, ushort, string, object> buildConfig)
+        {
+            var built = new List<T>(items.Count);
+            for (var i = 0; i < items.Count; i++)
+            {
+                var (server, ip) = items[i];
+                var tag = $"n{i}";
+                try
+                {
+                    built.Add(buildEntry(server, tag, ip.ToString()));
+                    validEntries.Add((tag, server, ip));
+                }
+                catch (Exception ex)
+                {
+                    var name = coreKind == CoreSelector.CoreKind.Singbox ? "sing-box" : coreKind.ToString();
+                    Log.Debug(ex, "Skipping {Core:l} node {Node} during delay test", name, server);
+                    onResult(server, DelayStatus.Unreachable);
+                }
+            }
+
+            return built.Count == 0 ? null : buildConfig(built, port, secret);
+        }
 
         var dataDir = Path.Combine(Global.NetchDir, "data");
         var binDir = Path.Combine(Global.NetchDir, "bin");

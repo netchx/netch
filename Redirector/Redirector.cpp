@@ -362,70 +362,28 @@ extern "C" {
 
 		if (!filterIntranet.load())
 		{
-			/* 10.0.0.0/8 */
-			memset(&rule, 0, sizeof(NF_RULE));
-			rule.ip_family = AF_INET;
-			inet_pton(AF_INET, "10.0.0.0", rule.remoteIpAddress);
-			inet_pton(AF_INET, "255.0.0.0", rule.remoteIpAddressMask);
-			rule.filteringFlag = NF_ALLOW;
-			checkRule(nf_addRule(&rule, FALSE));
+			static constexpr pair<const char*, const char*> networks[] = {
+				{ "10.0.0.0", "255.0.0.0" },
+				{ "100.64.0.0", "255.192.0.0" },
+				{ "169.254.0.0", "255.255.0.0" },
+				{ "172.16.0.0", "255.240.0.0" },
+				{ "192.0.0.0", "255.255.255.0" },
+				{ "192.168.0.0", "255.255.0.0" },
+				{ "198.18.0.0", "255.254.0.0" }
+			};
 
-			/* 100.64.0.0/10 */
-			memset(&rule, 0, sizeof(NF_RULE));
-			rule.ip_family = AF_INET;
-			inet_pton(AF_INET, "100.64.0.0", rule.remoteIpAddress);
-			inet_pton(AF_INET, "255.192.0.0", rule.remoteIpAddressMask);
-			rule.filteringFlag = NF_ALLOW;
-			checkRule(nf_addRule(&rule, FALSE));
-
-			/* 169.254.0.0/16 */
-			memset(&rule, 0, sizeof(NF_RULE));
-			rule.ip_family = AF_INET;
-			inet_pton(AF_INET, "169.254.0.0", rule.remoteIpAddress);
-			inet_pton(AF_INET, "255.255.0.0", rule.remoteIpAddressMask);
-			rule.filteringFlag = NF_ALLOW;
-			checkRule(nf_addRule(&rule, FALSE));
-
-			/* 172.16.0.0/12 */
-			memset(&rule, 0, sizeof(NF_RULE));
-			rule.ip_family = AF_INET;
-			inet_pton(AF_INET, "172.16.0.0", rule.remoteIpAddress);
-			inet_pton(AF_INET, "255.240.0.0", rule.remoteIpAddressMask);
-			rule.filteringFlag = NF_ALLOW;
-			checkRule(nf_addRule(&rule, FALSE));
-
-			/* 192.0.0.0/24 */
-			memset(&rule, 0, sizeof(NF_RULE));
-			rule.ip_family = AF_INET;
-			inet_pton(AF_INET, "192.0.0.0", rule.remoteIpAddress);
-			inet_pton(AF_INET, "255.255.255.0", rule.remoteIpAddressMask);
-			rule.filteringFlag = NF_ALLOW;
-			checkRule(nf_addRule(&rule, FALSE));
-
-			/* 192.168.0.0/16 */
-			memset(&rule, 0, sizeof(NF_RULE));
-			rule.ip_family = AF_INET;
-			inet_pton(AF_INET, "192.168.0.0", rule.remoteIpAddress);
-			inet_pton(AF_INET, "255.255.0.0", rule.remoteIpAddressMask);
-			rule.filteringFlag = NF_ALLOW;
-			checkRule(nf_addRule(&rule, FALSE));
-
-			/* 198.18.0.0/15 */
-			memset(&rule, 0, sizeof(NF_RULE));
-			rule.ip_family = AF_INET;
-			inet_pton(AF_INET, "198.18.0.0", rule.remoteIpAddress);
-			inet_pton(AF_INET, "255.254.0.0", rule.remoteIpAddressMask);
-			rule.filteringFlag = NF_ALLOW;
-			checkRule(nf_addRule(&rule, FALSE));
-
-			/* The same networks through IPv4-mapped addresses */
-			checkRule(AllowIPv4Mapped("10.0.0.0", "255.0.0.0"));
-			checkRule(AllowIPv4Mapped("100.64.0.0", "255.192.0.0"));
-			checkRule(AllowIPv4Mapped("169.254.0.0", "255.255.0.0"));
-			checkRule(AllowIPv4Mapped("172.16.0.0", "255.240.0.0"));
-			checkRule(AllowIPv4Mapped("192.0.0.0", "255.255.255.0"));
-			checkRule(AllowIPv4Mapped("192.168.0.0", "255.255.0.0"));
-			checkRule(AllowIPv4Mapped("198.18.0.0", "255.254.0.0"));
+			// Keep all native IPv4 rules ahead of their IPv4-mapped equivalents.
+			for (const auto& [address, mask] : networks)
+			{
+				memset(&rule, 0, sizeof(NF_RULE));
+				rule.ip_family = AF_INET;
+				inet_pton(AF_INET, address, rule.remoteIpAddress);
+				inet_pton(AF_INET, mask, rule.remoteIpAddressMask);
+				rule.filteringFlag = NF_ALLOW;
+				checkRule(nf_addRule(&rule, FALSE));
+			}
+			for (const auto& [address, mask] : networks)
+				checkRule(AllowIPv4Mapped(address, mask));
 
 			/* fe80::/10 (IPv6 link-local) */
 			memset(&rule, 0, sizeof(NF_RULE));

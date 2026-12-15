@@ -153,15 +153,13 @@ public sealed partial class Session : ObservableObject
     {
         ClearError();
         var server = SceneService.FindServer(scene);
-        var modeIds = scene.GetEffectiveModeIds();
-        var missingModeIds = SceneService.FindMissingModeIds(scene);
-        var modes = SceneService.FindModes(scene);
-        if (server == null || modeIds.Count == 0 || missingModeIds.Count > 0)
+        var modes = SceneService.FindModes(scene, out var requestedCount);
+        if (server == null || requestedCount == 0 || modes.Count != requestedCount)
         {
             SceneToEdit = scene;
             ErrorMessage = $"{scene.Name}: " + i18N.Translate(server == null
                 ? "The node of this scene no longer exists. Choose another node."
-                : modeIds.Count <= 1
+                : requestedCount <= 1
                     ? "The mode of this scene no longer exists. Edit the scene to choose another mode."
                     : "One or more modes in this scene no longer exist. Edit the scene to update its modes.");
             return;

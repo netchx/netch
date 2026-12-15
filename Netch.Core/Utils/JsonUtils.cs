@@ -7,8 +7,6 @@ namespace Netch.Utils;
 
 public class JsonUtils
 {
-    private static readonly string _tag = "JsonUtils";
-
     private static readonly JsonSerializerOptions _defaultDeserializeOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -93,54 +91,24 @@ public class JsonUtils
         }
     }
 
-    /// <summary>
-    /// Serialize Object to Json string
-    /// </summary>
-    /// <param name="obj"></param>
-    /// <param name="indented"></param>
-    /// <param name="nullValue"></param>
-    /// <returns></returns>
-    public static string Serialize(object? obj, bool indented = true, bool nullValue = false)
-    {
-        var result = string.Empty;
-        try
-        {
-            if (obj == null)
-            {
-                return result;
-            }
-            var options = nullValue ? _nullValueSerializeOptions : _defaultSerializeOptions;
-            result = JsonSerializer.Serialize(obj, options);
-        }
-        catch (Exception ex)
-        {
-            Log.Error(_tag, ex);
-        }
-        return result;
-    }
+    // Both legacy presets write indented JSON, including when callers pass indented: false.
+    public static string Serialize(object? obj, bool indented = true, bool nullValue = false) =>
+        Serialize(obj, nullValue ? _nullValueSerializeOptions : _defaultSerializeOptions);
 
-    /// <summary>
-    /// Serialize Object to Json string
-    /// </summary>
-    /// <param name="obj"></param>
-    /// <param name="options"></param>
-    /// <returns></returns>
     public static string Serialize(object? obj, JsonSerializerOptions? options)
     {
-        var result = string.Empty;
+        if (obj == null)
+            return string.Empty;
+
         try
         {
-            if (obj == null)
-            {
-                return result;
-            }
-            result = JsonSerializer.Serialize(obj, options ?? _defaultSerializeOptions);
+            return JsonSerializer.Serialize(obj, options ?? _defaultSerializeOptions);
         }
         catch (Exception ex)
         {
-            Log.Error(_tag, ex.ToString());
+            Log.Error("JsonUtils serialization failed ({ExceptionType})", ex.GetType().Name);
+            return string.Empty;
         }
-        return result;
     }
 
     /// <summary>

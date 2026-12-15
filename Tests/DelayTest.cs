@@ -5,10 +5,8 @@ using System.Collections.Generic;
 using System.Diagnostics;
 using System.IO;
 using System.Linq;
-using System.Linq.Expressions;
 using System.Net;
 using System.Net.Sockets;
-using System.Reflection;
 using System.Text;
 using System.Text.Json;
 using System.Threading;
@@ -19,6 +17,7 @@ using Netch.Models;
 using Netch.Servers;
 using Netch.Services;
 using Netch.Utils;
+using CoreKind = Netch.Servers.CoreSelector.CoreKind;
 
 namespace Tests;
 
@@ -293,8 +292,7 @@ public class DelayTest
     [TestMethod]
     public void BatchProbeBuildersHonorResolvedAddressAndPreserveHostAndModel()
     {
-        var buildProxyTypes = new[] { typeof(Server), typeof(string), typeof(string) };
-        var sbWs = (Dictionary<string, object?>)InvokeStatic("Netch.Servers.SingboxController", "BuildProxy", buildProxyTypes,
+        var sbWs = SingboxController.BuildProxy(
             new VMessServer
             {
                 Address = "proxy.example",
@@ -310,7 +308,7 @@ public class DelayTest
         var sbWsHeaders = (Dictionary<string, string>)sbWsTransport["headers"]!;
         Assert.AreEqual("proxy.example", sbWsHeaders["Host"]);
 
-        var sbUpgrade = (Dictionary<string, object?>)InvokeStatic("Netch.Servers.SingboxController", "BuildProxy", buildProxyTypes,
+        var sbUpgrade = SingboxController.BuildProxy(
             new VLESSServer
             {
                 Address = "up.example",
@@ -321,7 +319,7 @@ public class DelayTest
         Assert.AreEqual("5.6.7.8", sbUpgrade["server"]);
         Assert.AreEqual("up.example", ((Dictionary<string, object?>)sbUpgrade["transport"]!)["host"]);
 
-        var sbH2 = (Dictionary<string, object?>)InvokeStatic("Netch.Servers.SingboxController", "BuildProxy", buildProxyTypes,
+        var sbH2 = SingboxController.BuildProxy(
             new TrojanServer
             {
                 Address = "h2.example",
@@ -334,7 +332,6 @@ public class DelayTest
         var sbH2Hosts = (List<string>)((Dictionary<string, object?>)sbH2["transport"]!)["host"]!;
         CollectionAssert.AreEqual(new[] { "h2.example" }, sbH2Hosts);
 
-        var genOutboundTypes = new[] { typeof(Server), typeof(string), typeof(string) };
         var xhttpTlsNode = new VLESSServer
         {
             Address = "xhttp.example",
@@ -343,13 +340,12 @@ public class DelayTest
             Network = "xhttp",
             StreamSecurity = "tls"
         };
-        var xrayXhttpTls = (Outbounds4Ray)InvokeStatic("Netch.Servers.V2rayConfigUtils", "GenerateOutbound", genOutboundTypes,
-            xhttpTlsNode, "n0", "1.2.3.4");
+        var xrayXhttpTls = V2rayConfigUtils.GenerateOutbound(xhttpTlsNode, "n0", "1.2.3.4");
         Assert.AreEqual("1.2.3.4", xrayXhttpTls.settings.vnext![0].address);
         Assert.AreEqual("xhttp.example", xrayXhttpTls.streamSettings.tlsSettings!.serverName);
         Assert.AreEqual("xhttp.example", xrayXhttpTls.streamSettings.xhttpSettings!.host);
 
-        var xrayReality = (Outbounds4Ray)InvokeStatic("Netch.Servers.V2rayConfigUtils", "GenerateOutbound", genOutboundTypes,
+        var xrayReality = V2rayConfigUtils.GenerateOutbound(
             new VLESSServer
             {
                 Address = "real.example",
@@ -371,19 +367,15 @@ public class DelayTest
             AllowInsecure = false,
             ProtoExtra = { VmessSecurity = "auto" }
         };
-        var xrayVmess = (Outbounds4Ray)InvokeStatic("Netch.Servers.V2rayConfigUtils", "GenerateOutbound", genOutboundTypes,
-            vmess, "n2", "3.3.3.3");
+        var xrayVmess = V2rayConfigUtils.GenerateOutbound(vmess, "n2", "3.3.3.3");
         Assert.AreEqual("zero", xrayVmess.settings.vnext![0].users[0].security);
         Assert.AreEqual("auto", vmess.ProtoExtra.VmessSecurity, "GenerateOutbound must not mutate Server model");
 
-        var batchEntries = new List<(string Tag, Server Server, Outbounds4Ray Outbound)> { ("n0", xhttpTlsNode, xrayXhttpTls) };
-        var batchCfg = (Netch.Servers.V2rayConfig)InvokeStatic("Netch.Servers.V2rayConfigUtils", "GenerateBatchProbeConfig",
-            [typeof(IReadOnlyList<(string, Server, Outbounds4Ray)>), typeof(ushort), typeof(string)],
-            batchEntries, (ushort)19090, "sec");
+        var batchCfg = V2rayConfigUtils.GenerateBatchProbeConfig([("n0", xhttpTlsNode, xrayXhttpTls)], 19090, "sec");
         Assert.AreEqual("block", batchCfg.outbounds[0].tag);
         Assert.AreEqual("n0", batchCfg.outbounds[1].tag);
 
-        var stlsOutbounds = (IReadOnlyList<Dictionary<string, object?>>)InvokeStatic("Netch.Servers.SingboxController", "BuildOutbounds", buildProxyTypes,
+        var stlsOutbounds = SingboxController.BuildOutbounds(
             new ShadowTLSServer
             {
                 Address = "stls.example",
@@ -453,7 +445,7 @@ public class DelayTest
     }
 
     [TestMethod]
-    public void BatchProbeConfigsPassCoreSchemaChecks()
+    public async Task BatchProbeConfigsPassCoreSchemaChecks()
     {
         var repoRoot = FindRepoRoot();
         Assert.IsNotNull(repoRoot);
@@ -475,12 +467,10 @@ public class DelayTest
                     ("n5", new ShadowTLSServer { Address = "127.0.0.1", Port = 443, Password = "pw", Sni = "stls.example", ProtoExtra = { SsMethod = "aes-128-gcm", ShadowTlsVersion = 3, ShadowTlsPassword = "hpw" } }, "127.0.0.1"),
                     ("n6", new SSHServer { Address = "127.0.0.1", Port = 22, Username = "root", Password = "pw" }, "127.0.0.1")
                 };
-                var cfg = InvokeStatic("Netch.Servers.MihomoConfig", "BuildBatchProbeConfig",
-                    [typeof(IReadOnlyList<(string, Server, string)>), typeof(ushort), typeof(string)],
-                    entries, (ushort)19081, "secret123");
+                var cfg = MihomoConfig.BuildBatchProbeConfig(entries, 19081, "secret123");
                 var path = Path.Combine(temp.FullName, "mihomo-batch.json");
                 File.WriteAllText(path, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
-                RunSchemaCheck(mihomoExe, $"-t -d \"{temp.FullName}\" -f \"{path}\"", "mihomo batch");
+                await CoreSchemaCheck.RunAsync(mihomoExe, $"-t -d \"{temp.FullName}\" -f \"{path}\"", "mihomo batch");
             }
 
             var singboxExe = FindCoreExe(repoRoot, "sing-box.exe");
@@ -495,12 +485,10 @@ public class DelayTest
                     ("n4", new ShadowTLSServer { Address = "127.0.0.1", Port = 444, Password = "pw", Sni = "v3.example", ProtoExtra = { SsMethod = "aes-128-gcm", ShadowTlsVersion = 3, ShadowTlsPassword = "hpw" } }),
                     ("n5", new SSHServer { Address = "127.0.0.1", Port = 22, Username = "root", Password = "pw", ProtoExtra = { SshClientVersion = "SSH-2.0-OpenSSH_9.6" } })
                 };
-                var cfg = InvokeStatic("Netch.Servers.SingboxController", "BuildBatchProbeConfig",
-                    [typeof(IReadOnlyList<(string, Server)>), typeof(ushort), typeof(string)],
-                    entries, (ushort)19082, "secret123");
+                var cfg = SingboxController.BuildBatchProbeConfig(entries, 19082, "secret123");
                 var path = Path.Combine(temp.FullName, "singbox-batch.json");
                 File.WriteAllText(path, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
-                RunSchemaCheck(singboxExe, $"check -c \"{path}\"", "sing-box batch");
+                await CoreSchemaCheck.RunAsync(singboxExe, $"check -c \"{path}\"", "sing-box batch");
             }
 
             var xrayExe = FindCoreExe(repoRoot, "xray.exe");
@@ -511,12 +499,10 @@ public class DelayTest
                     ("n0", new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "xhttp", HeaderType = "packet-up", StreamSecurity = "tls" }),
                     ("n1", new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "reality", PublicKey = "6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ShortId = "ab" })
                 };
-                var cfg = InvokeStatic("Netch.Servers.V2rayConfigUtils", "GenerateBatchProbeConfig",
-                    [typeof(IReadOnlyList<(string, Server)>), typeof(ushort), typeof(string)],
-                    entries, (ushort)19083, "secret123");
+                var cfg = V2rayConfigUtils.GenerateBatchProbeConfig(entries, 19083, "secret123");
                 var path = Path.Combine(temp.FullName, "xray-batch.json");
                 File.WriteAllText(path, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
-                RunSchemaCheck(xrayExe, $"run -test -c \"{path}\"", "xray batch");
+                await CoreSchemaCheck.RunAsync(xrayExe, $"run -test -c \"{path}\"", "xray batch");
             }
         }
         finally
@@ -549,7 +535,7 @@ public class DelayTest
         // 1. Live Mihomo multi-node IN-USER batch probe
         await VerifyCoreBatchProbeAsync(
             coreExe: mihomoExe,
-            coreKind: "mihomo",
+            coreKind: CoreKind.Mihomo,
             aliveNode: aliveNode,
             deadNode: deadNode,
             validUri: validUri,
@@ -559,7 +545,7 @@ public class DelayTest
         // 2. Live sing-box multi-node auth_user batch probe
         await VerifyCoreBatchProbeAsync(
             coreExe: singboxExe,
-            coreKind: "sing-box",
+            coreKind: CoreKind.Singbox,
             aliveNode: aliveNode,
             deadNode: deadNode,
             validUri: validUri,
@@ -569,7 +555,7 @@ public class DelayTest
         // 3. Live xray multi-node user batch probe
         await VerifyCoreBatchProbeAsync(
             coreExe: xrayExe,
-            coreKind: "xray",
+            coreKind: CoreKind.Xray,
             aliveNode: aliveNode,
             deadNode: deadNode,
             validUri: validUri,
@@ -608,20 +594,6 @@ public class DelayTest
         if (singboxExe == null)
             Assert.Inconclusive("Bundled sing-box.exe not found in repository.");
 
-        var prop = typeof(CoreDelayTester).GetProperty("CoreExecutableResolver", BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("CoreExecutableResolver property not found");
-        var coreKindType = typeof(CoreSelector).GetNestedType("CoreKind", BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("CoreSelector.CoreKind not found");
-        var testBatch = typeof(CoreDelayTester).GetMethod("TestBatchAsync", BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("CoreDelayTester.TestBatchAsync not found");
-
-        var param = Expression.Parameter(coreKindType, "kind");
-        Func<int, string> resolveByInt = kind => kind == 1 ? singboxExe : string.Empty;
-        var resolverDelegate = Expression.Lambda(
-            prop.PropertyType,
-            Expression.Invoke(Expression.Constant(resolveByInt), Expression.Convert(param, typeof(int))),
-            param).Compile();
-
         using var cts = new CancellationTokenSource(TimeSpan.FromSeconds(25));
         await using var httpResponder = new LoopbackHttp204Server();
         await using var socksBackend = new LoopbackSocks5Server();
@@ -631,6 +603,12 @@ public class DelayTest
             ProtoExtra = { Uot = true },
             Remarks = "HealthyUot"
         };
+        // This node fails during config generation, before the MASQUE startup failure triggers bisection.
+        var missingUuid = new VLESSServer
+        {
+            Address = "127.0.0.1", Port = 443, Password = "", ProtoExtra = { PacketEncoding = "none" }
+        };
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(missingUuid));
         var poisonMasque = new MASQUEServer
         {
             Address = "127.0.0.1",
@@ -642,31 +620,25 @@ public class DelayTest
         using var sem = new SemaphoreSlim(4);
         var targets = new List<(Server Server, IPAddress PrimaryIp)>
         {
+            (missingUuid, IPAddress.Loopback),
             (aliveUot, IPAddress.Loopback),
             (poisonMasque, IPAddress.Loopback)
         };
         var validUri = new Uri($"http://127.0.0.1:{httpResponder.Port}/generate_204");
 
-        prop.SetValue(null, resolverDelegate);
+        var resolver = CoreDelayTester.CoreExecutableResolver;
         try
         {
-            var task = (Task)testBatch.Invoke(null, [
-                targets,
-                validUri,
-                2000,
-                false,
-                sem,
-                new Action<Server, int>((s, d) => results[s] = d),
-                cts.Token,
-                null!
-            ])!;
-            await task;
+            CoreDelayTester.CoreExecutableResolver = kind => kind == CoreKind.Singbox ? singboxExe : string.Empty;
+            await CoreDelayTester.TestBatchAsync(targets, validUri, 2000, false, sem,
+                (server, delay) => Assert.IsTrue(results.TryAdd(server, delay), "Duplicate probe result"), cts.Token);
         }
         finally
         {
-            prop.SetValue(null, null);
+            CoreDelayTester.CoreExecutableResolver = resolver;
         }
 
+        Assert.AreEqual(DelayStatus.Unreachable, results[missingUuid]);
         Assert.IsTrue(results.TryGetValue(aliveUot, out var aliveDelay) && DelayStatus.IsValid(aliveDelay),
             $"Expected healthy node in bisected batch to succeed, got {results.GetValueOrDefault(aliveUot, int.MinValue)}");
         Assert.IsTrue(results.TryGetValue(poisonMasque, out var poisonDelay) && poisonDelay == DelayStatus.Unreachable,
@@ -701,9 +673,7 @@ public class DelayTest
     public async Task MihomoBatchProbeDisablesCacheDbAndSucceedsWhileSharedDataCacheIsLocked()
     {
         var sampleSocks = new SocksServer("127.0.0.1", 1080);
-        var buildCfg = InvokeStatic("Netch.Servers.MihomoConfig", "Build",
-            [typeof(Server), typeof(string), typeof(string), typeof(ushort)],
-            sampleSocks, "127.0.0.1", "127.0.0.1", AllocateClosedPort());
+        var buildCfg = MihomoConfig.Build(sampleSocks, "127.0.0.1", "127.0.0.1", AllocateClosedPort());
         using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(buildCfg, Netch.Global.NewCustomJsonSerializerOptions())))
         {
             var profile = doc.RootElement.GetProperty("profile");
@@ -711,10 +681,7 @@ public class DelayTest
             Assert.IsFalse(profile.GetProperty("store-fake-ip").GetBoolean());
         }
 
-        var batchCfg = InvokeStatic("Netch.Servers.MihomoConfig", "BuildBatchProbeConfig",
-            [typeof(IReadOnlyList<(string, Server, string)>), typeof(ushort), typeof(string)],
-            new List<(string, Server, string)> { ("n0", sampleSocks, "127.0.0.1") },
-            AllocateClosedPort(), "secret123");
+        var batchCfg = MihomoConfig.BuildBatchProbeConfig([("n0", sampleSocks, "127.0.0.1")], AllocateClosedPort(), "secret123");
         using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(batchCfg, Netch.Global.NewCustomJsonSerializerOptions())))
         {
             var profile = doc.RootElement.GetProperty("profile");
@@ -734,7 +701,7 @@ public class DelayTest
         {
             var cleanCfgPath = Path.Combine(cleanDir.FullName, "build.json");
             await File.WriteAllTextAsync(cleanCfgPath, JsonSerializer.Serialize(buildCfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
-            RunSchemaCheck(mihomoExe, $"-t -d \"{cleanDir.FullName}\" -f \"{cleanCfgPath}\"", "mihomo build");
+            await CoreSchemaCheck.RunAsync(mihomoExe, $"-t -d \"{cleanDir.FullName}\" -f \"{cleanCfgPath}\"", "mihomo build");
 
             using var cleanProc = new Process
             {
@@ -779,21 +746,6 @@ public class DelayTest
             }
         }
 
-        var prop = typeof(CoreDelayTester).GetProperty("CoreExecutableResolver", BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("CoreExecutableResolver property not found");
-        var coreKindType = typeof(CoreSelector).GetNestedType("CoreKind", BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("CoreSelector.CoreKind not found");
-        var testBatch = typeof(CoreDelayTester).GetMethod("TestBatchAsync", BindingFlags.Static | BindingFlags.NonPublic)
-            ?? throw new InvalidOperationException("CoreDelayTester.TestBatchAsync not found");
-
-        var param = Expression.Parameter(coreKindType, "kind");
-        var mihomoKind = (int)Enum.Parse(coreKindType, "Mihomo");
-        Func<int, string> resolveByInt = kind => kind == mihomoKind ? mihomoExe : string.Empty;
-        var resolverDelegate = Expression.Lambda(
-            prop.PropertyType,
-            Expression.Invoke(Expression.Constant(resolveByInt), Expression.Convert(param, typeof(int))),
-            param).Compile();
-
         var dataDir = Path.Combine(Netch.Global.NetchDir, "data");
         Directory.CreateDirectory(dataDir);
         var cacheDbPath = Path.Combine(dataDir, "cache.db");
@@ -813,6 +765,7 @@ public class DelayTest
         Process? lockProc = null;
         Task? lockOutPump = null;
         Task? lockErrPump = null;
+        var resolver = CoreDelayTester.CoreExecutableResolver;
 
         try
         {
@@ -853,18 +806,8 @@ public class DelayTest
             using var sem = new SemaphoreSlim(16);
             var validUri = new Uri($"http://127.0.0.1:{httpResponder.Port}/generate_204");
 
-            prop.SetValue(null, resolverDelegate);
-            var task = (Task)testBatch.Invoke(null, [
-                targets,
-                validUri,
-                3000,
-                false,
-                sem,
-                new Action<Server, int>((s, d) => results[s] = d),
-                cts.Token,
-                null!
-            ])!;
-            await task;
+            CoreDelayTester.CoreExecutableResolver = kind => kind == CoreKind.Mihomo ? mihomoExe : string.Empty;
+            await CoreDelayTester.TestBatchAsync(targets, validUri, 3000, false, sem, (s, d) => results[s] = d, cts.Token);
 
             Assert.AreEqual(24, results.Count);
             foreach (var server in servers)
@@ -877,7 +820,7 @@ public class DelayTest
         }
         finally
         {
-            prop.SetValue(null, null);
+            CoreDelayTester.CoreExecutableResolver = resolver;
             await StopProcessAsync(lockProc, lockOutPump, lockErrPump);
             lockProc?.Dispose();
             try { if (File.Exists(lockCfgPath)) File.Delete(lockCfgPath); } catch { }
@@ -944,7 +887,7 @@ public class DelayTest
 
     private static async Task VerifyCoreBatchProbeAsync(
         string coreExe,
-        string coreKind,
+        CoreKind coreKind,
         SocksServer aliveNode,
         SocksServer deadNode,
         Uri validUri,
@@ -958,18 +901,10 @@ public class DelayTest
 
         object cfg = coreKind switch
         {
-            "mihomo" => InvokeStatic("Netch.Servers.MihomoConfig", "BuildBatchProbeConfig",
-                [typeof(IReadOnlyList<(string, Server, string)>), typeof(ushort), typeof(string)],
-                new List<(string, Server, string)> { ("n0", aliveNode, "127.0.0.1"), ("n1", deadNode, "127.0.0.1") },
-                port, secret),
-            "sing-box" => InvokeStatic("Netch.Servers.SingboxController", "BuildBatchProbeConfig",
-                [typeof(IReadOnlyList<(string, Server)>), typeof(ushort), typeof(string)],
-                new List<(string, Server)> { ("n0", aliveNode), ("n1", deadNode) },
-                port, secret),
-            "xray" => InvokeStatic("Netch.Servers.V2rayConfigUtils", "GenerateBatchProbeConfig",
-                [typeof(IReadOnlyList<(string, Server)>), typeof(ushort), typeof(string)],
-                new List<(string, Server)> { ("n0", aliveNode), ("n1", deadNode) },
-                port, secret),
+            CoreKind.Mihomo => MihomoConfig.BuildBatchProbeConfig(
+                [("n0", aliveNode, "127.0.0.1"), ("n1", deadNode, "127.0.0.1")], port, secret),
+            CoreKind.Singbox => SingboxController.BuildBatchProbeConfig([("n0", aliveNode), ("n1", deadNode)], port, secret),
+            CoreKind.Xray => V2rayConfigUtils.GenerateBatchProbeConfig([("n0", aliveNode), ("n1", deadNode)], port, secret),
             _ => throw new ArgumentOutOfRangeException(nameof(coreKind))
         };
 
@@ -982,9 +917,9 @@ public class DelayTest
                 FileName = coreExe,
                 Arguments = coreKind switch
                 {
-                    "mihomo" => $"-d \"{temp.FullName}\" -f \"{configPath}\"",
-                    "sing-box" => $"run --disable-color -c \"{configPath}\"",
-                    "xray" => $"run -c \"{configPath}\"",
+                    CoreKind.Mihomo => $"-d \"{temp.FullName}\" -f \"{configPath}\"",
+                    CoreKind.Singbox => $"run --disable-color -c \"{configPath}\"",
+                    CoreKind.Xray => $"run -c \"{configPath}\"",
                     _ => throw new ArgumentOutOfRangeException(nameof(coreKind))
                 },
                 UseShellExecute = false,
@@ -997,21 +932,8 @@ public class DelayTest
         try
         {
             process.Start();
-            var coreKindType = typeof(MihomoController).Assembly.GetType("Netch.Servers.CoreSelector+CoreKind")
-                ?? throw new InvalidOperationException("CoreSelector.CoreKind not found");
-            var coreEnum = Enum.Parse(coreKindType, coreKind switch
-            {
-                "mihomo" => "Mihomo",
-                "sing-box" => "Singbox",
-                "xray" => "Xray",
-                _ => throw new ArgumentOutOfRangeException(nameof(coreKind))
-            });
-            var waitTask = (Task)InvokeStatic("Netch.Utils.CoreDelayTester", "WaitForCoreReadyAsync",
-                [coreKindType, typeof(Process), typeof(CancellationToken)],
-                coreEnum, process, ct);
-            await waitTask;
-            var startResult = waitTask.GetType().GetProperty("Result")?.GetValue(waitTask)?.ToString();
-            Assert.AreEqual("Ready", startResult, $"{coreKind} probe core did not start in time (result: {startResult})");
+            var startResult = await CoreDelayTester.WaitForCoreReadyAsync(coreKind, process, ct);
+            Assert.AreEqual(CoreDelayTester.CoreStartResult.Ready, startResult, $"{coreKind} probe core did not start in time (result: {startResult})");
 
             var singleRtt = await CoreDelayTester.ProbeOverSocks5Async("127.0.0.1", port, "n0", secret, validUri, 2000, steadySecondRequest: false, ct);
             Assert.IsTrue(DelayStatus.IsValid(singleRtt), $"Expected single-shot valid RTT for {coreKind}, got {singleRtt}");
@@ -1067,32 +989,6 @@ public class DelayTest
             Path.Combine(repoRoot, "release", "bin", "sing_box", name)
         ];
         return candidates.FirstOrDefault(File.Exists);
-    }
-
-    private static object InvokeStatic(string typeName, string methodName, Type[] parameterTypes, params object[] args)
-    {
-        var type = typeof(MihomoController).Assembly.GetType(typeName)
-            ?? throw new InvalidOperationException($"Type {typeName} not found");
-        var method = type.GetMethod(methodName, BindingFlags.Static | BindingFlags.NonPublic | BindingFlags.Public, null, parameterTypes, null)
-            ?? throw new InvalidOperationException($"Method {typeName}.{methodName} not found");
-        return method.Invoke(null, args) ?? throw new InvalidOperationException($"{typeName}.{methodName} returned null");
-    }
-
-    private static void RunSchemaCheck(string executable, string arguments, string label)
-    {
-        using var process = Process.Start(new ProcessStartInfo
-        {
-            FileName = executable,
-            Arguments = arguments,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        }) ?? throw new InvalidOperationException($"Could not start {label}");
-        var stdout = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
-        Assert.IsTrue(process.WaitForExit(15000), $"{label} timed out");
-        Assert.AreEqual(0, process.ExitCode, $"{label} failed ({process.ExitCode}):\n{stdout}\n{stderr}");
     }
 
     private sealed class LoopbackHttp204Server : IAsyncDisposable

@@ -47,7 +47,7 @@ public sealed partial class DownloadsPage : Page
     public DownloadsPage()
     {
         InitializeComponent();
-        _check = AsyncButton(T("Check updates", "检查更新"), () => Downloads.CheckAsync(isAuto: false), glyph: Icons.Refresh);
+        _check = AsyncButton(T("Check updates", "检查更新"), Downloads.CheckAsync, glyph: Icons.Refresh);
         _apply = AsyncButton("", () => RunUpdateAsync(ApplyAsync), true, ChangeApply);
         _openDownloadSettings = Button(T("Download settings", "下载设置"), () => App.MainWindow?.Navigate("Settings", "updates"));
         _tabs.Items.Add(DownloadCategory(T("App and cores", "程序与核心"), _coreCount, _coreDetail));
@@ -140,7 +140,7 @@ public sealed partial class DownloadsPage : Page
         Downloads.ProgressChanged += UpdateProgress;
         if (e.Parameter is true) _tabs.SelectedIndex = TabRules;
         else if (e.Parameter is "pac") _tabs.SelectedIndex = TabPac;
-        else if (e.Parameter is "check") _ = Downloads.CheckAsync(isAuto: false);
+        else if (e.Parameter is "check") _ = Downloads.CheckAsync();
         _ = Downloads.PopulateInstalledAsync();
         Refresh();
     }

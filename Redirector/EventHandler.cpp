@@ -27,8 +27,6 @@ namespace
 	{
 		SOCKADDR_IN6 target{};
 		vector<char> payload;
-		string matchedRule;
-		string ruleSource;
 	};
 
 	struct UdpContext : enable_shared_from_this<UdpContext>
@@ -114,6 +112,35 @@ namespace
 		uint16_t port = 0;
 		if (FormatNormalizedIpPort(target, ip, port))
 			ConnectionTracker::CloseUdpFlow(id, ip, port, "UDP IP rule changed");
+	}
+
+	void TrackUdpSend(const UdpContext& ctx, const sockaddr* target, int sent,
+		const IpFilterDecision& ipDecision, const string& processRule, const string& processSource)
+	{
+		if (!trackConnections.load())
+			return;
+
+		ConnectionTracker::ConnectionOpenInfo openInfo{};
+		if (!FormatNormalizedIpPort(target, openInfo.remoteIp, openInfo.remotePort))
+			return;
+		openInfo.protocol = ConnectionTracker::Protocol::Udp;
+		openInfo.endpointId = ctx.id;
+		openInfo.pid = ctx.pid;
+		openInfo.localPort = ctx.localPort.load();
+		openInfo.processName = ctx.processName;
+		openInfo.processPath = ctx.processPath;
+		openInfo.parentName = ctx.parentName;
+		if (ipDecision.matchedRule.empty())
+		{
+			openInfo.matchedRule = processRule;
+			openInfo.ruleSource = processSource;
+		}
+		else
+		{
+			openInfo.matchedRule = ipDecision.matchedRule;
+			openInfo.ruleSource = "IP.Handle";
+		}
+		ConnectionTracker::TouchOrOpenUdpFlow(openInfo, static_cast<uint64_t>(sent));
 	}
 
 	void ProcessUdpContext(const shared_ptr<UdpContext>& ctx)
@@ -271,6 +298,7 @@ namespace
 				g_udpTotalBytes = g_udpTotalBytes >= sz ? (g_udpTotalBytes - sz) : 0;
 			}
 
+			// IP rules can change while the packet waits for UDP association.
 			const auto* target = reinterpret_cast<const sockaddr*>(&packet.target);
 			const auto ipDecision = EvaluateUdpIpFilter(target);
 			if (ipDecision.action != IpFilterAction::Proxy)
@@ -278,8 +306,6 @@ namespace
 				CloseUdpTarget(ctx->id, target);
 				continue;
 			}
-			packet.matchedRule = ipDecision.matchedRule.empty() ? ctx->matchedRule : ipDecision.matchedRule;
-			packet.ruleSource = ipDecision.matchedRule.empty() ? ctx->ruleSource : "IP.Handle";
 			int sent = SOCKET_ERROR;
 			{
 				lock_guard<mutex> sl(remote->sendLock);
@@ -294,23 +320,7 @@ namespace
 				if (ctx->closing.load() || remote->stopping.load())
 					continue;
 				UP += static_cast<unsigned long long>(sent);
-				if (trackConnections.load())
-				{
-					ConnectionTracker::ConnectionOpenInfo openInfo{};
-					openInfo.protocol = ConnectionTracker::Protocol::Udp;
-					openInfo.endpointId = ctx->id;
-					openInfo.pid = ctx->pid;
-					openInfo.localPort = ctx->localPort.load();
-					openInfo.processName = ctx->processName;
-					openInfo.processPath = ctx->processPath;
-					openInfo.parentName = ctx->parentName;
-					if (FormatNormalizedIpPort(reinterpret_cast<const sockaddr*>(&packet.target), openInfo.remoteIp, openInfo.remotePort))
-					{
-						openInfo.matchedRule = !packet.matchedRule.empty() ? packet.matchedRule : ctx->matchedRule;
-						openInfo.ruleSource = !packet.ruleSource.empty() ? packet.ruleSource : ctx->ruleSource;
-						ConnectionTracker::TouchOrOpenUdpFlow(openInfo, static_cast<uint64_t>(sent));
-					}
-				}
+				TrackUdpSend(*ctx, target, sent, ipDecision, ctx->matchedRule, ctx->ruleSource);
 			}
 			else if (sent == SOCKET_ERROR)
 			{
@@ -1450,11 +1460,7 @@ void udpSend(ENDPOINT_ID id, const unsigned char* target, const char* buffer, in
 		return;
 	}
 
-	const string effectiveRule = !ipDecision.matchedRule.empty() ? ipDecision.matchedRule : meta->matchedRule;
-	const string effectiveSource = !ipDecision.matchedRule.empty() ? string("IP.Handle") : meta->ruleSource;
-
 	shared_ptr<SocksHelper::UDP> fastRemote;
-	bool enqueue = false;
 	bool shouldNotify = false;
 	{
 		lock_guard<mutex> cl(ctx->lock);
@@ -1498,11 +1504,8 @@ void udpSend(ENDPOINT_ID id, const unsigned char* target, const char* buffer, in
 					memcpy(&pkt.target, target, targetSize);
 					if (length > 0 && buffer != nullptr)
 						pkt.payload.assign(buffer, buffer + length);
-					pkt.matchedRule = effectiveRule;
-					pkt.ruleSource = effectiveSource;
 					ctx->queue.push_back(std::move(pkt));
 					ctx->queuedBytes += packetBytes;
-					enqueue = true;
 
 					if (!ctx->scheduled)
 					{
@@ -1528,30 +1531,14 @@ void udpSend(ENDPOINT_ID id, const unsigned char* target, const char* buffer, in
 			if (ctx->closing.load() || fastRemote->stopping.load())
 				return;
 			UP += length;
-			if (trackConnections.load())
-			{
-				ConnectionTracker::ConnectionOpenInfo openInfo{};
-				openInfo.protocol = ConnectionTracker::Protocol::Udp;
-				openInfo.endpointId = id;
-				openInfo.pid = ctx->pid;
-				openInfo.localPort = ctx->localPort.load();
-				openInfo.processName = ctx->processName;
-				openInfo.processPath = ctx->processPath;
-				openInfo.parentName = ctx->parentName;
-				if (FormatNormalizedIpPort(reinterpret_cast<const sockaddr*>(target), openInfo.remoteIp, openInfo.remotePort))
-				{
-					openInfo.matchedRule = effectiveRule;
-					openInfo.ruleSource = effectiveSource;
-					ConnectionTracker::TouchOrOpenUdpFlow(openInfo, static_cast<uint64_t>(sent));
-				}
-			}
+			TrackUdpSend(*ctx, reinterpret_cast<const sockaddr*>(target), sent, ipDecision, meta->matchedRule, meta->ruleSource);
 		}
 		else if (sent == SOCKET_ERROR && length <= 65507 - 22 && !fastRemote->stopping.load())
 			fastRemote->Stop();
 		return;
 	}
 
-	if (enqueue && shouldNotify)
+	if (shouldNotify)
 	{
 		{
 			lock_guard<mutex> dl(g_udpDispatchLock);

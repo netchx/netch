@@ -78,9 +78,12 @@ public static class SceneService
 
     public static Mode? FindMode(Scene scene) => FindModes(scene).FirstOrDefault();
 
-    public static IReadOnlyList<Mode> FindModes(Scene scene)
+    public static IReadOnlyList<Mode> FindModes(Scene scene) => FindModes(scene, out _);
+
+    public static IReadOnlyList<Mode> FindModes(Scene scene, out int requestedCount)
     {
         var ids = scene.GetEffectiveModeIds();
+        requestedCount = ids.Count;
         if (ids.Count == 0)
             return Array.Empty<Mode>();
 
@@ -111,8 +114,20 @@ public static class SceneService
         return missing;
     }
 
-    public static bool HasValidModes(Scene scene) =>
-        scene.GetEffectiveModeIds().Count > 0 && FindMissingModeIds(scene).Count == 0;
+    public static bool HasValidModes(Scene scene)
+    {
+        var modes = FindModes(scene, out var requestedCount);
+        return requestedCount > 0 && modes.Count == requestedCount;
+    }
+
+    public static IReadOnlyDictionary<string, int> CountModeReferences()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var scene in Scenes)
+            foreach (var id in scene.GetEffectiveModeIds())
+                counts[id] = counts.GetValueOrDefault(id) + 1;
+        return counts;
+    }
 
     public static Server? FindServer(Scene scene) => scene.ServerId.Length == 0
         ? null

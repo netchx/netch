@@ -73,6 +73,50 @@ public sealed class MihomoXhttpTests
     }
 
     [TestMethod]
+    public void RebuildingEditedXhttpNodesKeepsPreviousOutputsIndependent()
+    {
+        var node = ShareLink.ParseText(Profile).Single();
+        var original = node.Extra;
+        var first = MihomoConfig.BuildProxy(node, node.Address);
+        var second = MihomoConfig.BuildProxy(node, node.Address);
+        Assert.AreNotSame(first["xhttp-opts"], second["xhttp-opts"]);
+        Assert.AreEqual(original, node.Extra);
+
+        node.Path = "/edited";
+        node.RequestHost = "new.example";
+        node.HeaderType = "stream-up";
+        node.Extra = """{"noGRPCHeader":false}""";
+        var edited = JsonSerializer.SerializeToElement(MihomoConfig.BuildProxy(node, node.Address)["xhttp-opts"]);
+        var previous = JsonSerializer.SerializeToElement(first["xhttp-opts"]);
+        Assert.AreEqual("/api", previous.GetProperty("path").GetString());
+        Assert.AreEqual("web.example", previous.GetProperty("host").GetString());
+        Assert.AreEqual("packet-up", previous.GetProperty("mode").GetString());
+        Assert.IsTrue(previous.GetProperty("no-grpc-header").GetBoolean());
+        Assert.AreEqual("/edited", edited.GetProperty("path").GetString());
+        Assert.AreEqual("new.example", edited.GetProperty("host").GetString());
+        Assert.AreEqual("stream-up", edited.GetProperty("mode").GetString());
+        Assert.IsFalse(edited.GetProperty("no-grpc-header").GetBoolean());
+    }
+
+    [TestMethod]
+    public void XrayKeepsOpaqueExtensionKeysAndRejectsRepeatedProperties()
+    {
+        var node = ShareLink.ParseText(Profile).Single();
+        node.Extra = """{"Future":{"x":1,"X":2},"future":false,"uplinkHTTPMethod":"GET"}""";
+        Assert.AreEqual(CoreSelector.CoreKind.Xray, CoreSelector.SelectCore(node));
+        var outbound = V2rayConfigUtils.GenerateOutbound(node);
+        node.HeaderType = "stream-up";
+        Assert.ThrowsExactly<MessageException>(() => V2rayConfigUtils.GenerateOutbound(node));
+        node.Extra = """{"Future":{"x":1,"x":2}}""";
+        Assert.ThrowsExactly<MessageException>(() => V2rayConfigUtils.GenerateOutbound(node));
+
+        var extra = JsonSerializer.SerializeToElement(outbound.streamSettings.xhttpSettings.extra);
+        Assert.AreEqual(1, extra.GetProperty("Future").GetProperty("x").GetInt32());
+        Assert.AreEqual(2, extra.GetProperty("Future").GetProperty("X").GetInt32());
+        Assert.IsFalse(extra.GetProperty("future").GetBoolean());
+    }
+
+    [TestMethod]
     public void RequestHostDoesNotReplaceTheTlsNameWhenThereAreNoOtherExtensions()
     {
         var node = ShareLink.ParseText("proxies: [{type: vless, name: a, server: dial.example, port: 443, uuid: " + Id +
