@@ -117,6 +117,9 @@ public static class ServerEditorHelper
         server.StreamSecurity = Constants.None;
     }
 
+    public static bool HasTlsEditor(EConfigType protocol) =>
+        protocol != EConfigType.Shadowsocks && ServerValidator.SupportsTls(protocol);
+
     public static void PrepareForSave(Server server, bool resetShadowsocksTransport = false)
     {
         ArgumentNullException.ThrowIfNull(server);
@@ -223,6 +226,7 @@ public static class ServerEditorHelper
 
             case EConfigType.Mieru:
                 ClearTlsFields(server);
+                extra.MieruProfile = extra.MieruProfile?.Trim();
                 extra.MieruTransport = string.IsNullOrWhiteSpace(extra.MieruTransport)
                     ? "TCP"
                     : extra.MieruTransport.Trim().ToUpperInvariant();
@@ -315,8 +319,7 @@ public static class ServerEditorHelper
         if (!server.EchEnabled)
             server.EchQueryServerName = null;
 
-        if (protocol is not (EConfigType.WireGuard or EConfigType.AmneziaWG or EConfigType.ShadowsocksR or EConfigType.SOCKS or EConfigType.Shadowsocks or EConfigType.SSH or EConfigType.Mieru or EConfigType.ShadowQUIC or EConfigType.ExternalCli) &&
-            server.StreamSecurity != Constants.StreamSecurity)
+        if (HasTlsEditor(protocol) && server.StreamSecurity != Constants.StreamSecurity)
         {
             server.Cert = string.Empty;
             server.CertSha = string.Empty;
@@ -388,7 +391,10 @@ public static class ServerEditorHelper
         try
         {
             SubscriptionTransport.ValidateFields(server);
-            SubscriptionTransport.ValidateCore(server, Servers.CoreSelector.SelectCore(server));
+            // Address-dependent core checks and CLI templates need a complete endpoint.
+            if (ServerValidator.Validate(server) is { } validationError)
+                return validationError;
+            TransportCompatibility.Validate(server, Servers.CoreSelector.SelectCore(server));
         }
         catch (SubscriptionParseException e)
         {
@@ -396,9 +402,6 @@ public static class ServerEditorHelper
                 ? "The selected core cannot preserve the node's transport settings."
                 : "Check the transport settings.";
         }
-        if (ServerValidator.Validate(server) is { } validationError)
-            return validationError;
-
         return util.CheckServer(server) ? null : "Check the required protocol fields.";
     }
 

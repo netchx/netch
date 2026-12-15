@@ -34,48 +34,35 @@ public sealed class AmneziaWGUtil : ServerUtilBase, IServerUtil
         if (s is not AmneziaWGServer item)
             return string.Empty;
 
-        var remark = item.Remarks.IsNotEmpty() ? "#" + Utils.Utils.UrlEncode(item.Remarks) : string.Empty;
         var extra = item.ProtoExtra;
-        var dicQuery = WireGuardUtil.ShareQuery(item);
-
-        if (extra.AwgVersion is > 0)
-            dicQuery["version"] = extra.AwgVersion.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.AwgJc.HasValue)
-            dicQuery["jc"] = extra.AwgJc.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.AwgJmin.HasValue)
-            dicQuery["jmin"] = extra.AwgJmin.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.AwgJmax.HasValue)
-            dicQuery["jmax"] = extra.AwgJmax.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.AwgS1.HasValue)
-            dicQuery["s1"] = extra.AwgS1.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.AwgS2.HasValue)
-            dicQuery["s2"] = extra.AwgS2.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.AwgS3.HasValue)
-            dicQuery["s3"] = extra.AwgS3.Value.ToString(CultureInfo.InvariantCulture);
-        if (extra.AwgS4.HasValue)
-            dicQuery["s4"] = extra.AwgS4.Value.ToString(CultureInfo.InvariantCulture);
-        AddIfNotEmpty(dicQuery, "h1", extra.AwgH1);
-        AddIfNotEmpty(dicQuery, "h2", extra.AwgH2);
-        AddIfNotEmpty(dicQuery, "h3", extra.AwgH3);
-        AddIfNotEmpty(dicQuery, "h4", extra.AwgH4);
-        AddIfNotEmpty(dicQuery, "i1", extra.AwgI1);
-        AddIfNotEmpty(dicQuery, "i2", extra.AwgI2);
-        AddIfNotEmpty(dicQuery, "i3", extra.AwgI3);
-        AddIfNotEmpty(dicQuery, "i4", extra.AwgI4);
-        AddIfNotEmpty(dicQuery, "i5", extra.AwgI5);
-        AddIfNotEmpty(dicQuery, "header-protection-key", extra.AwgHeaderProtectionKey);
-        AddIfNotEmpty(dicQuery, "content-padding-addition", extra.AwgContentPaddingAddition);
-        AddIfNotEmpty(dicQuery, "rekey-after-time", extra.AwgRekeyAfterTime);
-        AddIfNotEmpty(dicQuery, "rekey-timeout", extra.AwgRekeyTimeout);
-        AddIfNotEmpty(dicQuery, "reject-after-time", extra.AwgRejectAfterTime);
-        AddIfNotEmpty(dicQuery, "keepalive-timeout", extra.AwgKeepaliveTimeout);
-        AddIfNotEmpty(dicQuery, "max-handshake-attempts", extra.AwgMaxHandshakeAttempts);
-        if (extra.AwgRandomTrailers == true)
-            dicQuery["random-trailers"] = "1";
-        if (extra.AwgDisableCookies == true)
-            dicQuery["disable-cookies"] = "1";
-
-        return ToUri(EConfigType.AmneziaWG, item.Address, item.Port, item.Password ?? string.Empty, dicQuery, remark);
+        var query = WireGuardUtil.ShareQuery(item);
+        query.AddNumber("version", extra.AwgVersion, minimum: 1);
+        query.AddNumber("jc", extra.AwgJc);
+        query.AddNumber("jmin", extra.AwgJmin);
+        query.AddNumber("jmax", extra.AwgJmax);
+        query.AddNumber("s1", extra.AwgS1);
+        query.AddNumber("s2", extra.AwgS2);
+        query.AddNumber("s3", extra.AwgS3);
+        query.AddNumber("s4", extra.AwgS4);
+        query.Add("h1", extra.AwgH1);
+        query.Add("h2", extra.AwgH2);
+        query.Add("h3", extra.AwgH3);
+        query.Add("h4", extra.AwgH4);
+        query.Add("i1", extra.AwgI1);
+        query.Add("i2", extra.AwgI2);
+        query.Add("i3", extra.AwgI3);
+        query.Add("i4", extra.AwgI4);
+        query.Add("i5", extra.AwgI5);
+        query.Add("header-protection-key", extra.AwgHeaderProtectionKey);
+        query.Add("content-padding-addition", extra.AwgContentPaddingAddition);
+        query.Add("rekey-after-time", extra.AwgRekeyAfterTime);
+        query.Add("rekey-timeout", extra.AwgRekeyTimeout);
+        query.Add("reject-after-time", extra.AwgRejectAfterTime);
+        query.Add("keepalive-timeout", extra.AwgKeepaliveTimeout);
+        query.Add("max-handshake-attempts", extra.AwgMaxHandshakeAttempts);
+        if (extra.AwgRandomTrailers == true) query.Add("random-trailers", "1");
+        if (extra.AwgDisableCookies == true) query.Add("disable-cookies", "1");
+        return query.BuildWithToken(item.Password);
     }
 
     public IEnumerable<Server> ParseUri(string str) => WireGuardUtil.ParseLink(str, true);
@@ -89,70 +76,59 @@ public sealed class AmneziaWGUtil : ServerUtilBase, IServerUtil
 
     internal static bool TryPopulateAwgQuery(NameValueCollection query, AmneziaWGServer item)
     {
-        if (!TryParseOptionalInt(query["version"], out var version) ||
-            !TryParseOptionalInt(GetQueryDecoded(query, "jc"), out var jc) ||
-            !TryParseOptionalInt(GetQueryDecoded(query, "jmin"), out var jmin) ||
-            !TryParseOptionalInt(GetQueryDecoded(query, "jmax"), out var jmax) ||
-            !TryParseOptionalInt(GetQueryDecoded(query, "s1"), out var s1) ||
-            !TryParseOptionalInt(GetQueryDecoded(query, "s2"), out var s2) ||
-            !TryParseOptionalInt(GetQueryDecoded(query, "s3"), out var s3) ||
-            !TryParseOptionalInt(GetQueryDecoded(query, "s4"), out var s4))
+        var valid = true;
+        int? Number(string key)
         {
-            return false;
+            var raw = query[key];
+            if (string.IsNullOrWhiteSpace(raw)) return null;
+            if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var value)) return value;
+            valid = false;
+            return null;
         }
 
-        var extra = item.ProtoExtra;
-        extra.AwgVersion = version;
-        extra.AwgJc = jc;
-        extra.AwgJmin = jmin;
-        extra.AwgJmax = jmax;
-        extra.AwgS1 = s1;
-        extra.AwgS2 = s2;
-        extra.AwgS3 = s3;
-        extra.AwgS4 = s4;
-        extra.AwgH1 = GetQueryDecoded(query, "h1");
-        extra.AwgH2 = GetQueryDecoded(query, "h2");
-        extra.AwgH3 = GetQueryDecoded(query, "h3");
-        extra.AwgH4 = GetQueryDecoded(query, "h4");
-        extra.AwgI1 = GetQueryDecoded(query, "i1");
-        extra.AwgI2 = GetQueryDecoded(query, "i2");
-        extra.AwgI3 = GetQueryDecoded(query, "i3");
-        extra.AwgI4 = GetQueryDecoded(query, "i4");
-        extra.AwgI5 = GetQueryDecoded(query, "i5");
-        extra.AwgHeaderProtectionKey = query["header-protection-key"];
-        extra.AwgContentPaddingAddition = query["content-padding-addition"];
-        extra.AwgRekeyAfterTime = query["rekey-after-time"];
-        extra.AwgRekeyTimeout = query["rekey-timeout"];
-        extra.AwgRejectAfterTime = query["reject-after-time"];
-        extra.AwgKeepaliveTimeout = query["keepalive-timeout"];
-        extra.AwgMaxHandshakeAttempts = query["max-handshake-attempts"];
-        extra.AwgRandomTrailers = ParseBoolFlag(query["random-trailers"]);
-        extra.AwgDisableCookies = ParseBoolFlag(query["disable-cookies"]);
-        return (query["random-trailers"] == null || extra.AwgRandomTrailers.HasValue) &&
-               (query["disable-cookies"] == null || extra.AwgDisableCookies.HasValue);
+        bool? Flag(string key)
+        {
+            if (query[key] is not { } raw) return null;
+            var value = ParseBoolFlag(raw);
+            valid &= value.HasValue;
+            return value;
+        }
+
+        // Legacy share links use an empty string for omitted H/I values.
+        string? Text(string key) => key is ['h' or 'i', _] ? GetQueryValue(query, key) : query[key];
+        PopulateOptions(item.ProtoExtra, Number, Text, Flag);
+        return valid;
     }
 
-    private static void AddIfNotEmpty(Dictionary<string, string> query, string key, string? value)
+    // Keep the mapping in one place while URI/INI and Clash retain their own type checks.
+    internal static void PopulateOptions(ProtocolExtraItem extra, Func<string, int?> number,
+        Func<string, string?> text, Func<string, bool?> flag)
     {
-        if (!string.IsNullOrEmpty(value))
-            query[key] = Utils.Utils.UrlEncode(value);
-    }
-
-    private static bool TryParseOptionalInt(string? value, out int? result)
-    {
-        if (string.IsNullOrWhiteSpace(value))
-        {
-            result = null;
-            return true;
-        }
-
-        if (int.TryParse(value.Trim(), NumberStyles.Integer, CultureInfo.InvariantCulture, out var parsed))
-        {
-            result = parsed;
-            return true;
-        }
-
-        result = null;
-        return false;
+        extra.AwgVersion = number("version");
+        extra.AwgJc = number("jc");
+        extra.AwgJmin = number("jmin");
+        extra.AwgJmax = number("jmax");
+        extra.AwgS1 = number("s1");
+        extra.AwgS2 = number("s2");
+        extra.AwgS3 = number("s3");
+        extra.AwgS4 = number("s4");
+        extra.AwgH1 = text("h1");
+        extra.AwgH2 = text("h2");
+        extra.AwgH3 = text("h3");
+        extra.AwgH4 = text("h4");
+        extra.AwgI1 = text("i1");
+        extra.AwgI2 = text("i2");
+        extra.AwgI3 = text("i3");
+        extra.AwgI4 = text("i4");
+        extra.AwgI5 = text("i5");
+        extra.AwgHeaderProtectionKey = text("header-protection-key");
+        extra.AwgContentPaddingAddition = text("content-padding-addition");
+        extra.AwgRekeyAfterTime = text("rekey-after-time");
+        extra.AwgRekeyTimeout = text("rekey-timeout");
+        extra.AwgRejectAfterTime = text("reject-after-time");
+        extra.AwgKeepaliveTimeout = text("keepalive-timeout");
+        extra.AwgMaxHandshakeAttempts = text("max-handshake-attempts");
+        extra.AwgRandomTrailers = flag("random-trailers");
+        extra.AwgDisableCookies = flag("disable-cookies");
     }
 }

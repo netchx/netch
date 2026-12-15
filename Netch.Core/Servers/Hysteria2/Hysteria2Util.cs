@@ -3,12 +3,11 @@ using System.Text.RegularExpressions;
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
-using Netch.Services;
 using Netch.Utils;
 
 namespace Netch.Servers;
 //https://v2.hysteria.network/zh/docs/developers/URI-Scheme/
-public class Hysteria2Util : ServerUtilBase, IServerUtil
+public class Hysteria2Util : SingboxUtilBase, IServerUtil
 {
     private static readonly Regex HostPortsPattern = new(
         @"^(?<prefix>(?:hysteria2|hy2)://(?:[^/@?#]*@)?(?:\[[^\]]+\]|[^:/?#]+)):(?<ports>[0-9][0-9,\-:]*)(?<suffix>(?:[/?#].*)?)$",
@@ -32,8 +31,36 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         if (string.IsNullOrWhiteSpace(value))
             return false;
 
-        var trimmed = value.Trim().TrimEnd('s', 'S').Trim();
-        return uint.TryParse(trimmed, NumberStyles.Integer, CultureInfo.InvariantCulture, out seconds) && seconds > 0;
+        var trimmed = value.AsSpan().Trim();
+        if (trimmed[^1] is 's' or 'S') trimmed = trimmed[..^1].TrimEnd();
+        return uint.TryParse(trimmed, NumberStyles.None, CultureInfo.InvariantCulture, out seconds) && seconds > 0;
+    }
+
+    internal static (uint? Min, uint? Max) ReadHopIntervals(IEnumerable<string?> intervals, IEnumerable<string?> maxima)
+    {
+        static uint Read(string text, uint? previous, string field)
+        {
+            if (!TryParseHopSeconds(text, out var value) || previous.HasValue && previous != value)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field,
+                    "Invalid or conflicting Hysteria2 hop intervals.");
+            return value;
+        }
+
+        uint? min = null, max = null;
+        foreach (var interval in intervals)
+        {
+            if (string.IsNullOrEmpty(interval)) continue;
+            var range = interval.Split('-', 2);
+            min = Read(range[0], min, "hop-interval");
+            if (range.Length == 2) max = Read(range[1], max, "hop-interval-max");
+        }
+        foreach (var maximum in maxima)
+            if (!string.IsNullOrEmpty(maximum))
+                max = Read(maximum, max, "hop-interval-max");
+        if (max < min)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "hop-interval-max",
+                "Maximum hop interval cannot be smaller than minimum hop interval.");
+        return (min, max);
     }
 
     internal static (uint Min, uint? Max) ResolveHopInterval(ProtocolExtraItem extra, int defaultInterval)
@@ -105,66 +132,32 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
             return string.Empty;
         }
 
-        var remark = string.Empty;
-        if (item.Remarks.IsNotEmpty())
+        var query = TlsQuery(item);
+        var extra = item.ProtoExtra;
+        if (extra.SalamanderPass.IsNotEmpty())
         {
-            remark = "#" + Utils.Utils.UrlEncode(item.Remarks);
-        }
-        var dicQuery = new Dictionary<string, string>();
-        ToUriQueryLite(item, ref dicQuery);
-        var protocolExtraItem = item.ProtoExtra;
-
-        if (!protocolExtraItem.SalamanderPass.IsNullOrEmpty())
-        {
-            var obfsType = protocolExtraItem.Obfs == "gecko" ? "gecko" : "salamander";
-            dicQuery.Add("obfs", obfsType);
-            dicQuery.Add("obfs-password", Utils.Utils.UrlEncode(protocolExtraItem.SalamanderPass));
-            if (obfsType == "gecko")
+            var gecko = extra.Obfs == "gecko";
+            query.Add("obfs", gecko ? "gecko" : "salamander");
+            query.Add("obfs-password", extra.SalamanderPass);
+            if (gecko)
             {
-                if (!protocolExtraItem.GeckoMinPacketSize.IsNullOrEmpty())
-                    dicQuery.Add("obfs-min-packet-size", Utils.Utils.UrlEncode(protocolExtraItem.GeckoMinPacketSize));
-                if (!protocolExtraItem.GeckoMaxPacketSize.IsNullOrEmpty())
-                    dicQuery.Add("obfs-max-packet-size", Utils.Utils.UrlEncode(protocolExtraItem.GeckoMaxPacketSize));
+                query.Add("obfs-min-packet-size", extra.GeckoMinPacketSize);
+                query.Add("obfs-max-packet-size", extra.GeckoMaxPacketSize);
             }
         }
-        if (!protocolExtraItem.Ports.IsNullOrEmpty())
+        query.Add("mport", extra.Ports?.Replace(':', '-'));
+        query.Add("hop-interval", extra.HopInterval);
+        query.Add("hop-interval-max", extra.HopIntervalMax);
+        query.Add("bbr-profile", extra.BbrProfile);
+        query.AddNumber("upmbps", extra.UpMbps, minimum: 0);
+        query.AddNumber("downmbps", extra.DownMbps, minimum: 0);
+        if (item.CertSha.IsNotEmpty())
         {
-            dicQuery.Add("mport", Utils.Utils.UrlEncode(protocolExtraItem.Ports.Replace(':', '-')));
+            var separator = item.CertSha.IndexOf('~');
+            query.Add("pinSHA256", separator > 0 ? item.CertSha[..separator] : item.CertSha);
         }
-        if (!protocolExtraItem.HopInterval.IsNullOrEmpty())
-        {
-            dicQuery.Add("hop-interval", Utils.Utils.UrlEncode(protocolExtraItem.HopInterval));
-        }
-        if (!protocolExtraItem.HopIntervalMax.IsNullOrEmpty())
-        {
-            dicQuery.Add("hop-interval-max", Utils.Utils.UrlEncode(protocolExtraItem.HopIntervalMax));
-        }
-        if (!protocolExtraItem.BbrProfile.IsNullOrEmpty())
-        {
-            dicQuery.Add("bbr-profile", Utils.Utils.UrlEncode(protocolExtraItem.BbrProfile));
-        }
-        if (protocolExtraItem.UpMbps is >= 0)
-        {
-            dicQuery.Add("upmbps", protocolExtraItem.UpMbps.Value.ToString(CultureInfo.InvariantCulture));
-        }
-        if (protocolExtraItem.DownMbps is >= 0)
-        {
-            dicQuery.Add("downmbps", protocolExtraItem.DownMbps.Value.ToString(CultureInfo.InvariantCulture));
-        }
-        if (!item.CertSha.IsNullOrEmpty())
-        {
-            var sha = item.CertSha;
-            var idx = sha.IndexOf('~');
-            if (idx > 0)
-            {
-                sha = sha[..idx];
-            }
-            dicQuery.Add("pinSHA256", Utils.Utils.UrlEncode(sha));
-        }
-        if (item.EchConfigList.IsNotEmpty())
-            dicQuery.Add("ech", Utils.Utils.UrlEncode(item.EchConfigList));
-
-        return ToUri(EConfigType.Hysteria2, item.Address, item.Port, item.Password ?? string.Empty, dicQuery, remark);
+        query.Add("ech", item.EchConfigList);
+        return query.BuildWithToken(item.Password);
     }
 
     public IEnumerable<Server> ParseUri(string text)
@@ -183,7 +176,7 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         server.Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped);
         server.Password = Utils.Utils.UrlDecode(url.UserInfo);
 
-        var query = Utils.Utils.ParseQueryString(url.Query);
+        var query = ParseTransportQuery(url.Query);
         if (GetFirstQueryValue(query, "realm", "realm-id", "realm_id", "realmId", "realm-url", "realm_url", "realmUrl",
                 "realm-name", "realm_name", "realmName", "realm-token", "realm_token", "realmToken",
                 "realm-opts", "realm_opts", "realmOpts").Length > 0)
@@ -198,38 +191,28 @@ public class Hysteria2Util : ServerUtilBase, IServerUtil
         }
         server.StreamSecurity = Constants.StreamSecurity;
 
-        var mport = GetQueryDecoded(query, "mport");
+        var mport = QueryOption(query, "mport", raw => raw.Trim().Replace(':', '-'));
+        if (hostPorts.IsNotEmpty() && mport.IsNotEmpty() && hostPorts.Replace(':', '-') != mport)
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "mport", "Conflicting port hopping ranges.");
         server.ProtoExtra.Ports = mport.IsNotEmpty() ? mport : hostPorts;
-        var rawHopInterval = GetFirstQueryValue(query, "hop-interval", "hop_interval", "hopInterval");
-        var dashIdx = rawHopInterval.IndexOf('-');
-        if (dashIdx > 0)
-        {
-            server.ProtoExtra.HopInterval = rawHopInterval[..dashIdx].Trim();
-            server.ProtoExtra.HopIntervalMax = rawHopInterval[(dashIdx + 1)..].Trim();
-        }
-        else
-        {
-            server.ProtoExtra.HopInterval = rawHopInterval;
-        }
+        var (min, max) = ReadHopIntervals(query.GetValues("hop-interval") ?? [], query.GetValues("hop-interval-max") ?? []);
+        server.ProtoExtra.HopInterval = min?.ToString(CultureInfo.InvariantCulture);
+        server.ProtoExtra.HopIntervalMax = max?.ToString(CultureInfo.InvariantCulture);
 
-        var hopIntervalMax = GetFirstQueryValue(query, "hop-interval-max", "hop_interval_max", "hopIntervalMax");
-        if (hopIntervalMax.IsNotEmpty())
-            server.ProtoExtra.HopIntervalMax = hopIntervalMax.Trim();
-
-        var bbrProfile = GetFirstQueryValue(query, "bbr-profile", "bbr_profile", "bbrProfile");
-        if (bbrProfile.IsNotEmpty())
-            server.ProtoExtra.BbrProfile = bbrProfile.Trim().ToLowerInvariant();
-        server.ProtoExtra.UpMbps = ReadMbps(GetFirstQueryValue(query, "upmbps", "up", "up_mbps"), "up");
-        server.ProtoExtra.DownMbps = ReadMbps(GetFirstQueryValue(query, "downmbps", "down", "down_mbps"), "down");
+        server.ProtoExtra.BbrProfile = QueryMode(query, "bbr-profile");
+        server.ProtoExtra.UpMbps = QueryOption(query, "up", raw => ReadMbps(raw, "up"));
+        server.ProtoExtra.DownMbps = QueryOption(query, "down", raw => ReadMbps(raw, "down"));
 
         var password = QueryAlias(query, "obfs-password", "obfs_password", "obfsPassword");
-        var obfs = GetQueryDecoded(query, "obfs");
+        var obfs = GetQueryValue(query, "obfs");
         // Older share links supplied the Salamander password without an obfs type.
         if (obfs.IsNullOrEmpty() && password.IsNotEmpty())
             obfs = "salamander";
+        if (!TryQueryNumber(query, "obfs-min-packet-size", out var minSize) ||
+            !TryQueryNumber(query, "obfs-max-packet-size", out var maxSize))
+            throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "obfs", "Expected an integer packet size.");
         ReadObfuscation(server.ProtoExtra, obfs, password,
-            QueryAlias(query, "obfs-min-packet-size", "obfs_min_packet_size", "minPacketSize"),
-            QueryAlias(query, "obfs-max-packet-size", "obfs_max_packet_size", "maxPacketSize"));
+            minSize?.ToString(CultureInfo.InvariantCulture), maxSize?.ToString(CultureInfo.InvariantCulture));
 
         return [server];
     }

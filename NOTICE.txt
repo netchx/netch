@@ -14,6 +14,8 @@ Copyright (c) 2016 Soroush(@falahati): WindowsFirewallHelper (MIT)
 Copyright (c) 2003 David Hall(@dahall): TaskScheduler (MIT)
 Copyright (c) 2021 tom-englert.de(@tom-englert): Nullable.Extended.Analyzer (MIT)
 Copyright (c) 2025 Adam Hathcock(@adamhathcock): SharpCompress (MIT)
+Copyright (c) Marc Gravell and contributors: protobuf-net and protobuf-net.Core (Apache-2.0)
+https://github.com/protobuf-net/protobuf-net
 
 Copyright (c) 2009 The Go Authors(@golang): Go (BSD)
 Copyright (c) Vitaly Sidorov: NetFilterSDK

@@ -27,7 +27,7 @@ public static class NodeGroupHelper
         if (string.IsNullOrWhiteSpace(text))
             return false;
 
-        return ClashProxyList.IsClashYaml(ShareLink.UnwrapDocument(text));
+        return ClashProxyList.IsClashYaml(SubscriptionDocument.Unwrap(text));
     }
 
     public static IReadOnlyList<string> GetImportedGroups(IEnumerable<Server>? servers = null)

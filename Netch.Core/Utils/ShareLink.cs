@@ -44,283 +44,80 @@ public static class ShareLink
     public static List<Server> ParseCandidates(string text, NodeImportIssues issues) =>
         ParseCandidates(text, issues, null);
 
-    internal static List<Server> ParseCandidates(string text, NodeImportIssues issues, SubscriptionMetadata? metadata)
+    internal static List<Server> ParseCandidates(string text, NodeImportIssues issues, SubscriptionMetadata? metadata) =>
+        SubscriptionDocument.Read(text, issues, metadata);
+
+    internal static void ReadUri(string text, List<Server> nodes, NodeImportIssues issues, int line, bool subscription)
     {
-        text = UnwrapDocument(text, metadata);
-        var content = WithoutPreamble(text);
-        if (content.Length == 0 || content.StartsWith("<!DOCTYPE html", StringComparison.OrdinalIgnoreCase) ||
-            content.StartsWith("<html", StringComparison.OrdinalIgnoreCase))
+        var protocol = "unknown";
+        var skippedBefore = issues.Skipped;
+        var countBefore = nodes.Count;
+        try
         {
-            issues.DocumentError(content.Length == 0 ? "No nodes found." : "Unsupported subscription format.");
-            return [];
+            var parsed = ParseUri(UnescapeQuerySeparators(text), issues, line, subscription, ref protocol);
+            foreach (var node in parsed ?? [])
+            {
+                if (node == null) continue;
+                try
+                {
+                    if (!node.Remarks.IsNullOrWhiteSpace())
+                        node.Remarks = RemoveEmoji(node.Remarks);
+                    issues.ValidateFields(node, "URI line", line);
+                    nodes.Add(node);
+                }
+                catch (Exception e)
+                {
+                    issues.Record("URI line", line, node.ConfigType.ToString(), e);
+                }
+            }
+            if (nodes.Count == countBefore && issues.Skipped == skippedBefore)
+                throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "node", "Protocol parser returned no valid endpoint.");
         }
-
-        if (WireGuardConfig.TryParse(content, issues) is { } wireGuard)
-            return wireGuard;
-
-        var labeledLinks = false;
-        if (content[0] is '{' or '[')
+        catch (Exception e)
         {
-            try
-            {
-                using var document = JsonDocument.Parse(content, new JsonDocumentOptions
-                {
-                    AllowTrailingCommas = true,
-                    CommentHandling = JsonCommentHandling.Skip
-                });
-                var root = document.RootElement;
-                if (root.ValueKind != JsonValueKind.Object ||
-                    !root.TryGetProperty("proxies", out _) && !root.TryGetProperty("proxy-providers", out _))
-                {
-                    var servers = Sip008Parser.TryParse(root, issues) ?? JsonProxyList.TryParse(root, issues);
-                    if (servers != null) return servers;
-                    issues.DocumentError("Unsupported subscription format.");
-                    return [];
-                }
-            }
-            catch (JsonException e)
-            {
-                // Flow-style YAML and labeled link lists can also start with a brace.
-                labeledLinks = HasLinkListHeading(content);
-                if (!labeledLinks && !content.Contains("proxies", StringComparison.Ordinal) &&
-                    !content.Contains("proxy-providers", StringComparison.Ordinal))
-                {
-                    issues.DocumentError("Invalid JSON.", e.LineNumber + 1);
-                    return [];
-                }
-            }
-            catch (InvalidOperationException)
-            {
-                // Invalid escaped UTF-16 in a document key or version can fail on access.
-                issues.DocumentError("Invalid JSON.");
-                return [];
-            }
-        }
-
-        // Keep the first YAML key at the same indentation as subsequent top-level keys.
-        var start = text.Length - content.Length;
-        while (start > 0 && text[start - 1] is ' ' or '\t') start--;
-        if (!labeledLinks && ClashProxyList.TryParse(text[start..], issues) is { } clashServers)
-            return clashServers;
-
-        var list = new List<Server>();
-        var lineNumber = 0;
-        foreach (var line in text.GetLines(removeEmptyLines: false))
-        {
-            lineNumber++;
-            var trimmed = line.Trim().TrimStart('\uFEFF');
-            if (trimmed.Length == 0 || trimmed.StartsWith('#') || trimmed.StartsWith("//", StringComparison.Ordinal))
-                continue;
-
-            if (!trimmed.Contains("://", StringComparison.Ordinal) && TryDecodeLinks(trimmed) is { } decoded)
-            {
-                foreach (var link in decoded.GetLines())
-                    ParseLinks(link.Trim(), lineNumber);
-            }
-            else
-                ParseLinks(trimmed, lineNumber);
-        }
-        return list;
-
-        void ParseLinks(string value, int lineNumber)
-        {
-            if (value.StartsWith('#') || value.StartsWith("//", StringComparison.Ordinal)) return;
-            // Split even unsupported schemes so their credentials never become another node's remark or path.
-            var offset = 0;
-            var delimiter = value.IndexOf("://", StringComparison.Ordinal);
-            while (delimiter >= 0 && (delimiter = value.IndexOf("://", delimiter + 3, StringComparison.Ordinal)) >= 0)
-            {
-                var split = delimiter;
-                while (split > offset && !char.IsWhiteSpace(value[split - 1])) split--;
-                if (split <= offset || !Uri.CheckSchemeName(value[split..delimiter])) continue;
-                ParseLine(value[offset..split].TrimEnd(), lineNumber, true);
-                offset = split;
-            }
-            ParseLine(value[offset..], lineNumber, offset > 0);
-        }
-
-        void ParseLine(string trimmed, int lineNumber, bool multiple)
-        {
-            // Undo only HTML query separators, never URL-decode nested values or credentials twice.
-            var query = trimmed.IndexOf('?');
-            var fragment = trimmed.IndexOf('#');
-            if (query >= 0 && (fragment < 0 || query < fragment) && trimmed.Contains("&amp;", StringComparison.OrdinalIgnoreCase))
-            {
-                var end = fragment < 0 ? trimmed.Length : fragment;
-                trimmed = trimmed[..query] + trimmed[query..end].Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase) + trimmed[end..];
-            }
-            var protocol = "unknown";
-            var skippedBefore = issues.Skipped;
-            try
-            {
-                IEnumerable<Server>? parsed;
-                if (trimmed.StartsWith("Netch://", StringComparison.OrdinalIgnoreCase))
-                {
-                    protocol = "Netch";
-                    parsed = [ParseNetchUri(trimmed)];
-                }
-                else
-                {
-                    var telegram = trimmed.StartsWith("tg://socks?", StringComparison.OrdinalIgnoreCase) ||
-                        trimmed.StartsWith("https://t.me/socks?", StringComparison.OrdinalIgnoreCase);
-                    var util = telegram ? ServerHelper.GetUtilByTypeName(nameof(EConfigType.SOCKS))
-                        : ServerHelper.GetUtilByUriScheme(GetUriScheme(trimmed));
-                    if (util == null)
-                        throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedProtocol, "scheme", "Unknown URI scheme.");
-                    protocol = util.TypeName;
-                    parsed = util switch
-                    {
-                        ShadowsocksUtil ss when trimmed.StartsWith("ssd://", StringComparison.OrdinalIgnoreCase) =>
-                            ss.ResolveSsd(trimmed, issues, lineNumber),
-                        HttpUtil => HttpUtil.ParseUri(trimmed, subscription: metadata != null || multiple),
-                        _ => util.ParseUri(trimmed)
-                    };
-                }
-
-                var found = false;
-                foreach (var node in parsed ?? [])
-                {
-                    if (node == null)
-                        continue;
-                    found = true;
-                    try
-                    {
-                        if (!node.Remarks.IsNullOrWhiteSpace())
-                            node.Remarks = RemoveEmoji(node.Remarks);
-                        issues.ValidateFields(node, "URI line", lineNumber);
-                        list.Add(node);
-                    }
-                    catch (Exception e)
-                    {
-                        issues.Record("URI line", lineNumber, node.ConfigType.ToString(), e);
-                    }
-                }
-                if (!found && issues.Skipped == skippedBefore)
-                    throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, "node", "Protocol parser returned no valid endpoint.");
-            }
-            catch (Exception e)
-            {
-                issues.Record("URI line", lineNumber, protocol, e);
-            }
+            issues.Record("URI line", line, protocol, e);
         }
     }
 
-    private static string WithoutPreamble(string text)
+    private static IEnumerable<Server>? ParseUri(string text, NodeImportIssues issues, int line, bool subscription, ref string protocol)
     {
-        var span = text.AsSpan().TrimStart();
-        while (span.StartsWith("#") || span.StartsWith("//"))
+        if (text.StartsWith("Netch://", StringComparison.OrdinalIgnoreCase))
         {
-            var end = span.IndexOfAny('\r', '\n');
-            if (end < 0) return string.Empty;
-            span = span[(end + 1)..].TrimStart();
+            protocol = "Netch";
+            return [ParseNetchUri(text)];
         }
-        return text[(text.Length - span.Length)..];
+
+        var telegram = text.StartsWith("tg://socks?", StringComparison.OrdinalIgnoreCase) ||
+            text.StartsWith("https://t.me/socks?", StringComparison.OrdinalIgnoreCase);
+        var util = telegram ? ServerHelper.GetUtilByTypeName(nameof(EConfigType.SOCKS))
+            : ServerHelper.GetUtilByUriScheme(GetUriScheme(text));
+        if (util == null)
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedProtocol, "scheme", "Unknown URI scheme.");
+        protocol = util.TypeName;
+        return util switch
+        {
+            ShadowsocksUtil ss when text.StartsWith("ssd://", StringComparison.OrdinalIgnoreCase) =>
+                ss.ResolveSsd(text, issues, line),
+            MieruUtil mieru => mieru.ParseNodes(text, issues, line),
+            HttpUtil => HttpUtil.ParseUri(text, subscription),
+            _ => util.ParseUri(text)
+        };
+    }
+
+    // Only HTML query separators are escaped here. Protocol readers decode each value once.
+    private static string UnescapeQuerySeparators(string text)
+    {
+        var start = text.IndexOf('?');
+        if (start < 0 || !text.Contains("&amp;", StringComparison.OrdinalIgnoreCase)) return text;
+        var end = text.IndexOf('#');
+        if (end < 0) end = text.Length;
+        return start >= end ? text : text[..start] + text[start..end].Replace("&amp;", "&", StringComparison.OrdinalIgnoreCase) + text[end..];
     }
 
     internal static bool StartsWithScheme(string text)
     {
         var end = text.IndexOf("://", StringComparison.Ordinal);
         return end > 0 && Uri.CheckSchemeName(text[..end]);
-    }
-
-    private static bool HasLinkListHeading(string content, bool encodedLines = false)
-    {
-        // A damaged text row may follow a label. Never scan past the start of a
-        // structured document looking for a URI that might be embedded in it.
-        var hasLabel = false;
-        foreach (var raw in content.GetLines())
-        {
-            var line = raw.Trim().TrimStart('\uFEFF');
-            if (line.StartsWith('#') || line.StartsWith("//", StringComparison.Ordinal)) continue;
-            if (encodedLines)
-            {
-                try { line = WithoutPreamble(URLSafeBase64Decode(line).TrimStart('\uFEFF')).TrimEnd(); }
-                catch (FormatException) { return false; }
-                if (line.Length == 0) continue;
-            }
-            if (IsListLabel(line))
-            {
-                hasLabel = true;
-                continue;
-            }
-            if (!hasLabel) return false;
-            if (StartsWithScheme(line) || !encodedLines && TryDecodeLinks(line) != null) return true;
-            if (line.AsSpan().ContainsAny("[]{}\":<>")) return false;
-        }
-        return false;
-    }
-
-    private static bool IsListLabel(ReadOnlySpan<char> line) =>
-        line.Length >= 3 && (line[0], line[^1]) is ('[', ']') or ('{', '}') &&
-        !line[1..^1].ContainsAny("[]{}\":,");
-
-    private static string? TryDecodeLinks(string line)
-    {
-        try
-        {
-            var decoded = URLSafeBase64Decode(line).TrimStart('\uFEFF');
-            return StartsWithScheme(WithoutPreamble(decoded)) ? decoded : null;
-        }
-        catch (FormatException) { return null; }
-    }
-
-    internal static string UnwrapDocument(string text, SubscriptionMetadata? metadata = null)
-    {
-        text = text.TrimStart('\uFEFF');
-        metadata?.ReadComments(text);
-        var body = WithoutPreamble(text);
-        if (body.Length == 0 || body.Contains(':') || body[0] is '[' or '{' or '<') return text;
-
-        try
-        {
-            var bytes = DecodeBase64Bytes(body);
-            var decoded = Encoding.UTF8.GetString(bytes).TrimStart('\uFEFF');
-            if (body.AsSpan().ContainsAny('\n', '\r') &&
-                (!System.Text.Unicode.Utf8.IsValid(bytes) || HasJoinedLink(body, bytes)))
-            {
-                var content = WithoutPreamble(decoded);
-                // Concatenation can corrupt the first bytes after an unpadded Base64 label.
-                // Require a full label and a link on separate rows before splitting JSON-like data.
-                if (content.Length > 0 && content[0] is '[' or '{')
-                {
-                    if (HasLinkListHeading(body, encodedLines: true)) return text;
-                }
-                else if (!content.StartsWith('<') && !ClashProxyList.IsClashYaml(decoded))
-                    return text;
-            }
-            metadata?.ReadComments(decoded);
-            return decoded;
-        }
-        catch (FormatException) { return text; }
-    }
-
-    private static bool HasJoinedLink(string body, byte[] decoded)
-    {
-        // An invalid row can still be legal Base64 and join the next URI to a remark.
-        // A folded document can also wrap at a URI, but its decoded newline is intact.
-        var offset = 0;
-        foreach (var line in body.GetLines())
-        {
-            if (offset > 0 && TryDecodeLinks(line) is { } links)
-            {
-                if (offset % 4 != 0) return true;
-                var before = decoded.AsSpan(0, offset / 4 * 3);
-                var start = before.LastIndexOfAny((byte)'\n', (byte)'\r') + 1;
-                var prefix = Encoding.UTF8.GetString(before[start..]).TrimStart('\uFEFF').TrimStart();
-                if (prefix.Length > 0)
-                {
-                    // A fold inside "vless://" can leave a valid-looking "ss://" suffix.
-                    if (prefix.Contains(':')) return true;
-                    var scheme = prefix + GetUriScheme(WithoutPreamble(links));
-                    if (!scheme.Equals("netch", StringComparison.OrdinalIgnoreCase) &&
-                        !scheme.Equals("tg", StringComparison.OrdinalIgnoreCase) &&
-                        ServerHelper.GetUtilByUriScheme(scheme) == null)
-                        return true;
-                }
-            }
-            offset += line.Count(c => !char.IsWhiteSpace(c));
-        }
-        return false;
     }
 
     public static string GetUriScheme(string text)
@@ -343,6 +140,8 @@ public static class ShareLink
             throw new FormatException(i18N.Translate("External CLI nodes cannot be imported from share links."));
         if (server == null || server.Address.IsNullOrWhiteSpace() || server.Port is < 1 or > ushort.MaxValue)
             throw new FormatException("The Netch link must contain an address and a valid port.");
+        // Scene IDs belong to the local settings file, including for older links that still include one.
+        server.Id = Guid.NewGuid().ToString("N");
         server.ProtoExtra.CustomCoreId = null;
         return server;
     }
@@ -353,6 +152,7 @@ public static class ShareLink
             throw new NotSupportedException(i18N.Translate("External CLI nodes cannot be shared as links."));
 
         var clone = (Server)s.Clone();
+        clone.Id = null;
         clone.ProtoExtra = clone.ProtoExtra with { CustomCoreId = null };
         var jsonSerializerOptions = Global.NewCustomJsonSerializerOptions();
         jsonSerializerOptions.WriteIndented = false;
@@ -368,7 +168,7 @@ public static class ShareLink
     /// <returns>解码后的字符串</returns>
     public static string URLSafeBase64Decode(string text) => Encoding.UTF8.GetString(DecodeBase64Bytes(text));
 
-    private static byte[] DecodeBase64Bytes(string text)
+    internal static byte[] DecodeBase64Bytes(string text)
     {
         var clean = string.Concat(text.Where(c => !char.IsWhiteSpace(c)))
             .Replace('-', '+')

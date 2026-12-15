@@ -1794,22 +1794,18 @@ public sealed partial class SettingsPage : Page
     {
         var s = Global.Settings;
         var stunPresets = Socks5ServerTestUtils.GetStunPresetEndpoints();
-        var method = Choice(
-            T("Default test method", "默认测速方式"),
-            [
-                T("Smart hybrid (recommended)", "智能混合（推荐）"),
-                T("Real connection (URL-Test)", "真连接测速（URL-Test）"),
-                "TCPing",
-                "ICMPing"
-            ],
-            Enum.IsDefined(s.DelayTestMode) ? (int)s.DelayTestMode : 0);
-        method.Header = T("Default test method", "默认测速方式");
+        var modes = Enum.GetValues<DelayTestMode>();
+        var methodLabel = T("Default test method", "默认测速方式");
+        var method = Choice(methodLabel, modes.Select(mode => Format.ProbeModeLabel(mode, descriptive: true)),
+            Math.Max(0, Array.IndexOf(modes, s.DelayTestMode)));
+        method.Header = methodLabel;
         method.HorizontalAlignment = HorizontalAlignment.Stretch;
+        DelayTestMode SelectedMode() => modes[Math.Max(0, method.SelectedIndex)];
+        bool NeedsUrl() => SelectedMode() is DelayTestMode.Hybrid or DelayTestMode.UrlTest;
 
         static (bool Valid, string Normalized, string? Error) ValidateTestUrl(string raw)
         {
-            if (Uri.TryCreate(raw, UriKind.Absolute, out var parsed) &&
-                (parsed.Scheme == Uri.UriSchemeHttp || parsed.Scheme == Uri.UriSchemeHttps))
+            if (DelayTestHelper.ParseTestUrl(raw) != null)
                 return (true, raw, null);
             return (false, string.Empty, T("Enter a valid HTTP or HTTPS test URL.", "请输入有效的 HTTP 或 HTTPS 测速 URL。"));
         }
@@ -1845,8 +1841,7 @@ public sealed partial class SettingsPage : Page
 
         void SyncMethodVisibility()
         {
-            var needsUrl = method.SelectedIndex is 0 or 1;
-            var vis = needsUrl ? Visibility.Visible : Visibility.Collapsed;
+            var vis = NeedsUrl() ? Visibility.Visible : Visibility.Collapsed;
             urlChoice.Control.Visibility = vis;
             steady.Visibility = vis;
         }
@@ -1859,15 +1854,12 @@ public sealed partial class SettingsPage : Page
         if (await ShowAsync(XamlRoot, T("Latency test · STUN", "测速方式 · STUN"),
             editor, T("Save", "保存"), () =>
         {
-            var needsUrl = method.SelectedIndex is 0 or 1;
-            if (needsUrl)
+            if (NeedsUrl())
             {
                 if (urlChoice.CommitPendingInput() is { } urlErr)
                     return urlErr;
-                var rawUrl = urlChoice.GetValue();
-                if (!Uri.TryCreate(rawUrl, UriKind.Absolute, out var parsedUrl) ||
-                    (parsedUrl.Scheme != Uri.UriSchemeHttp && parsedUrl.Scheme != Uri.UriSchemeHttps))
-                    return T("Enter a valid HTTP or HTTPS test URL.", "请输入有效的 HTTP 或 HTTPS 测速 URL。");
+                if (ValidateTestUrl(urlChoice.GetValue()).Error is { } error)
+                    return error;
             }
             if (!int.TryParse(timeout.Text.Trim(), out var timeoutMs) ||
                 timeoutMs < Constants.MinDelayTestTimeout || timeoutMs > Constants.MaxDelayTestTimeout)
@@ -1878,13 +1870,11 @@ public sealed partial class SettingsPage : Page
                 return T("Enter 0 for manual testing, or an interval between 10 and 86400 seconds.", "请输入 0（仅手动）或 10 至 86400 秒之间的间隔。");
             if (stunChoice.CommitPendingInput() is { } stunErr)
                 return stunErr;
-            if (!EndpointPresetHelper.TryParseStunEndpoint(stunChoice.GetValue(), out _, out _))
-                return T("Enter a valid STUN server (host or host:port).", "请输入有效的 STUN 服务器（主机或 主机:端口）。");
-            return null;
+            return ValidateStun(stunChoice.GetValue()).Error;
         }, contentMaxWidth: 520))
         {
-            var nextMode = (DelayTestMode)Math.Clamp(method.SelectedIndex, 0, 3);
-            var needsUrl = nextMode is DelayTestMode.Hybrid or DelayTestMode.UrlTest;
+            var nextMode = SelectedMode();
+            var needsUrl = NeedsUrl();
             var nextUrl = needsUrl ? urlChoice.GetValue() : s.DelayTestUrl;
             var nextCustomUrls = urlChoice.GetCustomItems();
             if (needsUrl)

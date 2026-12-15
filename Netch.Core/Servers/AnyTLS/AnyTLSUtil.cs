@@ -18,15 +18,11 @@ public sealed class AnyTLSUtil : SingboxUtilBase, IServerUtil
     public string GetShareLink(Server s)
     {
         var query = TlsQuery(s);
-        if (s.CertSha.IsNotEmpty())
-            query["hpkp"] = Utils.Utils.UrlEncode(s.CertSha);
-        if (s.ProtoExtra.AnyTlsIdleSessionCheckIntervalSeconds is { } checkInterval and >= 0)
-            query["idle-session-check-interval"] = checkInterval.ToString(CultureInfo.InvariantCulture);
-        if (s.ProtoExtra.AnyTlsIdleSessionTimeoutSeconds is { } timeout and >= 0)
-            query["idle-session-timeout"] = timeout.ToString(CultureInfo.InvariantCulture);
-        if (s.ProtoExtra.AnyTlsMinIdleSession is { } minIdle and >= 0)
-            query["min-idle-session"] = minIdle.ToString(CultureInfo.InvariantCulture);
-        return ToShareUri(EConfigType.AnyTLS, s, Utils.Utils.UrlEncode(s.Password), query);
+        query.Add("hpkp", s.CertSha);
+        query.AddNumber("idle-session-check-interval", s.ProtoExtra.AnyTlsIdleSessionCheckIntervalSeconds, minimum: 0);
+        query.AddNumber("idle-session-timeout", s.ProtoExtra.AnyTlsIdleSessionTimeoutSeconds, minimum: 0);
+        query.AddNumber("min-idle-session", s.ProtoExtra.AnyTlsMinIdleSession, minimum: 0);
+        return query.BuildWithToken(s.Password);
     }
 
     public IEnumerable<Server> ParseUri(string text)

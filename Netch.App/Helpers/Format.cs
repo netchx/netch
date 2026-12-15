@@ -90,13 +90,12 @@ public static class Format
 
     public static string NodeName(Server server) => server.Remarks.IsNullOrWhiteSpace() ? $"{server.Address}:{server.Port}" : server.Remarks;
 
-    public static string ProbeModeLabel(DelayTestMode mode) => mode switch
+    public static string ProbeModeLabel(DelayTestMode mode, bool descriptive = false) => mode switch
     {
-        DelayTestMode.Hybrid => Ui.T("Smart hybrid", "智能混合"),
-        DelayTestMode.UrlTest => "URL-Test",
+        DelayTestMode.UrlTest => descriptive ? Ui.T("Real connection (URL-Test)", "真连接测速（URL-Test）") : "URL-Test",
         DelayTestMode.TCPing => "TCPing",
         DelayTestMode.ICMPing => "ICMPing",
-        _ => Ui.T("Smart hybrid", "智能混合")
+        _ => descriptive ? Ui.T("Smart hybrid (recommended)", "智能混合（推荐）") : Ui.T("Smart hybrid", "智能混合")
     };
 
     /// <summary>Server delay as shown next to a node: -1 is untested, -5 is testing, other negatives are failures.</summary>

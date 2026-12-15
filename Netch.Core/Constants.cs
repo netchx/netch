@@ -232,8 +232,6 @@ public static class Constants
         "chacha20-ietf-poly1305",
         "xchacha20-poly1305",
         "xchacha20-ietf-poly1305",
-        "none",
-        "plain",
         "2022-blake3-aes-128-gcm",
         "2022-blake3-aes-256-gcm",
         "2022-blake3-chacha20-poly1305"
@@ -242,6 +240,8 @@ public static class Constants
     public static readonly List<string> SsCiphers =
     [
         .. SsSecuritiesInXray,
+        "none",
+        "plain",
         "aes-128-ctr",
         "aes-192-ctr",
         "aes-256-ctr",
@@ -288,8 +288,6 @@ public static class Constants
     public static readonly List<string> SsrEncryptMethods =
     [
         "none",
-        "table",
-        "rc4",
         "rc4-md5",
         "aes-128-ctr",
         "aes-192-ctr",
@@ -299,25 +297,17 @@ public static class Constants
         "aes-256-cfb",
         "chacha20",
         "chacha20-ietf",
-        "xchacha20",
-        "salsa20"
+        "xchacha20"
     ];
 
     public static readonly List<string> SsrProtocols =
     [
         "origin",
-        "verify_deflate",
         "auth_sha1_v4",
         "auth_aes128_md5",
         "auth_aes128_sha1",
         "auth_chain_a",
-        "auth_chain_b",
-        "auth_chain_c",
-        "auth_chain_d",
-        "auth_chain_e",
-        "auth_chain_f",
-        "auth_akarin_rand",
-        "auth_akarin_spec_a"
+        "auth_chain_b"
     ];
 
     public static readonly List<string> SsrObfs =

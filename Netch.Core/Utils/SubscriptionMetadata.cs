@@ -78,4 +78,26 @@ internal sealed class SubscriptionMetadata
         url.Scheme is "https" or "http" && url.UserInfo.Length == 0 ? url.AbsoluteUri : null;
 
     internal string? UserInfo => _values.GetValueOrDefault("subscription-userinfo");
+
+    internal (ulong? Remaining, DateTimeOffset? Expiration) ReadUsage()
+    {
+        var userInfo = UserInfo;
+        if (string.IsNullOrWhiteSpace(userInfo))
+            return default;
+
+        var info = userInfo.Split(';')
+            .Select(part => part.Split('=', 2, StringSplitOptions.TrimEntries))
+            .Where(part => part.Length == 2).ToLookup(part => part[0], part => part[1], StringComparer.OrdinalIgnoreCase);
+        ulong? remaining = null;
+        if (ulong.TryParse(info["total"].FirstOrDefault(), out var total) && total > 0)
+        {
+            ulong.TryParse(info["upload"].FirstOrDefault(), out var upload);
+            ulong.TryParse(info["download"].FirstOrDefault(), out var download);
+            remaining = upload <= total && download <= total - upload ? total - upload - download : 0;
+        }
+        DateTimeOffset? expiration = null;
+        if (long.TryParse(info["expire"].FirstOrDefault(), out var expires) && expires is > 0 and <= 253402300799)
+            expiration = DateTimeOffset.FromUnixTimeSeconds(expires);
+        return (remaining, expiration);
+    }
 }

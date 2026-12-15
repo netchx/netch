@@ -214,7 +214,7 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             item.ProtoExtra.AlterId = aid;
         }
 
-        ResolveUriQuery(query, ref item);
+        ResolveUriQuery(query, item);
 
         return item;
     }

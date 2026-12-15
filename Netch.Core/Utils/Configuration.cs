@@ -138,8 +138,16 @@ public static class Configuration
 
         if (settings.Server != null)
         {
+            // SceneService resolves the first node with a given ID. Retain that binding
+            // when repairing duplicate IDs imported by older subscription readers.
+            var serverIds = new HashSet<string>(StringComparer.Ordinal);
             foreach (var server in settings.Server)
             {
+                if (string.IsNullOrWhiteSpace(server.Id) || !serverIds.Add(server.Id))
+                {
+                    server.Id = Guid.NewGuid().ToString("N");
+                    serverIds.Add(server.Id);
+                }
                 server.Group = NodeGroupHelper.NormalizeGroup(server.Group);
                 if (server.IsSub && (NodeGroupHelper.IsManualGroup(server.Group) || !subscriptionRemarks.Contains(server.Group)))
                     server.IsSub = false;

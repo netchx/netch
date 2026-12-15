@@ -95,6 +95,8 @@ public sealed class ExternalCliController : Guard, IServerController
         {
             if (CustomCoreHelper.Validate(_customCore) is { } validationError)
                 throw new MessageException(i18N.Translate(validationError));
+            if (server is MieruServer && MieruUtil.NeedsCustomMtu(server.ProtoExtra) && !CustomCoreHelper.UsesMieruMtu(server, _customCore))
+                throw new MessageException(i18N.Translate("The selected core cannot preserve the node's transport settings."));
 
             upstreamIp = await server.AutoResolveHostnameAsync();
             if (RequireLocalHttpProxy)

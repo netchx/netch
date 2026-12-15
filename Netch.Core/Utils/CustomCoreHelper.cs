@@ -239,7 +239,7 @@ public static class CustomCoreHelper
                 list.AddRange(["username", "password", "sni", "trusttunnel_quic", "insecure"]);
                 break;
             case EConfigType.Mieru:
-                list.AddRange(["username", "password", "mieru_transport", "mieru_port_range"]);
+                list.AddRange(["username", "password", "mieru_transport", "mieru_port_range", "mtu"]);
                 break;
             case EConfigType.ShadowQUIC:
                 list.AddRange(["username", "password", "sni", "alpn", "congestion", "shadowquic_versions"]);
@@ -421,34 +421,37 @@ public static class CustomCoreHelper
     {
         ArgumentNullException.ThrowIfNull(server);
         var input = NormalizeArgumentsInput(template);
-        if (input.Length == 0)
-            return string.Empty;
+        if (input.Length == 0) return string.Empty;
 
         var tokens = BuildTokenMap(server, resolvedAddress, localAddress, localPort, configFilePath);
-        var sb = new StringBuilder(input.Length + 32);
-        var inQuotes = false;
-        var precedingBackslashes = 0;
-
-        RenderCliSegment(input, tokens, sb, ref inQuotes, ref precedingBackslashes);
-        return sb.ToString().Trim();
+        return RenderTemplate(input, tokens, extension: null).Trim();
     }
 
     public static string RenderConfigTemplate(string? template, string? fileExtension, Server server, string resolvedAddress, string localAddress, ushort localPort)
     {
         ArgumentNullException.ThrowIfNull(server);
-        var normalized = NormalizeConfigTemplate(template);
-        if (normalized.Length == 0)
-            return string.Empty;
+        var input = NormalizeConfigTemplate(template);
+        if (input.Length == 0) return string.Empty;
 
-        var ext = NormalizeConfigExtension(fileExtension);
         var tokens = BuildTokenMap(server, resolvedAddress, localAddress, localPort);
-        var sb = new StringBuilder(normalized.Length + 64);
-        var inDoubleQuotes = false;
-        var inSingleQuotes = false;
-        var precedingBackslashes = 0;
+        return RenderTemplate(input, tokens, NormalizeConfigExtension(fileExtension));
+    }
 
-        RenderConfigSegment(normalized, ext, tokens, sb, ref inDoubleQuotes, ref inSingleQuotes, ref precedingBackslashes);
-        return sb.ToString();
+    internal static bool UsesMieruMtu(Server server, CustomCore? core)
+    {
+        if (core is not { Mode: CustomCoreMode.CliArguments }) return false;
+
+        // Only populated values affect conditional and fallback selection. No DNS or file I/O.
+        var hasConfig = !string.IsNullOrWhiteSpace(core.ConfigTemplate);
+        var tokens = BuildTokenMap(server, server.Address, "127.0.0.1", 1, hasConfig ? "config" : null);
+        var used = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        RenderTemplate(NormalizeArgumentsInput(core.ArgumentsTemplate), tokens, extension: null, used);
+        if (used.Contains("mtu")) return true;
+        if (!hasConfig || !used.Contains("config_file")) return false;
+
+        tokens["config_file"] = string.Empty;
+        RenderTemplate(NormalizeConfigTemplate(core.ConfigTemplate), tokens, NormalizeConfigExtension(core.ConfigFileExtension), used);
+        return used.Contains("mtu");
     }
 
     private static Dictionary<string, string> BuildTokenMap(
@@ -470,6 +473,8 @@ public static class CustomCoreHelper
             ? string.Empty
             : extra.Obfs ?? string.Empty;
         var host = server.Address ?? string.Empty;
+        var mtu = extra.WgMtu;
+        if (server is MieruServer) mtu = extra.MieruMtu is > 0 ? extra.MieruMtu : MieruUtil.DefaultMtu;
         var portText = server.Port.ToString(CultureInfo.InvariantCulture);
         var localPortText = localPort.ToString(CultureInfo.InvariantCulture);
 
@@ -525,7 +530,7 @@ public static class CustomCoreHelper
             ["preshared_key"] = extra.WgPresharedKey ?? string.Empty,
             ["interface_addr"] = extra.WgInterfaceAddress ?? string.Empty,
             ["reserved"] = extra.WgReserved ?? string.Empty,
-            ["mtu"] = extra.WgMtu?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
+            ["mtu"] = mtu?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
             ["shadowtls_version"] = extra.ShadowTlsVersion?.ToString(CultureInfo.InvariantCulture) ?? string.Empty,
             ["shadowtls_password"] = extra.ShadowTlsPassword ?? string.Empty,
             ["masque_path"] = extra.MasquePath ?? string.Empty,
@@ -537,143 +542,77 @@ public static class CustomCoreHelper
         };
     }
 
-    private static void RenderCliSegment(
-        string segment,
-        IReadOnlyDictionary<string, string> tokens,
-        StringBuilder sb,
-        ref bool inQuotes,
-        ref int precedingBackslashes)
+    // A null extension means Windows arguments. All formats share placeholder
+    // resolution and conditional blocks; only quoting and escaping differ.
+    private static string RenderTemplate(string input, IReadOnlyDictionary<string, string> tokens,
+        string? extension, HashSet<string>? used = null)
     {
-        for (var i = 0; i < segment.Length; i++)
+        var output = new StringBuilder(input.Length + 32);
+        var lineBased = extension is not (null or ".json");
+        var inDoubleQuotes = false;
+        var inSingleQuotes = false;
+        var backslashes = 0;
+        Append(input);
+        return used == null ? output.ToString() : string.Empty;
+
+        void Append(string segment)
         {
-            var ch = segment[i];
-            if (ch == '\\')
+            for (var i = 0; i < segment.Length; i++)
             {
-                precedingBackslashes++;
-                sb.Append(ch);
-                continue;
-            }
-
-            if (ch == '"')
-            {
-                if (precedingBackslashes % 2 == 0)
-                    inQuotes = !inQuotes;
-                precedingBackslashes = 0;
-                sb.Append(ch);
-                continue;
-            }
-
-            precedingBackslashes = 0;
-
-            if (ch == '{')
-            {
-                if (TryParseConditional(segment, i, tokens, out var condBody, out var condMatched, out var condClose))
+                var ch = segment[i];
+                if (ch == '\\' && !inSingleQuotes)
                 {
-                    if (condMatched)
+                    backslashes++;
+                    output.Append(ch);
+                    continue;
+                }
+                var escaped = backslashes % 2 != 0;
+                backslashes = 0;
+
+                if (ch == '{' && TryParseConditional(segment, i, tokens, out var body, out var matched, out var end))
+                {
+                    if (matched)
+                        Append(body);
+                    else if (extension == null && !inDoubleQuotes && output.Length > 0 && char.IsWhiteSpace(output[^1]) &&
+                             end + 1 < segment.Length && char.IsWhiteSpace(segment[end + 1]))
+                        end++; // Do not leave two spaces when omitting a CLI argument.
+                    i = end;
+                    continue;
+                }
+
+                if (ch == '{' && TryResolvePlaceholder(segment, i, tokens, out var value, out var close, out var selected))
+                {
+                    if (used != null)
                     {
-                        RenderCliSegment(condBody, tokens, sb, ref inQuotes, ref precedingBackslashes);
+                        if (selected != null) used.Add(selected);
                     }
-                    else if (!inQuotes && sb.Length > 0 && char.IsWhiteSpace(sb[^1]) &&
-                             condClose + 1 < segment.Length && char.IsWhiteSpace(segment[condClose + 1]))
+                    else if (extension == null)
                     {
-                        i = condClose + 1;
+                        var beforeQuote = inDoubleQuotes && close + 1 < segment.Length && segment[close + 1] == '"';
+                        output.Append(FormatWindowsArgValue(value, inDoubleQuotes, beforeQuote));
+                    }
+                    else
+                        output.Append(FormatConfigValue(value, extension, inDoubleQuotes, inSingleQuotes));
+                    i = close;
+                    continue;
+                }
+
+                if (ch == '"' && !inSingleQuotes && !escaped)
+                    inDoubleQuotes = !inDoubleQuotes;
+                else if (lineBased && ch is '\r' or '\n')
+                    inDoubleQuotes = inSingleQuotes = false;
+                else if (lineBased && ch == '\'' && !inDoubleQuotes)
+                {
+                    if (inSingleQuotes && i + 1 < segment.Length && segment[i + 1] == '\'')
+                    {
+                        output.Append("''");
+                        i++;
                         continue;
                     }
-
-                    i = condClose;
-                    continue;
+                    inSingleQuotes = !inSingleQuotes;
                 }
-
-                if (TryResolvePlaceholder(segment, i, tokens, out var val, out var close))
-                {
-                    var followedByQuote = inQuotes && close + 1 < segment.Length && segment[close + 1] == '"';
-                    sb.Append(FormatWindowsArgValue(val, inQuotes, followedByQuote));
-                    i = close;
-                    continue;
-                }
+                output.Append(ch);
             }
-
-            sb.Append(ch);
-        }
-    }
-
-    private static void RenderConfigSegment(
-        string segment,
-        string ext,
-        IReadOnlyDictionary<string, string> tokens,
-        StringBuilder sb,
-        ref bool inDoubleQuotes,
-        ref bool inSingleQuotes,
-        ref int precedingBackslashes)
-    {
-        for (var i = 0; i < segment.Length; i++)
-        {
-            var ch = segment[i];
-            if (ch is '\r' or '\n')
-            {
-                if (ext != ".json")
-                {
-                    inDoubleQuotes = false;
-                    inSingleQuotes = false;
-                }
-                precedingBackslashes = 0;
-                sb.Append(ch);
-                continue;
-            }
-
-            if (ch == '\\' && !inSingleQuotes)
-            {
-                precedingBackslashes++;
-                sb.Append(ch);
-                continue;
-            }
-
-            if (ch == '"' && !inSingleQuotes)
-            {
-                if (precedingBackslashes % 2 == 0)
-                    inDoubleQuotes = !inDoubleQuotes;
-                precedingBackslashes = 0;
-                sb.Append(ch);
-                continue;
-            }
-
-            if (ch == '\'' && ext != ".json" && !inDoubleQuotes)
-            {
-                precedingBackslashes = 0;
-                if (inSingleQuotes && i + 1 < segment.Length && segment[i + 1] == '\'')
-                {
-                    sb.Append("''");
-                    i++;
-                    continue;
-                }
-
-                inSingleQuotes = !inSingleQuotes;
-                sb.Append(ch);
-                continue;
-            }
-
-            precedingBackslashes = 0;
-
-            if (ch == '{')
-            {
-                if (TryParseConditional(segment, i, tokens, out var condBody, out var condMatched, out var condClose))
-                {
-                    if (condMatched)
-                        RenderConfigSegment(condBody, ext, tokens, sb, ref inDoubleQuotes, ref inSingleQuotes, ref precedingBackslashes);
-
-                    i = condClose;
-                    continue;
-                }
-
-                if (TryResolvePlaceholder(segment, i, tokens, out var val, out var close))
-                {
-                    sb.Append(FormatConfigValue(val, ext, inDoubleQuotes, inSingleQuotes));
-                    i = close;
-                    continue;
-                }
-            }
-
-            sb.Append(ch);
         }
     }
 
@@ -728,8 +667,10 @@ public static class CustomCoreHelper
         int startIndex,
         IReadOnlyDictionary<string, string> tokens,
         out string value,
-        out int closeIndex)
+        out int closeIndex,
+        out string? selectedKey)
     {
+        selectedKey = null;
         value = string.Empty;
         closeIndex = -1;
 
@@ -754,6 +695,7 @@ public static class CustomCoreHelper
                 if (!string.IsNullOrEmpty(candidate))
                 {
                     value = candidate;
+                    selectedKey = part;
                     break;
                 }
             }

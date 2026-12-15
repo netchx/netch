@@ -110,6 +110,25 @@ public class DelayTest
     }
 
     [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public void CoalescingUsesOnlyTheAddressesTheProbeCanActuallyTry(bool useIcmp)
+    {
+        var primary = IPAddress.Parse("127.0.0.2");
+        var alternate = IPAddress.Parse("127.0.0.3");
+        var first = new DelayTestHelper.ResolvedTarget(new SocksServer("a.example", 443), [primary, IPAddress.Loopback]);
+        var second = new DelayTestHelper.ResolvedTarget(new SocksServer("b.example", 443), [primary, alternate]);
+        var single = new DelayTestHelper.ResolvedTarget(new SocksServer("c.example", 443), [primary]);
+        var same = new DelayTestHelper.ResolvedTarget(new SocksServer("d.example", 443), [primary, IPAddress.Loopback, alternate]);
+        var otherPort = new DelayTestHelper.ResolvedTarget(new SocksServer("e.example", 8443), [primary, IPAddress.Loopback]);
+
+        Assert.AreNotEqual(first.ProbeKey(useIcmp), second.ProbeKey(useIcmp));
+        Assert.AreNotEqual(first.ProbeKey(useIcmp), single.ProbeKey(useIcmp));
+        Assert.AreEqual(first.ProbeKey(useIcmp), same.ProbeKey(useIcmp));
+        Assert.AreEqual(useIcmp, first.ProbeKey(useIcmp) == otherPort.ProbeKey(useIcmp));
+    }
+
+    [TestMethod]
     public async Task DelayTestHelperCoalescesEndpointsReportsProgressAndRestoresOnCancel()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -180,6 +199,16 @@ public class DelayTest
     }
 
     [TestMethod]
+    [DataRow("https://probe.example/generate_204", true)]
+    [DataRow("HTTP://probe.example/", true)]
+    [DataRow("ftp://probe.example/", false)]
+    [DataRow("/relative", false)]
+    public void TestUrlsUseTheSameHttpRulesForEditingAndRunning(string input, bool valid)
+    {
+        Assert.AreEqual(valid, DelayTestHelper.ParseTestUrl(input) != null);
+    }
+
+    [TestMethod]
     public async Task DefaultAndOneOffTestsKeepPerNodeMethodsAndIdentifyTcpFallback()
     {
         using var listener = new TcpListener(IPAddress.Loopback, 0);
@@ -196,7 +225,19 @@ public class DelayTest
             Assert.AreEqual(DelayStatus.Unreachable, node.Delay);
             Assert.AreEqual(DelayTestMode.UrlTest, node.LastDelayMode);
 
-            await DelayTestHelper.PerformTestAsync([node], waitFinish: true, modeOverride: DelayTestMode.Hybrid);
+            var direct = new Hysteria2Server { Address = node.Address, Port = node.Port, Password = "demo" };
+            var skipped = new ExternalCliServer();
+            var missingHost = new SocksServer { Address = " ", Port = node.Port };
+            await DelayTestHelper.PerformTestAsync([node, node, direct, skipped, missingHost],
+                waitFinish: true, modeOverride: DelayTestMode.Hybrid);
+            Assert.AreEqual(4, DelayTestHelper.CurrentTotal);
+            Assert.AreEqual(4, DelayTestHelper.CurrentCompleted);
+            Assert.AreEqual(1, DelayTestHelper.LastReachableCount);
+            Assert.AreEqual(DelayStatus.Unreachable, direct.Delay);
+            Assert.AreEqual(DelayTestMode.Hybrid, direct.LastDelayMode);
+            Assert.AreEqual(DelayStatus.Untested, skipped.Delay);
+            Assert.IsNull(skipped.LastDelayMode);
+            Assert.AreEqual(DelayStatus.DnsFailed, missingHost.Delay);
             Assert.AreEqual(DelayTestMode.Hybrid, DelayTestHelper.LastRunMode);
             Assert.IsTrue(DelayStatus.IsValid(node.Delay));
             Assert.AreEqual(DelayTestMode.TCPing, node.LastDelayMode);

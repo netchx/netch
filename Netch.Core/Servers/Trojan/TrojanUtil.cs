@@ -20,27 +20,7 @@ public class TrojanUtil : ServerUtilBase, IServerUtil
 
     public Type ServerType { get; } = typeof(TrojanServer);
 
-    public string GetShareLink(Server s)
-    {
-        var item = (TrojanServer)s;
-        if (item == null)
-        {
-            return null;
-        }
-        var remark = string.Empty;
-        if (item.Remarks.IsNotEmpty())
-        {
-            remark = "#" + Utils.Utils.UrlEncode(item.Remarks);
-        }
-        var dicQuery = new Dictionary<string, string>();
-        if (!item.ProtoExtra.Flow.IsNullOrWhiteSpace())
-        {
-            dicQuery.Add("flow", item.ProtoExtra.Flow);
-        }
-        ToUriQuery(item, null, ref dicQuery);
-
-        return ToUri(EConfigType.Trojan, item.Address, item.Port, item.Password, dicQuery, remark);
-    }
+    public string GetShareLink(Server s) => V2RayShareLink(s);
 
     public IEnumerable<Server> ParseUri(string str)
     {
@@ -58,21 +38,14 @@ public class TrojanUtil : ServerUtilBase, IServerUtil
         item.Password = Utils.Utils.UrlDecode(url.UserInfo);
 
         var query = Utils.Utils.ParseQueryString(url.Query);
-        var explicitNone = string.Equals(GetQueryValue(query, "security"), Constants.None, StringComparison.OrdinalIgnoreCase);
         item.ProtoExtra.Flow = GetQueryValue(query, "flow");
-        ResolveUriQuery(query, ref item);
+        ResolveUriQuery(query, item);
         if (item.Sni.IsNullOrEmpty())
         {
-            item.Sni = GetQueryDecoded(query, "peer");
+            item.Sni = GetQueryValue(query, "peer");
         }
-        if (explicitNone)
-        {
-            item.StreamSecurity = Constants.None;
-        }
-        else if (item.StreamSecurity.IsNullOrEmpty())
-        {
+        if (item.StreamSecurity.IsNullOrEmpty())
             item.StreamSecurity = Constants.StreamSecurity;
-        }
         return [item];
     }
 

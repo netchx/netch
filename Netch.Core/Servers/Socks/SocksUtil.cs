@@ -28,16 +28,12 @@ public class SocksUtil : ServerUtilBase, IServerUtil
         {
             return string.Empty;
         }
-        var remark = item.Remarks.IsNotEmpty()
-            ? "#" + Utils.Utils.UrlEncode(item.Remarks)
-            : string.Empty;
         var pw = item.Username.IsNotEmpty() || item.Password.IsNotEmpty()
             ? Utils.Utils.Base64Encode($"{item.Username}:{item.Password}", true)
             : string.Empty;
-        Dictionary<string, string>? dicQuery = item.ProtoExtra.Uot == true
-            ? new() { ["uot"] = "1" }
-            : null;
-        return ToUri(EConfigType.SOCKS, item.Address, item.Port, pw, dicQuery, remark);
+        var query = new ShareUriBuilder(item);
+        if (item.ProtoExtra.Uot == true) query.Add("uot", "1");
+        return query.BuildWithToken(pw);
     }
 
     public IEnumerable<Server> ParseUri(string str)

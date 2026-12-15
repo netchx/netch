@@ -90,8 +90,10 @@ public static class V2rayConfigUtils
 
     internal static Outbounds4Ray GenerateOutbound(Server server, string tag = "proxy", string? serverAddress = null)
     {
-        SubscriptionTransport.EnsureCoreSupport(server, CoreSelector.CoreKind.Xray);
+        TransportCompatibility.EnsureSupported(server, CoreSelector.CoreKind.Xray);
         var dialAddress = string.IsNullOrWhiteSpace(serverAddress) ? server.Address : serverAddress;
+        if (dialAddress != server.Address && TransportCompatibility.RequiresXrayEncryption(server, dialAddress))
+            throw new MessageException(i18N.Translate("Xray requires encryption for this server."));
         var outbound = new Outbounds4Ray
         {
             tag = tag,
@@ -121,6 +123,9 @@ public static class V2rayConfigUtils
                             }]: null
                         }
                     ];
+                    if (server is HttpServer && server.ProtoExtra.HttpHeaders.IsNotEmpty())
+                        outbound.settings.headers = ProxyHeaders.Parse(server.ProtoExtra.HttpHeaders)
+                            .ToDictionary(pair => pair.Key, pair => pair.Value.Single());
                     //没有mux选项，强制关闭
                     GenOutboundMux(outbound);
                     break;
@@ -156,7 +161,8 @@ public static class V2rayConfigUtils
                 {
                     outbound.protocol = "vmess";
                     var vmessSecurity = vmess.ProtoExtra.VmessSecurity;
-                    if (vmessSecurity == "auto" && vmess.StreamSecurity != "none" && !Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure)
+                    if (vmessSecurity == "auto" && vmess.StreamSecurity is Constants.StreamSecurity or Constants.StreamSecurityReality &&
+                        !Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure)
                     {
                         vmessSecurity = "zero";
                     }
@@ -188,7 +194,7 @@ public static class V2rayConfigUtils
                         address = dialAddress,
                         port = server.Port,
                         password = ss.Password,
-                        method = Constants.SsSecuritiesInXray.Contains( ss.ProtoExtra.SsMethod)?ss.ProtoExtra.SsMethod:"none",
+                        method = ShadowsocksUtil.NormalizeCipherName(ss.ProtoExtra.SsMethod),
                         ota = false,
                         level = 1
                     }
@@ -319,7 +325,7 @@ public static class V2rayConfigUtils
                         ? (sni.IsNotEmpty() ? sni : host.IsNotEmpty() ? Utils.Utils.String2List(host)?.First() : server.Address)
                         : null,
                     alpn = server.GetAlpn(),
-                    fingerprint = server.Fingerprint.IsNullOrEmpty() ? Global.Settings.V2RayConfig.CoreBasicItem.DefFingerprint : server.Fingerprint,
+                    fingerprint = XrayStreamOptions.TlsFingerprint(server),
                     echConfigList = server.EchConfigList,
                     echForceQuery = server.EchForceQuery
                 };
@@ -481,49 +487,6 @@ public static class V2rayConfigUtils
                     GenOutboundMux(outbound);
 
                     break;
-                //h2
-                case nameof(ETransport.h2):
-                case nameof(ETransport.http):
-                    HttpSettings4Ray httpSettings = new();
-
-                    if (host.IsNotEmpty())
-                    {
-                        httpSettings.host = Utils.Utils.String2List(host);
-                    }
-                    else if (fallbackDomain != null)
-                    {
-                        httpSettings.host = [fallbackDomain];
-                    }
-                    httpSettings.path = path;
-
-                    streamSettings.httpSettings = httpSettings;
-
-                    break;
-                //quic
-                case nameof(ETransport.quic):
-                    QuicSettings4Ray quicsettings = new()
-                    {
-                        security = host,
-                        key = path,
-                        header = new Header4Ray
-                        {
-                            type = server.HeaderType
-                        }
-                    };
-                    streamSettings.quicSettings = quicsettings;
-                    if (server.StreamSecurity == Constants.StreamSecurity)
-                    {
-                        if (!string.IsNullOrWhiteSpace(sni))
-                        {
-                            streamSettings.tlsSettings.serverName = sni;
-                        }
-                        else
-                        {
-                            streamSettings.tlsSettings.serverName = server.Address;
-                        }
-                    }
-                    break;
-
                 case nameof(ETransport.grpc):
                     GrpcSettings4Ray grpcSettings = new()
                     {
@@ -589,17 +552,8 @@ public static class V2rayConfigUtils
                     {
                         ["Authorization"] = $"Basic {Convert.ToBase64String(System.Text.Encoding.UTF8.GetBytes($"{server.Username}:{server.Password}"))}"
                     };
-                    if (server.ProtoExtra.MasqueHeaders.IsNotEmpty())
-                    {
-                        foreach (var line in server.ProtoExtra.MasqueHeaders.Split(['\r', '\n', ';', '|'], StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-                        {
-                            var index = line.IndexOf(':');
-                            if (index > 0 && index < line.Length - 1)
-                            {
-                                masqueHeaders[line[..index].Trim()] = line[(index + 1)..].Trim();
-                            }
-                        }
-                    }
+                    foreach (var (name, values) in ProxyHeaders.Parse(server.ProtoExtra.MasqueHeaders))
+                        masqueHeaders[name] = values.Single();
                     streamSettings.masqueSettings = new MasqueSettings4Ray
                     {
                         path = server.ProtoExtra.MasquePath.IsNullOrEmpty() ? "/" : server.ProtoExtra.MasquePath,

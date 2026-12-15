@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.Json.Nodes;
+using Netch.Servers;
 
 namespace Netch.Utils;
 
@@ -16,7 +17,11 @@ internal readonly record struct XhttpOptions(Dictionary<string, object>? Mihomo,
         ("h-max-reusable-secs", "hMaxReusableSecs")
     ];
 
-    internal static string Range(string value, string field)
+    internal static string Range(string value, string field) =>
+        MihomoRange(value) ?? throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field,
+            "Invalid XHTTP number or range.");
+
+    private static string? MihomoRange(string value)
     {
         var parts = value.Split('-', 2, StringSplitOptions.TrimEntries);
         if (int.TryParse(parts[0], NumberStyles.None, CultureInfo.InvariantCulture, out var min))
@@ -25,7 +30,49 @@ internal readonly record struct XhttpOptions(Dictionary<string, object>? Mihomo,
             if (int.TryParse(parts[1], NumberStyles.None, CultureInfo.InvariantCulture, out var max) && max >= min)
                 return FormattableString.Invariant($"{min}-{max}");
         }
-        throw new SubscriptionParseException(SubscriptionIssueKind.InvalidValue, field, "Invalid XHTTP number or range.");
+        return null;
+    }
+
+    // Xray Int32Range also accepts signed bounds, reversed ranges and an empty
+    // string for zero. Preserve the original value when forwarding it to Xray.
+    private static (int Min, int Max)? XrayRange(JsonElement value)
+    {
+        if (value.ValueKind == JsonValueKind.Number && value.TryGetInt32(out var number))
+            return (number, number);
+        if (value.ValueKind != JsonValueKind.String) return null;
+        var text = value.GetString().AsSpan();
+        if (text.IsEmpty) return (0, 0);
+        var dash = text[1..].IndexOf('-') + 1;
+        const NumberStyles style = NumberStyles.AllowLeadingSign;
+        if (dash == 0)
+            return int.TryParse(text, style, CultureInfo.InvariantCulture, out number) ? (number, number) : null;
+        if (!int.TryParse(text[..dash], style, CultureInfo.InvariantCulture, out var left) ||
+            !int.TryParse(text[(dash + 1)..], style, CultureInfo.InvariantCulture, out var right))
+            return null;
+        return (Math.Min(left, right), Math.Max(left, right));
+    }
+
+    private static bool ValidSessionIds(string? table, (int Min, int Max) length)
+    {
+        if (string.IsNullOrEmpty(table)) return true;
+        if (length.Min <= 0 || !table.All(char.IsAscii)) return false;
+        var symbols = table switch
+        {
+            "ALPHABET" or "alphabet" => 26,
+            "Alphabet" => 52,
+            "BASE36" or "base36" => 36,
+            "Base62" => 62,
+            "HEX" or "hex" => 16,
+            "number" => 10,
+            _ => table.Length
+        };
+        // Xray requires at least 2^31 possible IDs across all permitted lengths.
+        if (symbols < 2) return false;
+        if (length.Max >= 31) return true;
+        double count = 0;
+        for (var i = length.Min; i <= length.Max; i++)
+            count += Math.Pow(symbols, i);
+        return count >= 1L << 31;
     }
 
     internal static void Merge(JsonObject target, JsonObject additions, string? section = null)
@@ -48,89 +95,141 @@ internal readonly record struct XhttpOptions(Dictionary<string, object>? Mihomo,
         }
     }
 
-    internal static XhttpOptions Read(string? extra)
+    // The same names are accepted directly in xhttpSettings and in its nested extra.
+    // Canonical spellings preserve Xray's JSON names when importing a direct option.
+    internal static readonly HashSet<string> DirectFields = new(StringComparer.OrdinalIgnoreCase)
+    {
+        "headers", "xPaddingBytes", "xPaddingObfsMode", "xPaddingKey", "xPaddingHeader", "xPaddingPlacement",
+        "xPaddingMethod", "uplinkHTTPMethod", "sessionIDPlacement", "sessionIDKey", "sessionIDTable", "sessionIDLength",
+        "seqPlacement", "seqKey", "uplinkDataPlacement", "uplinkDataKey", "uplinkChunkSize", "noGRPCHeader",
+        "noSSEHeader", "scMaxEachPostBytes", "scMinPostsIntervalMs", "scMaxBufferedPosts", "scStreamUpServerSecs",
+        "serverMaxHeaderBytes", "xmux", "downloadSettings", "h2Params"
+    };
+
+    internal static XhttpOptions Read(string? extra, string? mode = null)
     {
         var options = new Dictionary<string, object>();
         if (string.IsNullOrWhiteSpace(extra)) return new(options, true);
         var mihomo = true;
         var xray = true;
+        string? sessionTable = null;
+        (int Min, int Max) sessionLength = default;
         try
         {
             using var doc = JsonDocument.Parse(extra, new JsonDocumentOptions { AllowDuplicateProperties = false });
             if (doc.RootElement.ValueKind != JsonValueKind.Object) return default;
-            // Xray matches known fields case-insensitively. Opaque extension keys can differ by case.
-            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var seen = new HashSet<string>();
             foreach (var prop in doc.RootElement.EnumerateObject())
             {
-                switch (prop.Name.ToLowerInvariant())
+                var value = prop.Value;
+                if (value.ValueKind == JsonValueKind.Null) continue;
+                // Keep opaque extensions untouched for Xray. Their keys may differ by case.
+                if (!DirectFields.TryGetValue(prop.Name, out var name) || name == "h2Params")
+                {
+                    mihomo = false;
+                    continue;
+                }
+                if (!seen.Add(name)) return default;
+                switch (name)
                 {
                     case "headers":
-                        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
-                        foreach (var header in prop.Value.EnumerateObject())
-                        {
-                            if (!SubscriptionTransport.IsHeaderName(header.Name) || header.Name.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
-                                header.Value.GetString() is not { } value || value.Any(c => char.IsControl(c) && c != '\t') ||
-                                !headers.TryAdd(header.Name, value)) return default;
-                        }
+                        if (ReadHeaders(value) is not { } headers) return default;
                         options["headers"] = headers;
                         break;
-                    case "nogrpcheader":
-                        options["no-grpc-header"] = prop.Value.GetBoolean();
+                    case "noGRPCHeader":
+                        options["no-grpc-header"] = value.GetBoolean();
                         break;
-                    case "xpaddingbytes":
-                        var rawPadding = prop.Value.ToString();
-                        var padding = Range(rawPadding, "x-padding-bytes");
-                        // Raw extra is sent to Xray unchanged. Only the native path normalizes whitespace.
-                        if (rawPadding.Any(char.IsWhiteSpace) || padding.StartsWith("0-", StringComparison.Ordinal) && padding != "0-0")
-                            xray = false;
-                        options["x-padding-bytes"] = padding;
+                    case "xPaddingBytes":
+                        if (XrayRange(value) is not ({ Min: > 0 } or (0, 0))) xray = false;
+                        if (MihomoRange(value.ToString()) is { } padding) options["x-padding-bytes"] = padding;
+                        else mihomo = false;
                         break;
                     case "xmux":
-                        var reuse = new Dictionary<string, object>();
-                        var reuseKeys = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-                        var limits = 0;
-                        foreach (var setting in prop.Value.EnumerateObject())
-                        {
-                            var name = setting.Name;
-                            if (name.Equals("hKeepAlivePeriod", StringComparison.OrdinalIgnoreCase))
-                            {
-                                if (!reuseKeys.Add(name)) return default;
-                                reuse["h-keep-alive-period"] = setting.Value.GetInt64();
-                            }
-                            else
-                            {
-                                var key = ReuseRanges.FirstOrDefault(pair => name.Equals(pair.Json, StringComparison.OrdinalIgnoreCase)).Native;
-                                if (key == null) { mihomo = false; continue; }
-                                if (!reuseKeys.Add(name)) return default;
-                                var raw = setting.Value.ToString();
-                                if (raw.Any(char.IsWhiteSpace)) xray = false;
-                                if (int.TryParse(raw, NumberStyles.Integer, CultureInfo.InvariantCulture, out var signed) && signed < 0)
-                                {
-                                    mihomo = false;
-                                    continue;
-                                }
-                                var range = Range(raw, key);
-                                if (key is "max-concurrency" or "max-connections" && range is not ("0" or "0-0"))
-                                    limits++;
-                                reuse[key] = range;
-                            }
-                        }
-                        // Xray only allows one positive connection or concurrency limit.
-                        if (limits > 1) xray = false;
-                        options["reuse-settings"] = reuse;
+                        var reuse = ReadReuse(value);
+                        if (reuse.Mihomo != null) options["reuse-settings"] = reuse.Mihomo;
+                        else mihomo = false;
+                        xray &= reuse.Xray;
+                        break;
+                    case "sessionIDLength":
+                        if (XrayRange(value) is not { } length) return default;
+                        sessionLength = length;
+                        mihomo = false;
+                        break;
+                    case "sessionIDTable":
+                        sessionTable = value.GetString();
+                        mihomo = false;
                         break;
                     default:
-                        // Preserve other Xray extensions verbatim, never silently drop them in Mihomo.
+                        if (!IsValidXrayOption(name, value, mode)) return default;
                         mihomo = false;
-                        continue;
+                        break;
                 }
-                if (!seen.Add(prop.Name)) return default;
             }
-            return new(mihomo ? options : null, xray);
+            return new(mihomo ? options : null, xray && ValidSessionIds(sessionTable, sessionLength));
         }
         catch (Exception e) when (e is JsonException or FormatException or InvalidOperationException)
         {
             return default;
         }
+    }
+
+    private static bool IsValidXrayOption(string name, JsonElement value, string? mode) => name switch
+    {
+        "downloadSettings" => mode != "stream-one" && XrayStreamOptions.IsValidDownload(value),
+        "xPaddingObfsMode" or "noSSEHeader" => value.ValueKind is JsonValueKind.True or JsonValueKind.False,
+        "scMaxBufferedPosts" => value.TryGetInt64(out _),
+        "serverMaxHeaderBytes" => value.TryGetInt32(out var bytes) && bytes >= 0,
+        "uplinkChunkSize" or "scMaxEachPostBytes" or "scMinPostsIntervalMs" or "scStreamUpServerSecs" =>
+            XrayRange(value) != null,
+        "xPaddingPlacement" => value.GetString() is "" or "cookie" or "header" or "query" or "queryInHeader",
+        "xPaddingMethod" => value.GetString() is "" or "repeat-x" or "tokenish",
+        "sessionIDPlacement" or "seqPlacement" => value.GetString() is "" or "path" or "cookie" or "header" or "query",
+        "uplinkDataPlacement" => value.GetString() is "" or "auto" or "body" ||
+            mode == "packet-up" && value.GetString() is "cookie" or "header",
+        "uplinkHTTPMethod" => value.ValueKind == JsonValueKind.String &&
+            (mode == "packet-up" || !string.Equals(value.GetString(), "GET", StringComparison.OrdinalIgnoreCase)),
+        _ => value.ValueKind == JsonValueKind.String
+    };
+
+    private static Dictionary<string, string>? ReadHeaders(JsonElement element)
+    {
+        var headers = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase);
+        foreach (var header in element.EnumerateObject())
+        {
+            if (!ProxyHeaders.IsValidName(header.Name) || header.Name.Equals("Host", StringComparison.OrdinalIgnoreCase) ||
+                header.Value.GetString() is not { } value || !ProxyHeaders.IsValidValue(value) ||
+                !headers.TryAdd(header.Name, value)) return null;
+        }
+        return headers;
+    }
+
+    private static XhttpOptions ReadReuse(JsonElement element)
+    {
+        var reuse = new Dictionary<string, object>();
+        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var mihomo = true;
+        var xray = true;
+        var limits = 0;
+        foreach (var setting in element.EnumerateObject())
+        {
+            var name = setting.Name;
+            if (name.Equals("hKeepAlivePeriod", StringComparison.OrdinalIgnoreCase))
+            {
+                if (!seen.Add(name)) return default;
+                reuse["h-keep-alive-period"] = setting.Value.GetInt64();
+                continue;
+            }
+
+            var key = ReuseRanges.FirstOrDefault(pair => name.Equals(pair.Json, StringComparison.OrdinalIgnoreCase)).Native;
+            if (key == null) { mihomo = false; continue; }
+            if (!seen.Add(name)) return default;
+            var bounds = XrayRange(setting.Value);
+            if (bounds == null) xray = false;
+            else if (key is "max-concurrency" or "max-connections" && bounds.Value.Max > 0) limits++;
+            if (MihomoRange(setting.Value.ToString()) is { } range) reuse[key] = range;
+            else mihomo = false;
+        }
+        // Xray only allows one positive connection or concurrency limit.
+        return new(mihomo ? reuse : null, xray && limits <= 1);
     }
 }

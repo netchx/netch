@@ -158,10 +158,15 @@ public static class CoreDelayTester
         Action<Server, int> onMissingCore,
         CancellationToken ct)
     {
-        if (coreKind == CoreSelector.CoreKind.ExternalCli)
+        void ReportMissing(int status)
         {
             foreach (var (server, _) in items)
-                onMissingCore(server, DelayStatus.Untested);
+                onMissingCore(server, status);
+        }
+
+        if (coreKind == CoreSelector.CoreKind.ExternalCli)
+        {
+            ReportMissing(DelayStatus.Untested);
             return;
         }
 
@@ -177,8 +182,7 @@ public static class CoreDelayTester
             catch (MessageException ex)
             {
                 Log.Warning("Delay test skipped for custom {Core}: {Reason}", coreKind, ex.Message);
-                foreach (var (server, _) in items)
-                    onMissingCore(server, DelayStatus.Unreachable);
+                ReportMissing(DelayStatus.Unreachable);
                 return;
             }
         }
@@ -190,8 +194,7 @@ public static class CoreDelayTester
         if (!File.Exists(exePath))
         {
             Log.Warning("Delay test skipped for {Core}: executable not found at {Path}", coreKind, exePath);
-            foreach (var (server, _) in items)
-                onMissingCore(server, DelayStatus.Unreachable);
+            ReportMissing(DelayStatus.Unreachable);
             return;
         }
 

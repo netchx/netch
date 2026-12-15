@@ -385,6 +385,8 @@ public class NodeEditors
         mieru.Port = 2010;
         mieru.Username = "m-u";
         mieru.Password = "m-p";
+        mieru.ProtoExtra.MieruProfile = " Office ";
+        mieru.ProtoExtra.MieruMtu = 1400;
         mieru.ProtoExtra.MieruTransport = "udp";
         mieru.ProtoExtra.MieruPortRange = "2010:2020";
         mieru.ProtoExtra.MieruMultiplexing = "multiplexing_high";
@@ -397,6 +399,10 @@ public class NodeEditors
             Assert.AreEqual("UDP", proxy.GetProperty("transport").GetString());
             Assert.AreEqual("MULTIPLEXING_HIGH", proxy.GetProperty("multiplexing").GetString());
             Assert.AreEqual("HANDSHAKE_NO_WAIT", proxy.GetProperty("handshake-mode").GetString());
+            Assert.IsFalse(proxy.TryGetProperty("mtu", out _));
+            var restored = ShareLink.ParseText(ShareLink.GetShareLink(mieru)).Single();
+            Assert.AreEqual("Office", restored.ProtoExtra.MieruProfile);
+            Assert.AreEqual(1400, restored.ProtoExtra.MieruMtu);
         }
 
         var sq = CreateDefault(EConfigType.ShadowQUIC);

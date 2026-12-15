@@ -195,7 +195,7 @@ public sealed class SingboxController : Guard, IServerController
 
     internal static IReadOnlyList<Dictionary<string, object?>> BuildOutbounds(Server server, string tag = "proxy", string? serverAddress = null)
     {
-        SubscriptionTransport.EnsureCoreSupport(server, CoreSelector.CoreKind.Singbox);
+        TransportCompatibility.EnsureSupported(server, CoreSelector.CoreKind.Singbox);
         var extra = server.ProtoExtra;
         void SetDialOptions(Dictionary<string, object?> target)
         {
@@ -290,7 +290,7 @@ public sealed class SingboxController : Guard, IServerController
                 ["path"] = extra.MasquePath.IsNullOrEmpty() ? null : extra.MasquePath,
                 ["tls"] = tls
             };
-            var headers = BuildHeaders(extra.MasqueHeaders);
+            var headers = ProxyHeaders.Parse(extra.MasqueHeaders);
             if (headers.Count > 0) endpoint["headers"] = headers;
             SetDialOptions(endpoint);
             return [endpoint];
@@ -313,7 +313,7 @@ public sealed class SingboxController : Guard, IServerController
                 outbound["password"] = server.Password;
                 if (server.ConfigType == EConfigType.HTTP)
                 {
-                    var headers = BuildHeaders(extra.HttpHeaders);
+                    var headers = ProxyHeaders.Parse(extra.HttpHeaders);
                     if (headers.Count > 0) outbound["headers"] = headers;
                 }
                 else
@@ -659,28 +659,6 @@ public sealed class SingboxController : Guard, IServerController
         if (fp.IsNotEmpty() && fp != "none")
             tls["utls"] = new { enabled = true, fingerprint = fp };
         return tls;
-    }
-
-    internal static Dictionary<string, List<string>> BuildHeaders(string? value)
-    {
-        var result = new Dictionary<string, List<string>>(StringComparer.OrdinalIgnoreCase);
-        if (value.IsNullOrWhiteSpace()) return result;
-
-        char[] separators = value.Contains('\r') || value.Contains('\n') ? ['\r', '\n'] : [';', '|'];
-        foreach (var line in value.Split(separators, StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries))
-        {
-            var separator = line.IndexOf(':');
-            if (separator <= 0) continue;
-            var name = line[..separator].Trim();
-            var headerValue = line[(separator + 1)..].Trim();
-            if (!result.TryGetValue(name, out var values))
-            {
-                values = [];
-                result[name] = values;
-            }
-            values.Add(headerValue);
-        }
-        return result;
     }
 
     internal static string FindExecutable()
