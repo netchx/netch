@@ -53,15 +53,49 @@ public class ModeService
 
     public void Load(bool completeSceneDefaults = false)
     {
-        Global.Modes.Clear();
-        Global.Modes.AddRange(ReadModes(ModeDirectoryFullName, LegacyIncludes));
+        var modes = ReadModes(ModeDirectoryFullName, LegacyIncludes);
         if (completeSceneDefaults)
-            foreach (var mode in Global.Modes)
+            foreach (var mode in modes)
                 ModeHelper.CompleteSceneDefaults(mode);
+        Global.Modes.Clear();
+        Global.Modes.AddRange(modes);
         AppEvents.RaiseModesChanged();
     }
 
-    internal static List<Mode> ReadModes(string root, IReadOnlyDictionary<string, string>? aliases = null)
+    public IReadOnlyList<(string FileName, Exception Error)> Reload() => Reload(ModeDirectoryFullName);
+
+    internal IReadOnlyList<(string FileName, Exception Error)> Reload(string root)
+    {
+        var errors = new List<(string FileName, Exception Error)>();
+        var modes = ReadModes(root, LegacyIncludes, (file, error) => errors.Add((file, error)));
+        foreach (var mode in modes)
+            ModeHelper.CompleteSceneDefaults(mode);
+
+        var failedPaths = errors.Select(error => error.FileName).ToHashSet(StringComparer.OrdinalIgnoreCase);
+        modes.AddRange(Global.Modes.Where(mode => failedPaths.Contains(mode.FullName)));
+        modes.Sort(CompareModes);
+        Global.Modes.Clear();
+        Global.Modes.AddRange(modes);
+        AppEvents.RaiseModesChanged();
+        return errors;
+    }
+
+    public Mode Reload(Mode mode)
+    {
+        var index = Global.Modes.FindIndex(current =>
+            string.Equals(current.FullName, mode.FullName, StringComparison.OrdinalIgnoreCase));
+        if (index < 0)
+            throw new InvalidOperationException("The mode is no longer loaded.");
+
+        var reloaded = ModeHelper.LoadMode(Global.Modes[index].FullName);
+        ModeHelper.CompleteSceneDefaults(reloaded);
+        Global.Modes[index] = reloaded;
+        Sort();
+        return reloaded;
+    }
+
+    internal static List<Mode> ReadModes(string root, IReadOnlyDictionary<string, string>? aliases = null,
+        Action<string, Exception>? onError = null)
     {
         var modes = new List<Mode>();
         LoadCore(root);
@@ -79,20 +113,18 @@ public class ModeService
 
             foreach (var file in Directory.GetFiles(modeDirectory))
             {
-                if (Path.GetFileName(file).Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase))
+                if (Path.GetFileName(file).Equals(ManifestFileName, StringComparison.OrdinalIgnoreCase) ||
+                    Path.GetExtension(file).ToLowerInvariant() is not (".json" or ".txt"))
                     continue;
 
                 try
                 {
                     modes.Add(ModeHelper.LoadMode(file, root, aliases));
                 }
-                catch (NotSupportedException)
-                {
-                    // ignored
-                }
                 catch (Exception e)
                 {
                     Log.Warning(e, "Load mode \"{FileName}\" failed", file);
+                    onError?.Invoke(file, e);
                 }
             }
         }

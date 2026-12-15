@@ -31,6 +31,8 @@ public sealed partial class ModesPage : Page
     private readonly Border _updates;
     private readonly TextBlock _updateText = Text("");
     private readonly UIElement _listContent;
+    private readonly TextBlock _reloadStatus = Caption("");
+    private bool _reloading;
     private bool _loading;
     private bool _suppressSelectionChanged;
     private bool _inEditor;
@@ -114,11 +116,16 @@ public sealed partial class ModesPage : Page
             Style = Resource<Style>("NetchUpdateNotice"), Child = Split(noticeText, go)
         };
         _query.Height = 36;
+        _reloadStatus.TextWrapping = TextWrapping.Wrap;
+        _reloadStatus.Visibility = Visibility.Collapsed;
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetLiveSetting(_reloadStatus,
+            Microsoft.UI.Xaml.Automation.Peers.AutomationLiveSetting.Polite);
         var searchSection = new StackPanel
         {
             Children =
             {
                 Split(_query, _source),
+                _reloadStatus,
                 _batchBar
             }
         };
@@ -127,6 +134,7 @@ public sealed partial class ModesPage : Page
         var interior = Body(_updates, TwoColumns(_groups, results, new GridLength(165)));
         interior.RowSpacing = 0;
         _listContent = Ui.Page(Body(Header(T("Modes", "模式"),
+                AsyncButton(T("Reload", "重新载入"), () => ReloadModesAsync(), glyph: Icons.Refresh),
                 AsyncButton(T("Import from file", "从文件导入"), ImportAsync, glyph: Icons.FolderOpen),
                 Button(T("Web proxy", "网页代理"), () => OpenEditor(ModeType.WebProxyMode), glyph: Icons.Add),
                 Button(T("Routing rules", "路由规则"), () => OpenEditor(ModeType.TunMode), glyph: Icons.Add),
@@ -336,6 +344,48 @@ public sealed partial class ModesPage : Page
         LoadGroups();
     }
 
+    private async Task ReloadModesAsync(Mode? target = null)
+    {
+        if (_reloading || XamlRoot is null)
+            return;
+
+        _reloading = true;
+        _reloadStatus.Visibility = Visibility.Collapsed;
+        try
+        {
+            if (target != null)
+            {
+                var reloaded = ModeService.Instance.Reload(target);
+                _reloadStatus.Text = TF("Reloaded {0}.", "已重新载入 {0}。", reloaded.i18NRemark);
+            }
+            else
+            {
+                var errors = ModeService.Instance.Reload();
+                _reloadStatus.Text = errors.Count == 0
+                    ? TF("Reloaded {0} modes from disk.", "已从磁盘重新载入 {0} 个模式。", Global.Modes.Count)
+                    : TF("Reload finished with {0} errors. Previously loaded versions were kept where available.",
+                        "重新载入完成，{0} 个文件加载失败；已有模式保留原内存版本。", errors.Count);
+                if (errors.Count > 0)
+                    await ShowAsync(XamlRoot, T("Could not reload some modes", "部分模式无法重新载入"),
+                        Scroll(Text(string.Join(Environment.NewLine, errors.Select(error =>
+                            $"{ModeService.Instance.GetRelativePath(error.FileName)}: {error.Error.Message}")))));
+            }
+
+            _reloadStatus.Text += " " + T("Running scenes use the new rules after restarting.", "运行中的场景需重新启动后应用新规则。");
+            _reloadStatus.Visibility = Visibility.Visible;
+        }
+        catch (Exception e)
+        {
+            Log.Warning(e, "Reload modes failed");
+            await ShowAsync(XamlRoot, T("Could not reload modes", "无法重新载入模式"),
+                Text(target == null ? e.Message : $"{SceneService.GetModeId(target)}: {e.Message}"));
+        }
+        finally
+        {
+            _reloading = false;
+        }
+    }
+
     private MenuFlyout BuildModeMenu(ListViewItem item, Mode target)
     {
         var menu = new MenuFlyout();
@@ -357,6 +407,8 @@ public sealed partial class ModesPage : Page
             menu.Items.Add(MenuItem(T("Create duplicate", "创建副本"), "\uE8C8",
                 () => DispatcherQueue.TryEnqueue(() => OpenDuplicate(target))));
             menu.Items.Add(new MenuFlyoutSeparator());
+            menu.Items.Add(MenuItem(T("Reload", "重新载入"), Icons.Refresh,
+                () => DispatcherQueue.TryEnqueue(() => ReloadModesAsync(target).Forget())));
             menu.Items.Add(MenuItem(T("Open file", "打开文件"), "\uE8E5", () => OpenModePath(target.FullName, selectInExplorer: false)));
             menu.Items.Add(MenuItem(T("Open folder", "打开所在目录"), "\uE838", () => OpenModePath(target.FullName, selectInExplorer: true)));
             menu.Items.Add(new MenuFlyoutSeparator());
