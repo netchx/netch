@@ -1462,6 +1462,12 @@ public sealed partial class ConnectionsPage : Page
 
     private void ApplyQuickRule(HotRuleKind kind, string pattern, string displayLabel)
     {
+        if (Session.Current.IsBusy)
+        {
+            ShowFeedback(T("The session is busy. Try again when it is ready.", "场景正在切换，请在切换完成后重试。"),
+                InfoBarSeverity.Warning);
+            return;
+        }
         if (_tracker.TryApplyHotRule(kind, pattern, displayLabel, out var error))
         {
             _showingRegexError = false;

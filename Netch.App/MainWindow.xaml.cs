@@ -56,6 +56,7 @@ public sealed partial class MainWindow : Window
             root.Changed += (_, _) => ApplyMinimumSize(root.RasterizationScale);
         };
 
+        SizeNavigationPane();
         ApplyTheme(Global.Settings.Theme);
         RootGrid.ActualThemeChanged += (_, _) => UpdateCaptionButtons();
         AppWindow.Closing += AppWindow_Closing;
@@ -70,24 +71,19 @@ public sealed partial class MainWindow : Window
         };
     }
 
-    private async void OnDependencyCheckFailed(Models.Scene scene, string scopeTitle, IReadOnlyList<Models.DependencyIssue> issues)
+    private async Task<bool> OnDependencyCheckFailed(Models.Scene scene, string scopeTitle,
+        IReadOnlyList<Models.DependencyIssue> issues)
     {
         try
         {
             BringToFront();
-            if (RootGrid.XamlRoot is not { } root)
-            {
-                Services.Session.Current.ErrorMessage = new Models.DependencyException(scopeTitle, issues).Message;
-                return;
-            }
-
-            if (!await Dialogs.DependencyDialog.ShowAsync(root, scene, scopeTitle, issues, () => Services.Session.Current.StartAsync(scene)))
-                Services.Session.Current.ErrorMessage = new Models.DependencyException(scopeTitle, issues).Message;
+            return RootGrid.XamlRoot is { } root &&
+                await Dialogs.DependencyDialog.ShowAsync(root, scene, scopeTitle, issues);
         }
         catch (Exception e)
         {
             Log.Warning(e, "Failed to show dependency dialog");
-            Services.Session.Current.ErrorMessage = new Models.DependencyException(scopeTitle, issues).Message;
+            return false;
         }
     }
 
@@ -119,8 +115,12 @@ public sealed partial class MainWindow : Window
         }
     }
 
+    private void SizeNavigationPane() =>
+        NavView.OpenPaneLength = Utils.i18N.LangCode is "zh-CN" or "zh-TW" ? 132 : 170;
+
     public void ReloadLanguage()
     {
+        SizeNavigationPane();
         Services.Tray.Current.ReloadLanguage();
         foreach (var item in NavView.MenuItems.Concat(NavView.FooterMenuItems).OfType<NavigationViewItem>())
             item.Content = Utils.i18N.Translate((string)item.Tag);

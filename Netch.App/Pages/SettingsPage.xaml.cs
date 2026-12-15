@@ -67,7 +67,8 @@ public sealed partial class SettingsPage : Page
 
         var heading = Stack(Text(T("Settings", "设置"), 24, true), _settingsError);
         heading.Spacing = 0;
-        Content = Ui.Page(Body(heading, TwoColumns(_categories, _pane, new GridLength(165))));
+        var categoryWidth = i18N.LangCode is "zh-CN" or "zh-TW" ? 165 : 224;
+        Content = Ui.Page(Body(heading, TwoColumns(_categories, _pane, new GridLength(categoryWidth))));
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -846,7 +847,7 @@ public sealed partial class SettingsPage : Page
     private StackPanel UpdatesPane()
     {
         var settings = Global.Settings;
-        var channels = new[] { T("Direct", "直连"), T("Current proxy", "通过当前代理"), T("GitHub mirror", "GitHub 镜像") };
+        var channels = new[] { "GitHub", T("Current proxy", "通过当前代理"), T("GitHub mirror", "GitHub 镜像"), T("Automatic", "自动") };
         var channel = Choice(T("Download channel", "下载通道"), channels, (int)settings.DownloadChannel);
 
         var mirrorChoice = new ComboBox
@@ -950,7 +951,6 @@ public sealed partial class SettingsPage : Page
                 if (await SaveSettingAsync(
                     () =>
                     {
-                        settings.DownloadChannel = DownloadChannel.GitHubMirror;
                         settings.GitHubMirror = normalized;
                         settings.CustomGitHubMirrors = nextCustom;
                     },
@@ -1004,7 +1004,7 @@ public sealed partial class SettingsPage : Page
         };
         var (mirrorRow, setMirrorVisible) = OptionalRow(
             SettingRow(Icons.Link, T("HTTPS mirror prefix", "HTTPS 镜像前缀"), mirrorContainer));
-        setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
+        setMirrorVisible(settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto);
         RebuildMirrorItems(settings.GitHubMirror);
 
         async Task SelectMirrorAsync()
@@ -1036,7 +1036,7 @@ public sealed partial class SettingsPage : Page
                 return;
 
             SetErrorOpen(false);
-            if (settings.DownloadChannel == DownloadChannel.GitHubMirror &&
+            if (settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto &&
                 string.Equals(settings.GitHubMirror, selectedMirror, StringComparison.OrdinalIgnoreCase))
             {
                 RefreshDeleteButton();
@@ -1049,13 +1049,13 @@ public sealed partial class SettingsPage : Page
             try
             {
                 await SaveSettingAsync(
-                    () => (settings.DownloadChannel, settings.GitHubMirror) = (DownloadChannel.GitHubMirror, selectedMirror),
+                    () => settings.GitHubMirror = selectedMirror,
                     () => (settings.DownloadChannel, settings.GitHubMirror) = previous);
             }
             finally
             {
                 channel.SelectedIndex = (int)settings.DownloadChannel;
-                setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
+                setMirrorVisible(settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto);
                 RebuildMirrorItems(settings.GitHubMirror);
                 SetMirrorControlsEnabled(true);
                 mirrorBusy = false;
@@ -1111,12 +1111,12 @@ public sealed partial class SettingsPage : Page
 
             var selected = (DownloadChannel)channel.SelectedIndex;
             SetErrorOpen(false);
-            if (selected != DownloadChannel.GitHubMirror && inlineRow.Visibility == Visibility.Visible)
+            if (inlineRow.Visibility == Visibility.Visible)
                 CancelInline();
-            setMirrorVisible(selected == DownloadChannel.GitHubMirror);
+            setMirrorVisible(selected is DownloadChannel.GitHubMirror or DownloadChannel.Auto);
 
             var nextMirror = settings.GitHubMirror;
-            if (selected == DownloadChannel.GitHubMirror &&
+            if (selected is DownloadChannel.GitHubMirror or DownloadChannel.Auto &&
                 !GitHubRateLimitPolicy.TryNormalizeHttpsUrl(settings.GitHubMirror, out nextMirror))
             {
                 nextMirror = Constants.GitHubMirrorPresets[0];
@@ -1144,7 +1144,7 @@ public sealed partial class SettingsPage : Page
             finally
             {
                 channel.SelectedIndex = (int)settings.DownloadChannel;
-                setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
+                setMirrorVisible(settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto);
                 RebuildMirrorItems(settings.GitHubMirror);
                 SetMirrorControlsEnabled(true);
                 mirrorBusy = false;
@@ -1174,9 +1174,16 @@ public sealed partial class SettingsPage : Page
                 settings.CheckUpdateWhenOpened = hours > 0;
             });
 
+        var prereleases = SettingToggle(settings.CheckBetaUpdate, v => settings.CheckBetaUpdate = v);
+        var appOnly = T("Only Netch can receive prereleases. Cores always use stable versions.",
+            "仅 Netch 程序可接收预发布版本，核心始终使用正式版。");
+        ToolTipService.SetToolTip(prereleases, appOnly);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(prereleases, appOnly);
+
         return Stack(
             Group(T("Download channel", "下载通道"),
-                SettingRow(Icons.Download, T("Download channel", "下载通道"), channel),
+                SettingRow(Icons.Download, T("Download channel", "下载通道"), channel,
+                    T("Automatic tries GitHub first, then the selected mirror.", "自动模式先用 GitHub，下载失败时通过所选镜像重试一次。")),
                 mirrorRow),
             Group(T("Automatic checks", "自动检查"),
                 SettingRow(Icons.Refresh, T("Automatic update checks", "自动检查更新"),
@@ -1185,7 +1192,7 @@ public sealed partial class SettingsPage : Page
                 SettingRow(Icons.Cloud, T("Update subscriptions at launch", "打开时自动更新订阅"),
                     SettingToggle(settings.UpdateServersWhenOpened, v => settings.UpdateServersWhenOpened = v)),
                 SettingRow(Icons.PreRelease, T("Include prereleases", "包含预发布版本"),
-                    SettingToggle(settings.CheckBetaUpdate, v => settings.CheckBetaUpdate = v))));
+                    prereleases)));
     }
 
     private StackPanel MaintenancePane()

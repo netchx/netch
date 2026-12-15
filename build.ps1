@@ -191,7 +191,6 @@ try {
 		New-Item -ItemType Directory -Name 'bin' | Out-Null
 		Copy-BundledModes (Join-Path $PWD 'mode') (Join-Path $PWD 'bin')
 		Copy-Item -LiteralPath "$storagePath\stun.txt", "$storagePath\nfdriver.sys", "$storagePath\aiodns.conf" -Destination 'bin' -Force
-		Copy-Item -LiteralPath "$storagePath\sing_box" -Destination 'bin' -Recurse -Force
 
 		Copy-BundledData 'GeoLite2-Country.mmdb' 'https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country.mmdb'
 		New-Item -ItemType Directory -Name 'pac' -Path 'bin' -Force | Out-Null
@@ -207,7 +206,8 @@ try {
 	}
 
 	$otherCores = Import-PowerShellDataFile (Join-Path $PSScriptRoot 'Other\cores.psd1')
-	foreach ($name in $otherCores.Keys | Sort-Object) {
+	# Xray remains in the manifest for the offline protocol tests.
+	foreach ($name in $otherCores.Keys | Where-Object { $_ -ne 'xray' } | Sort-Object) {
 		$core = $otherCores[$name]
 		$binary = Join-Path $PSScriptRoot "Other\release\$($core.File)"
 		if (-not (Test-Path -LiteralPath $binary -PathType Leaf) -or
@@ -268,9 +268,12 @@ try {
 	}
 	$licensePath = Join-Path $OutputPath 'licenses'
 	Copy-Item -Force '.\LICENSE', '.\NOTICE.txt' $licensePath
+	Copy-Item -LiteralPath "$storagePath\sing_box\LICENSE" -Destination (Join-Path $licensePath 'sing-box.txt') -Force
 	Copy-Item -LiteralPath "$storagePath\README.md" -Destination (Join-Path $licensePath 'Components.md') -Force
-	if (-not (Test-Path -LiteralPath (Join-Path $OutputPath 'bin\sing_box\libcronet.dll') -PathType Leaf)) {
-		throw 'Missing bin\sing_box\libcronet.dll in build output.'
+	foreach ($path in 'bin\xray.exe', 'bin\sing_box') {
+		if (Test-Path -LiteralPath (Join-Path $OutputPath $path)) {
+			throw "Optional core unexpectedly bundled: $path"
+		}
 	}
 
 	$redirectorPath = ".\Redirector\bin\$Configuration"

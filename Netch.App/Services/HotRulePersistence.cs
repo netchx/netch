@@ -374,6 +374,8 @@ internal static class HotRulePersistence
         if (root.Size.Height > 0)
             dialog.Resources["ContentDialogMaxHeight"] = Math.Max(360, root.Size.Height - 40);
 
+        if (!TryAcquireDialogSlot())
+            return false;
         _confirmOpen = true;
         try
         {
@@ -407,6 +409,7 @@ internal static class HotRulePersistence
         finally
         {
             _confirmOpen = false;
+            ReleaseDialogSlot();
         }
     }
 

@@ -46,7 +46,7 @@
 - **Scene-Based Acceleration**: Combine nodes and modes into Scene cards with multi-mode stacking, tray menu controls, global hotkeys, launch at startup, and auto-connect on start.
 - **Multi-Core Routing & Custom Extensions**: Automatically dispatches **Mihomo** (default), **sing-box**, or **Xray-core** based on protocol and transport capabilities, plus **External CLI** nodes and per-protocol custom cores.
 - **Connection Monitor & Web Proxy**: Real-time per-connection throughput, ETW direct-traffic inspection, and hot rule editing in Process Mode; PAC split routing, global proxy, and local mixed port (HTTP/SOCKS5) in Web Proxy mode.
-- **Latency Testing & Built-In Maintenance**: Built-in Hybrid / URLTest / TCPing / ICMPing benchmarks, GeoIP lookup, RFC 5780 NAT type detection, in-app core/rule updates with rollback, and runtime dependency checks.
+- **Latency Testing & Built-In Maintenance**: Built-in Hybrid / URLTest / TCPing / ICMPing benchmarks, GeoIP lookup, RFC 5780 NAT type detection, in-app core and rule updates, and runtime dependency checks.
 - **WinUI 3 Desktop Experience**: Light/dark themes, clipboard URI / Clash YAML import, QR code sharing, first-run onboarding wizard, 7 built-in languages, and external `i18n/` dictionary support.
 
 ## Modes
@@ -74,8 +74,8 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 | **Hysteria2** / **TUIC** / **AnyTLS** | ✅ | Mihomo | sing-box |
 | **TrustTunnel** / **Mieru** / **ShadowQUIC** | ✅ | Mihomo | — |
 | **WireGuard** / **AmneziaWG** | ✅ | Mihomo | sing-box (WireGuard multi-address) |
-| **NaiveProxy** | ❌ | sing-box | Bundled with `libcronet.dll` |
-| **MASQUE** | ✅ | sing-box | Requires updating sing-box to `>= 1.15.0-alpha.7` in Downloads |
+| **NaiveProxy** | ❌ | sing-box | Installs `libcronet.dll` with sing-box |
+| **MASQUE** | ✅ | sing-box | Requires stable sing-box `>= 1.15.0` with `masque-client`. Stable 1.14.9 cannot run MASQUE. |
 | **SOCKS5** | ✅ UoT | Direct / Mihomo | sing-box (UoT) |
 | **HTTP / HTTPS** / **SSH** | ❌ | Mihomo | sing-box |
 | **External CLI** (custom command-line node) | Depends on core | Third-party CLI | Direct SOCKS5 output; Web Proxy bridged to HTTP via Mihomo |
@@ -89,7 +89,7 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 - **Shadowsocks / ShadowsocksR**: Shadowsocks supports `obfs-local`, `v2ray-plugin`, and `ssd://`; XHTTP runs on Xray-core; `v2ray-plugin` QUIC mode and custom PEM certificates run on sing-box; ShadowsocksR supports `ssr://` and Clash YAML import.
 - **ShadowTLS / Hysteria2 / TUIC / AnyTLS**: ShadowTLS v2/v3 runs on Mihomo, while v1 or custom PEM runs on sing-box; Hysteria2 short hop intervals (`<5s`), `hop-interval-max`, `bbr-profile`, and custom PEM for all three run on sing-box.
 - **TrustTunnel / Mieru / ShadowQUIC / AmneziaWG**: Handled natively by the bundled Mihomo core with UDP support (TrustTunnel: `tt://` / HTTP/2 / HTTP/3 QUIC / ECH; Mieru: `mierus://` / `TCP`/`UDP`; ShadowQUIC: `shadowquic://` / 0-RTT; AmneziaWG: `amneziawg://` / `awg://`).
-- **WireGuard / SOCKS5 / MASQUE / HTTP / SSH**: WireGuard multiple addresses per address family, SOCKS5 UoT, HTTP multi-value headers / ALPN / Fingerprint / PEM, and SSH custom `client-version` run on sing-box; MASQUE requires manually updating sing-box to `>= 1.15.0-alpha.7`.
+- **WireGuard / SOCKS5 / MASQUE / HTTP / SSH**: WireGuard multiple addresses per address family, SOCKS5 UoT, HTTP multi-value headers / ALPN / Fingerprint / PEM, and SSH custom `client-version` run on sing-box; MASQUE requires stable sing-box `>= 1.15.0` with `masque-client`.
 - **Per-Protocol Custom Cores**: Bind external core binaries and config templates per protocol in **Settings → Custom Cores**, resolved in priority order: Node → Subscription → Protocol Default → Built-in Core.
 
 </details>
@@ -110,7 +110,7 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 <details>
 <summary>FAQ</summary>
 
-- **Missing `bin/` files warning**: Antivirus software commonly quarantines `nfdriver.sys`, `Redirector.bin`, `nfapi.dll`, `RouteHelper.bin`, `wintun.dll`, or `bin/sing_box/libcronet.dll`. Add the Netch folder to your antivirus exclusion list and re-extract the archive.
+- **Missing `bin/` files warning**: Antivirus software commonly quarantines `nfdriver.sys`, `Redirector.bin`, `nfapi.dll`, `RouteHelper.bin`, or `wintun.dll`. Add the Netch folder to your antivirus exclusion list and re-extract the archive.
 - **Windows on ARM64**: The UI and **Web Proxy mode** run under x64 emulation, but x64 kernel drivers (`nfdriver.sys` / `wintun.dll`) cannot load, so Process Mode and TUN Mode are unavailable.
 
 </details>
@@ -122,6 +122,14 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 3. Open the **Scenes** page, select a mode and node, and click the Scene card to start accelerating.
 
 Netch uses Chrome’s User-Agent by default for subscriptions. Manage the default and favorites under **Settings → Network → Subscription User-Agent**, or choose a preset or custom value per subscription.
+
+Netch includes Mihomo and the components for Process, TUN and Share modes. When a node first needs sing-box or Xray, confirm the download to continue. You can also install cores in advance under **Downloads → App and cores**, or choose **More actions → Install from ZIP** on the core row.
+
+**Settings → Updates and downloads → Download channel** defaults to GitHub. Choose **Automatic** to retry a failed GitHub download once through the selected HTTPS mirror. Cancelling stops the download. This setting does not affect subscriptions.
+
+Before extracting an app or core download, Netch compares it with a built-in or official SHA-256 digest. A mismatch stops installation. If a trusted digest is unavailable, Netch shows the source and filename and defaults to Cancel. A digest from the same mirror does not count as independent verification.
+
+Netch checks free space on the installation drive and extracts the new files there before replacing the current version. If a sing-box update was interrupted, select **Repair** in Downloads to reinstall the matching executable and DLL. Updates to Netch and its cores keep no backup and do not restore the old version on failure. If an update is interrupted, reinstall the affected core from **Downloads → Choose version**, or extract the full Netch package again if the app cannot start. Startup cleanup removes unused older Netch runtime caches and keeps the current cache and settings.
 
 ## Build from Source
 

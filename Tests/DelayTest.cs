@@ -44,6 +44,34 @@ public class DelayTest
     }
 
     [TestMethod]
+    public async Task MissingOptionalCoreOrNaiveCompanionSkipsTheProbe()
+    {
+        var dir = Directory.CreateTempSubdirectory();
+        var resolver = CoreDelayTester.CoreExecutableResolver;
+        try
+        {
+            var exe = Path.Combine(dir.FullName, "sing-box.exe");
+            CoreDelayTester.CoreExecutableResolver = _ => exe;
+            using var slots = new SemaphoreSlim(1);
+            foreach (var present in new[] { false, true })
+            {
+                if (present)
+                    File.WriteAllBytes(exe, []);
+                int? missing = null;
+                await CoreDelayTester.TestBatchAsync([(new NaiveServer(), IPAddress.Loopback)],
+                    new Uri("https://example.org"), 500, false, slots, (_, _) => Assert.Fail("Should skip"),
+                    CancellationToken.None, (_, result) => missing = result);
+                Assert.AreEqual(DelayStatus.Untested, missing);
+            }
+        }
+        finally
+        {
+            CoreDelayTester.CoreExecutableResolver = resolver;
+            dir.Delete(true);
+        }
+    }
+
+    [TestMethod]
     public void SupportsTcpPreScreenClassifiesAllProtocols()
     {
         Server[] tcpServers =

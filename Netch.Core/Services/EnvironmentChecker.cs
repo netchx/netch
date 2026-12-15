@@ -232,7 +232,29 @@ public static class EnvironmentChecker
         "bin\\pcap2socks.exe"
     ];
 
+    public static bool HasLibcronet(string path) => HasLibcronet(DefaultEnvironmentProbe.Instance, path);
+
+    private static bool HasLibcronet(IEnvironmentProbe probe, string path) =>
+        probe.FileExists(path) && probe.HasX64Library(path) && probe.GetNativeExports(path) is { } exports &&
+        exports.Contains("Cronet_Engine_Create") && exports.Contains("Cronet_UrlRequest_Create");
+
     public static bool IsOsSupported => DefaultEnvironmentProbe.Instance.IsWindowsVersionAtLeast(10, 0, MinimumWindowsBuild);
+
+    // Starting a truncated executable to ask for its version can block on a
+    // Windows loader dialog before Process.Start returns and our timeout begins.
+    public static bool HasExecutableImage(string path)
+    {
+        try
+        {
+            using var reader = new PEReader(File.OpenRead(path));
+            var headers = reader.PEHeaders;
+            return headers.PEHeader != null && headers.IsExe && !headers.IsDll;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            return false;
+        }
+    }
 
     public static EnvironmentReport Inspect(string? baseDir = null) =>
         Inspect(NormalizeBaseDir(baseDir), DefaultEnvironmentProbe.Instance);
@@ -243,7 +265,7 @@ public static class EnvironmentChecker
         ArgumentNullException.ThrowIfNull(probe);
 
         var missingCore = new List<string>();
-        foreach (var file in new[] { MihomoFile, XrayFile, AioDnsRuleFile })
+        foreach (var file in new[] { MihomoFile, AioDnsRuleFile })
         {
             if (!probe.FileExists(Path.Combine(baseDir, file)))
                 missingCore.Add(file);
@@ -251,18 +273,17 @@ public static class EnvironmentChecker
 
         var hasRootSingbox = probe.FileExists(Path.Combine(baseDir, RootSingboxFile));
         var hasSubdirSingbox = probe.FileExists(Path.Combine(baseDir, SubdirSingboxFile));
-        if (!hasRootSingbox && !hasSubdirSingbox)
-        {
-            missingCore.Add(SubdirSingboxFile);
-            if (!probe.FileExists(Path.Combine(baseDir, SubdirLibcronetFile)))
-                missingCore.Add(SubdirLibcronetFile);
-        }
-        else
+        // Optional cores may be absent. A partial sing-box installation still needs repair.
+        if (hasRootSingbox || hasSubdirSingbox)
         {
             var cronetFile = hasRootSingbox ? RootLibcronetFile : SubdirLibcronetFile;
-            if (!probe.FileExists(Path.Combine(baseDir, cronetFile)))
+            var exe = hasRootSingbox ? RootSingboxFile : SubdirSingboxFile;
+            if (probe.FileExists(Path.Combine(baseDir, exe + OptionalCore.InstallingSuffix)) ||
+                !HasLibcronet(probe, Path.Combine(baseDir, cronetFile)))
                 missingCore.Add(cronetFile);
         }
+        else if (probe.FileExists(Path.Combine(baseDir, SubdirLibcronetFile)))
+            missingCore.Add(SubdirSingboxFile);
 
         var missingProcess = CollectMissingFiles(baseDir, ProcessFiles, probe);
         var missingTun = CollectMissingFiles(baseDir, TunFiles, probe);
@@ -339,6 +360,7 @@ public static class EnvironmentChecker
         }
 
         var requiredFiles = new List<string>();
+        var optional = false;
         if (server is ExternalCliServer || customCore?.Mode == CustomCoreMode.CliArguments)
         {
             if (requireLocalHttp && !probe.FileExists(Path.Combine(baseDir, MihomoFile)))
@@ -349,19 +371,23 @@ public static class EnvironmentChecker
             switch (CoreSelector.SelectCore(server))
             {
                 case CoreSelector.CoreKind.Xray:
+                    optional = true;
                     if (!probe.FileExists(Path.Combine(baseDir, XrayFile)))
                         requiredFiles.Add(XrayFile);
                     break;
                 case CoreSelector.CoreKind.Singbox:
+                    optional = true;
                     var hasRootSingbox = probe.FileExists(Path.Combine(baseDir, RootSingboxFile));
                     var hasSubdirSingbox = probe.FileExists(Path.Combine(baseDir, SubdirSingboxFile));
-                    if (!hasRootSingbox && !hasSubdirSingbox)
-                        requiredFiles.Add(SubdirSingboxFile);
+                    var exe = hasRootSingbox ? RootSingboxFile : SubdirSingboxFile;
+                    if ((!hasRootSingbox && !hasSubdirSingbox) ||
+                        probe.FileExists(Path.Combine(baseDir, exe + OptionalCore.InstallingSuffix)))
+                        requiredFiles.Add(exe);
 
                     if (server.ConfigType == EConfigType.Naive)
                     {
                         var cronetFile = hasRootSingbox ? RootLibcronetFile : SubdirLibcronetFile;
-                        if (!probe.FileExists(Path.Combine(baseDir, cronetFile)))
+                        if (!HasLibcronet(probe, Path.Combine(baseDir, cronetFile)))
                             requiredFiles.Add(cronetFile);
                     }
                     break;
@@ -382,7 +408,8 @@ public static class EnvironmentChecker
                 DependencyScope.CoreFiles,
                 i18N.Translate("Missing core binary files"),
                 string.Format(
-                    i18N.Translate("Missing: {0}. Extract the full release archive and check antivirus quarantine."),
+                    i18N.Translate(optional ? "Install or repair the optional core in Downloads. Missing: {0}."
+                        : "Missing: {0}. Extract the full release archive and check antivirus quarantine."),
                     string.Join(", ", requiredFiles)),
                 DependencyActionKind.OpenDirectory,
                 i18N.Translate("Open directory"),

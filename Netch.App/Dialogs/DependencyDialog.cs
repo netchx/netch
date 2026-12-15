@@ -16,13 +16,11 @@ internal static class DependencyDialog
         XamlRoot root,
         Scene scene,
         string scopeTitle,
-        IReadOnlyList<DependencyIssue> initialIssues,
-        Func<Task> retryStartAsync)
+        IReadOnlyList<DependencyIssue> initialIssues)
     {
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(scene);
         ArgumentNullException.ThrowIfNull(initialIssues);
-        ArgumentNullException.ThrowIfNull(retryStartAsync);
 
         if (!TryAcquireDialogSlot())
             return false;
@@ -96,10 +94,7 @@ internal static class DependencyDialog
             ReleaseDialogSlot();
         }
 
-        if (result == ContentDialogResult.Primary)
-            await retryStartAsync();
-
-        return true;
+        return result == ContentDialogResult.Primary;
     }
 
     private static IReadOnlyList<DependencyIssue> ReevaluateSceneIssues(Scene scene)

@@ -4,8 +4,10 @@ using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json;
+using Netch.Enums;
 using Netch.Models;
 using Netch.Servers;
+using Netch.Services;
 
 namespace Netch.Utils;
 
@@ -194,8 +196,26 @@ public static class CoreDelayTester
         if (!File.Exists(exePath))
         {
             Log.Warning("Delay test skipped for {Core}: executable not found at {Path}", coreKind, exePath);
-            ReportMissing(DelayStatus.Unreachable);
+            ReportMissing(!isCustomCore && coreKind is CoreSelector.CoreKind.Singbox or CoreSelector.CoreKind.Xray
+                ? DelayStatus.Untested : DelayStatus.Unreachable);
             return;
+        }
+
+        if (!isCustomCore && (OptionalCore.InstallPending(exePath) || !CoreVersion.IsStable(await CoreVersion.InstalledAsync(exePath, ct))))
+        {
+            ReportMissing(DelayStatus.Untested);
+            return;
+        }
+
+        if (!isCustomCore && coreKind == CoreSelector.CoreKind.Singbox &&
+            !EnvironmentChecker.HasLibcronet(Path.Combine(Path.GetDirectoryName(exePath) ?? "", "libcronet.dll")))
+        {
+            // Don't poison the rest of a mixed sing-box batch with an unavailable Naive runtime.
+            foreach (var (server, _) in items.Where(item => item.Server.ConfigType == EConfigType.Naive))
+                onMissingCore(server, DelayStatus.Untested);
+            items.RemoveAll(item => item.Server.ConfigType == EConfigType.Naive);
+            if (items.Count == 0)
+                return;
         }
 
         await RunCoreSliceAsync(coreKind, exePath, isCustomCore, items, testUri, timeoutMs, steadySecondRequest, globalConcurrency, onResult, ct);

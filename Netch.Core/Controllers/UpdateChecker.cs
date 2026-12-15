@@ -148,9 +148,8 @@ public static class UpdateChecker
         }
     }
 
-    public static (string fileName, string sha256) GetLatestUpdateFileNameAndHash(string? keyword = null)
+    internal static List<(string fileName, string sha256)> ReadReleaseHashes(string body)
     {
-        var body = LatestRelease.body ?? string.Empty;
         var hashSectionIndex = body.IndexOf("## SHA256", StringComparison.OrdinalIgnoreCase);
         if (hashSectionIndex < 0)
             hashSectionIndex = body.IndexOf("校验", StringComparison.Ordinal);
@@ -167,6 +166,12 @@ public static class UpdateChecker
         if (entries.Count == 0 && hashSectionIndex > 0)
             entries = ParseEntries(body);
 
+        return entries;
+    }
+
+    public static (string fileName, string sha256) GetLatestUpdateFileNameAndHash(string? keyword = null)
+    {
+        var entries = ReadReleaseHashes(LatestRelease.body ?? string.Empty);
         if (keyword != null)
             return entries.First(e => e.fileName.Contains(keyword, StringComparison.OrdinalIgnoreCase));
 

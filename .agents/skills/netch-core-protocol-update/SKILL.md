@@ -21,13 +21,15 @@ Refer to [references/protocol-matrix.md](./references/protocol-matrix.md) for th
 | Component | Output Location | Build / Update Source | SHA-256 Check | In-App Updater (`Netch.App`) |
 | --- | --- | --- | --- | --- |
 | `mihomo` | `Other/release/mihomo.exe` -> `bin/` | [Other/cores.psd1](../../../Other/cores.psd1) | `Other/cores.psd1` | `Downloads.Cores` (`Mihomo`) |
-| `sing-box` + `libcronet.dll` | `Storage/sing_box/` -> `bin/sing_box/` | Replace from `SagerNet/sing-box` Windows amd64 zip | — | `Downloads.Cores` (`sing-box`) + `CoreFiles` |
-| `xray` | `Other/release/xray.exe` -> `bin/` | [Other/cores.psd1](../../../Other/cores.psd1) | `Other/cores.psd1` | `Downloads.Cores` (`Xray-core`) |
+| `sing-box` + `libcronet.dll` | `Storage/sing_box/` (tests) → `bin/sing_box/` on demand | Replace from `SagerNet/sing-box` Windows amd64 zip | — | `Downloads.Cores` (`sing-box`) + `CoreFiles` |
+| `xray` | `Other/release/xray.exe` (tests) → `bin/` on demand | [Other/cores.psd1](../../../Other/cores.psd1) | `Other/cores.psd1` | `Downloads.Cores` (`Xray-core`) |
 | `tun2socks` | `Other/release/tun2socks-windows-amd64.exe` -> `bin/` | [Other/cores.psd1](../../../Other/cores.psd1) | `Other/cores.psd1` | `Downloads.Cores` (`tun2socks`) |
 | `pcap2socks` | `Other/release/pcap2socks.exe` -> `bin/` | [Other/cores.psd1](../../../Other/cores.psd1) | `Other/cores.psd1` | `Downloads.Cores` (`pcap2socks`) |
 | `wintun` | `Other/release/wintun.dll` -> `bin/` | [Other/cores.psd1](../../../Other/cores.psd1) | `Other/cores.psd1` | `Downloads.Cores` (`WinTUN`) |
 
 ### Procedure
+
+Xray and sing-box are optional downloads. The default portable packages exclude both. Keep the test copies below for offline schema checks. For a new first-install version update the matching version and upstream ZIP SHA-256 in [OptionalCore.cs](../../../Netch.Core/Services/OptionalCore.cs). Use stable releases only, including for optional cores. Verify both sing-box files install together. Enable MASQUE only on a compatible stable release.
 
 1. **Bundled core downloads (`xray`, `tun2socks`, `pcap2socks`, `wintun`, `mihomo`)**:
    - Update the release URL, ZIP entry if needed, and existing archive/binary SHA-256 checks in [Other/cores.psd1](../../../Other/cores.psd1).
@@ -97,7 +99,7 @@ Validate [Netch.Core/Resources/i18n/zh-CN](../../../Netch.Core/Resources/i18n/zh
 
 When preparing portable packages (see repo root `AGENTS.md` and [.github/workflows/release.yml](../../../.github/workflows/release.yml)):
 
-- **WinUI self-contained single-file package (default)**: `./build.ps1 -Configuration Release -OutputPath release` (or `-SelfContained $true`) -> verify root `Netch.App.exe`, sibling `bin/sing_box/libcronet.dll`, `bin/`, `mode/`, `logging/`, `data/`, and `licenses/` (`LICENSE`, `NOTICE.txt`, `Components.md`).
+- **WinUI self-contained single-file package (default)**: `./build.ps1 -Configuration Release -OutputPath release` (or `-SelfContained $true`) -> verify root `Netch.App.exe`, bundled `bin/mihomo.exe`, `bin/`, `mode/`, `logging/`, `data/`, and `licenses/` (`LICENSE`, `NOTICE.txt`, `Components.md`).
 - **WinUI framework-dependent single-file package (requires system `.NET 10 Runtime (x64)`)**: `./build.ps1 -Configuration Release -OutputPath release-framework-dependent -SelfContained $false` -> verify the same single-file directory layout with only `Netch.App.exe` at the root.
 
 ---

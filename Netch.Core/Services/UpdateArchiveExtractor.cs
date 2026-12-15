@@ -37,7 +37,8 @@ public static class UpdateArchiveExtractor
         ExtractToDirectory(archivePath, destinationDirectory, null);
 
     public static void ExtractToDirectory(string archivePath, string destinationDirectory,
-        IProgress<ArchiveExtractProgress>? progress, CancellationToken cancellationToken = default)
+        IProgress<ArchiveExtractProgress>? progress, CancellationToken cancellationToken = default,
+        Action<long>? checkSpace = null)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(archivePath);
         ArgumentException.ThrowIfNullOrWhiteSpace(destinationDirectory);
@@ -56,8 +57,10 @@ public static class UpdateArchiveExtractor
         {
             using var archive = SevenZipArchive.OpenArchive(archivePath);
             var files = archive.Entries.Where(entry => !entry.IsDirectory).ToArray();
+            var total = files.Sum(entry => entry.Size);
+            checkSpace?.Invoke(total);
             using var reader = archive.ExtractAllEntries();
-            CopyEntries(ReadEntries(), files.Sum(entry => entry.Size), files.Length, progress, cancellationToken);
+            CopyEntries(ReadEntries(), total, files.Length, progress, cancellationToken);
             return;
 
             IEnumerable<Entry> ReadEntries()
@@ -88,6 +91,7 @@ public static class UpdateArchiveExtractor
                 else
                     files.Add((entry, path));
             }
+            checkSpace?.Invoke(files.Sum(file => file.Entry.Length));
             ExtractZipEntries(files, progress, cancellationToken);
             return;
         }

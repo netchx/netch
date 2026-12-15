@@ -11,4 +11,4 @@ The first command refreshes all five cores in `Other/release/`; the second refre
 
 - Mihomo uses the Windows amd64-v1 release.
 - tun2socks uses the Windows amd64 release (GOAMD64=v1).
-- Xray-core provides XHTTP support.
+- Xray-core is downloaded on demand for advanced XHTTP. The local copy is used for offline tests only.

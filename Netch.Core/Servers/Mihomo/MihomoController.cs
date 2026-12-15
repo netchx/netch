@@ -6,15 +6,19 @@ using System.Text.Json;
 using Netch.Controllers;
 using Netch.Interfaces;
 using Netch.Models;
+using Netch.Services;
 using Netch.Utils;
 
 namespace Netch.Servers;
 
 public sealed class MihomoController : Guard, IServerController
 {
+    private readonly bool _isCustomExecutable;
+
     public MihomoController(string? executablePath = null) : base(ResolveExecutable(executablePath), encoding: Encoding.UTF8)
     {
-        if (!string.IsNullOrWhiteSpace(executablePath))
+        _isCustomExecutable = !string.IsNullOrWhiteSpace(executablePath);
+        if (_isCustomExecutable)
         {
             var dir = Path.GetDirectoryName(ExecutablePath);
             if (!string.IsNullOrEmpty(dir))
@@ -34,6 +38,9 @@ public sealed class MihomoController : Guard, IServerController
 
     public async Task<SocksServer> StartAsync(Server server)
     {
+        if (!_isCustomExecutable)
+            await CoreVersion.RequireStableAsync(ExecutablePath);
+
         var address = this.LocalAddress();
         var port = this.Socks5LocalPort();
         var upstream = await server.AutoResolveHostnameAsync();

@@ -44,6 +44,8 @@ public class TUNController : IModeController
         if (mode is not TunMode tunMode)
             throw new InvalidOperationException();
 
+        await CoreVersion.RequireStableAsync(Path.Combine(Global.NetchDir, Constants.TUN2SocksFile));
+        await CoreVersion.RequireStableAsync(Path.Combine(Global.NetchDir, Constants.WintunDllFile));
         _mode = tunMode;
         _socksServer = server;
         _tunConfig = tunMode.Network ?? Global.Settings.TUNTAP;
