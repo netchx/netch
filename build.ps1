@@ -192,7 +192,6 @@ try {
 		Copy-BundledModes (Join-Path $PWD 'mode') (Join-Path $PWD 'bin')
 		Copy-Item -LiteralPath "$storagePath\stun.txt", "$storagePath\nfdriver.sys", "$storagePath\aiodns.conf" -Destination 'bin' -Force
 
-		Copy-BundledData 'GeoLite2-Country.mmdb' 'https://raw.githubusercontent.com/Loyalsoldier/geoip/release/Country.mmdb'
 		New-Item -ItemType Directory -Name 'pac' -Path 'bin' -Force | Out-Null
 		foreach ($pacName in 'proxy-list.txt', 'gfw.txt', 'direct-list.txt') {
 			Copy-BundledData "pac\$pacName" @(

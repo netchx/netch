@@ -11,7 +11,6 @@
 | bin/RouteHelper.bin | 路由辅助组件，由本仓库构建。 |
 | bin/aiodns.conf | 内置 AioDNS 域名分流规则。 |
 | bin/pac/proxy-list.txt、gfw.txt、direct-list.txt | 网页代理 PAC 域名规则表。https://github.com/Loyalsoldier/v2ray-rules-dat |
-| bin/GeoLite2-Country.mmdb | 可选的出口国家识别数据。https://github.com/Loyalsoldier/geoip |
 | bin/stun.txt | NAT 测试服务器列表。 |
 
 许可证与归属声明随包提供，见 `LICENSE`、`NOTICE.txt` 和 `bin/sing_box/LICENSE`。

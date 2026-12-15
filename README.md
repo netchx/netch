@@ -46,7 +46,7 @@
 - **场景化加速**：将「节点 + 模式」组合为场景卡片，支持多模式组合、托盘菜单、全局快捷键、开机自启与启动即连。
 - **多核心与自定义扩展**：按协议与传输特性自动调度 **Mihomo**（默认）、**sing-box** 或 **Xray-core**，支持 **External CLI** 与按协议自定义核心。
 - **连接监控与网页代理**：进程模式支持实时连接速率、ETW 直连观测与热调规则；网页代理支持 PAC 分流、全局代理与本地混合端口（HTTP/SOCKS5）。
-- **测速诊断与内置维护**：内置 Hybrid / URLTest / TCPing / ICMPing 测速、GeoIP 与 RFC 5780 NAT 检测，支持应用内核心/规则更新与运行依赖自检。
+- **测速诊断与内置维护**：内置 Hybrid / URLTest / TCPing / ICMPing 测速与 RFC 5780 NAT 检测，支持应用内核心/规则更新与运行依赖自检。
 - **WinUI 3 桌面体验**：深浅色主题，支持剪贴板 URI、Clash YAML、二维码分享与首次向导，内置 7 种语言并支持外置 `i18n/` 词典。
 
 ## 工作模式
@@ -164,7 +164,6 @@ Netch 的实现离不开以下优秀的开源项目、驱动与数据维护者�
 
 ### 外部数据与检测
 
-- [Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) & [MaxMind GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) — 节点出口国家/地区识别数据库
 - [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) — 网页代理 PAC 域名规则表（`proxy-list`、`gfw`、`direct-list`）来源
 - [NatTypeTester](https://github.com/HMBSbige/NatTypeTester) — RFC 5780 UDP NAT 检测与预设 STUN 列表参考
 - [dnsmasq-china-list](https://github.com/felixonmars/dnsmasq-china-list) — AioDNS 国内域名分流列表来源

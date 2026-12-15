@@ -46,7 +46,7 @@
 - **Scene-Based Acceleration**: Combine nodes and modes into Scene cards with multi-mode stacking, tray menu controls, global hotkeys, launch at startup, and auto-connect on start.
 - **Multi-Core Routing & Custom Extensions**: Automatically dispatches **Mihomo** (default), **sing-box**, or **Xray-core** based on protocol and transport capabilities, plus **External CLI** nodes and per-protocol custom cores.
 - **Connection Monitor & Web Proxy**: Real-time per-connection throughput, ETW direct-traffic inspection, and hot rule editing in Process Mode; PAC split routing, global proxy, and local mixed port (HTTP/SOCKS5) in Web Proxy mode.
-- **Latency Testing & Built-In Maintenance**: Built-in Hybrid / URLTest / TCPing / ICMPing benchmarks, GeoIP lookup, RFC 5780 NAT type detection, in-app core and rule updates, and runtime dependency checks.
+- **Latency Testing & Built-In Maintenance**: Built-in Hybrid / URLTest / TCPing / ICMPing benchmarks, RFC 5780 NAT type detection, in-app core and rule updates, and runtime dependency checks.
 - **WinUI 3 Desktop Experience**: Light/dark themes, clipboard URI / Clash YAML import, QR code sharing, first-run onboarding wizard, 7 built-in languages, and external `i18n/` dictionary support.
 
 ## Modes
@@ -164,7 +164,6 @@ Netch builds upon the work of these open-source projects, driver vendors, and da
 
 ### External Data & Diagnostics
 
-- [Loyalsoldier/geoip](https://github.com/Loyalsoldier/geoip) & [MaxMind GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) — Geolocation database for exit node country/region detection
 - [Loyalsoldier/v2ray-rules-dat](https://github.com/Loyalsoldier/v2ray-rules-dat) — Domain lists (`proxy-list`, `gfw`, `direct-list`) for Web Proxy PAC rules
 - [NatTypeTester](https://github.com/HMBSbige/NatTypeTester) — RFC 5780 UDP NAT detection and preset STUN server list reference
 - [dnsmasq-china-list](https://github.com/felixonmars/dnsmasq-china-list) — China domain list source for AioDNS split DNS

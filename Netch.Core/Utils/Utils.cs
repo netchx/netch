@@ -1,5 +1,3 @@
-using DnsClient;
-using MaxMind.GeoIP2;
 using Microsoft.Win32.TaskScheduler;
 using Netch.Models;
 using System.Collections.Specialized;
@@ -18,23 +16,6 @@ namespace Netch.Utils;
 public static class Utils
 {
     private static readonly string _tag = "Utils";
-
-    /// <summary>
-    ///     The GeoIP database is memory mapped once and shared. Opening a new
-    ///     reader for every lookup re-read the database and leaked the mapping.
-    /// </summary>
-    private static readonly Lazy<DatabaseReader?> GeoIpReader = new(() =>
-    {
-        try
-        {
-            return new DatabaseReader("bin\\GeoLite2-Country.mmdb");
-        }
-        catch (Exception e)
-        {
-            Log.Warning(e, "Load GeoIP database failed");
-            return null;
-        }
-    });
 
     public static void Open(string path)
     {
@@ -112,43 +93,6 @@ public static class Utils
         {
             return DelayStatus.Unreachable;
         }
-    }
-
-    public static async Task<string> GetCityCodeAsync(string address)
-    {
-        var separator = address.IndexOf(':');
-        if (IPEndPoint.TryParse(address, out var endpoint))
-            address = endpoint.Address.ToString();
-        else if (separator >= 0 && !IPAddress.TryParse(address, out _))
-            address = address[..separator];
-
-        string? country = null;
-        try
-        {
-            var databaseReader = GeoIpReader.Value;
-            if (databaseReader == null)
-                return "Unknown";
-
-            if (IPAddress.TryParse(address, out _))
-            {
-                country = databaseReader.Country(address).Country.IsoCode;
-            }
-            else
-            {
-                var dnsResult = await DnsUtils.LookupAsync(address);
-
-                if (dnsResult != null)
-                    country = databaseReader.Country(dnsResult).Country.IsoCode;
-            }
-        }
-        catch
-        {
-            // ignored
-        }
-
-        country ??= "Unknown";
-
-        return country;
     }
 
     public static async Task<string> Sha256CheckSumAsync(string filePath)
