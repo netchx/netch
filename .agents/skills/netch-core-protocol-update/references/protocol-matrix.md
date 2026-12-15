@@ -16,7 +16,7 @@
 | `AnyTLS` | `AnyTLSServer` | `AnyTLSUtil` | `anytls://` (443) | `anytls` | Mihomo, sing-box (PEM cert) |
 | `WireGuard` | `WireGuardServer` | `WireGuardUtil` | `wireguard://`, `wg://` (explicit port req.; promotes to `AmneziaWG` if AWG params present) | `wireguard` | Mihomo, sing-box (>1 address in same IP family) |
 | `Naive` | `NaiveServer` | `NaiveUtil` | `naive://`, `naive+https://`, `naive+quic://` (443) | `naive` | sing-box (+ `libcronet.dll`) |
-| `MASQUE` | `MASQUEServer` | `MASQUEUtil` | `masque://` (443) | `masque` | sing-box (`>= 1.15.0-alpha.7` CONNECT-IP; bundled 1.14.4 lacks it) |
+| `MASQUE` | `MASQUEServer` | `MASQUEUtil` | `masque://` (443) | `masque` | stable sing-box `>= 1.15.0` with masque-client support |
 | `SSH` | `SSHServer` | `SSHUtil` | `ssh://` (22); exports `Netch://` on extended SSH options | `ssh` | Mihomo, sing-box (`client-version` / PEM cert) |
 | `ShadowTLS` | `ShadowTLSServer` | `ShadowTLSUtil` | `ss://` (`plugin=shadow-tls`); exports `Netch://` on extended options | `ss` (`plugin: shadow-tls`) | Mihomo (v2/v3), sing-box (v1-v3 / `uot` / CertSha / ECH / PEM cert) |
 | `TrustTunnel` | `TrustTunnelServer` | `TrustTunnelUtil` | `trusttunnel://`, `tt://` (443; supports RFC 9000 varint TLV deep-links); exports `Netch://` with Cert/ECH | `trusttunnel` | Mihomo |

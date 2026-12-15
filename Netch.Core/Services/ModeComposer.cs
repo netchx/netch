@@ -54,15 +54,12 @@ public static class ModeComposer
         return true;
     }
 
-    public static bool ValidateSelection(IReadOnlyList<Mode>? modes, out string? error)
-    {
-        if (modes == null || modes.Count == 0)
-        {
-            error = i18N.Translate("Select at least one mode.");
-            return false;
-        }
+    public static bool ValidateSelection(IReadOnlyList<Mode>? modes, out string? error) =>
+        ValidateSelection(modes, out _, out error);
 
-        var unique = DeduplicateModes(modes);
+    private static bool ValidateSelection(IReadOnlyList<Mode>? modes, out IReadOnlyList<Mode> unique, out string? error)
+    {
+        unique = modes is { Count: > 0 } ? DeduplicateModes(modes) : [];
         if (unique.Count == 0)
         {
             error = i18N.Translate("Select at least one mode.");
@@ -95,10 +92,9 @@ public static class ModeComposer
 
     public static ModeComposition Compose(IReadOnlyList<Mode> modes)
     {
-        if (!ValidateSelection(modes, out var error))
+        if (!ValidateSelection(modes, out var sourceModes, out var error))
             throw new MessageException(error ?? i18N.Translate("Select at least one mode."));
 
-        var sourceModes = DeduplicateModes(modes);
         var processModes = sourceModes.OfType<Redirector>().ToArray();
         var tunModes = sourceModes.OfType<TunMode>().ToArray();
         var webMode = sourceModes.OfType<WebProxyMode>().FirstOrDefault();

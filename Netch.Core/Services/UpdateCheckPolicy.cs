@@ -1,6 +1,7 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Text.Json;
+using Netch.Enums;
 
 namespace Netch.Services;
 
@@ -217,6 +218,10 @@ public static class DownloadNoticeFormatter
 
 public sealed class CachedApiResponse
 {
+    public bool OfficialGitHub { get; set; }
+
+    public string? Source { get; set; }
+
     public string? ETag { get; set; }
 
     public string Body { get; set; } = string.Empty;
@@ -267,9 +272,51 @@ public sealed class UpdateCacheState
 
     public DateTimeOffset? LastCheckedUtc { get; set; }
 
+    // Existing cache files store the GitHub origin deadline in this field.
     public DateTimeOffset? RateLimitResetUtc { get; set; }
+    public Dictionary<string, DateTimeOffset> OtherRateLimits { get; set; } = [];
+
+    public void RecordLimit(string source, DateTimeOffset reset)
+    {
+        if (source.Length == 0)
+            RateLimitResetUtc = reset;
+        else
+            OtherRateLimits[source] = reset;
+    }
+
+    public (DownloadChannel Channel, DateTimeOffset? BlockedUntil) ApiRoute(
+        DownloadChannel channel, string mirror, DateTimeOffset now)
+    {
+        var direct = RateLimitResetUtc > now ? RateLimitResetUtc : null;
+        if (channel == DownloadChannel.Direct)
+            return (channel, direct);
+        var key = channel == DownloadChannel.Proxy ? "proxy" : mirror.TrimEnd('/');
+        DateTimeOffset? other = OtherRateLimits.TryGetValue(key, out var reset) && reset > now ? reset : null;
+        if (channel != DownloadChannel.Auto)
+            return (channel, other);
+        if (key.Length == 0 || other != null && direct == null)
+            return (DownloadChannel.Direct, direct);
+        if (direct == null)
+            return (DownloadChannel.Auto, null);
+        if (other == null)
+            return (DownloadChannel.GitHubMirror, null);
+        return (channel, direct < other ? direct : other);
+    }
 
     public Dictionary<string, CachedApiResponse> ApiResponses { get; set; } = new(StringComparer.OrdinalIgnoreCase);
+
+    // Keep one mirror slot per endpoint. Only the origin slot can supply a trusted digest.
+    private static string ResponseKey(string url, string? source) =>
+        source is "" or "proxy" ? url : "mirror:" + url;
+
+    public void StoreResponse(string url, CachedApiResponse response) =>
+        ApiResponses[ResponseKey(url, response.Source)] = response;
+
+    public CachedApiResponse? ResponseFor(string url, string source)
+    {
+        var entry = ApiResponses.GetValueOrDefault(ResponseKey(url, source));
+        return entry?.Source == source ? entry : null;
+    }
 
     public Dictionary<string, CachedUpdateEntry> CoreLatest { get; set; } = new(StringComparer.OrdinalIgnoreCase);
 
@@ -308,6 +355,7 @@ public sealed class UpdateCacheStore(string filePath)
             {
                 var json = File.ReadAllText(FilePath);
                 var state = JsonSerializer.Deserialize<UpdateCacheState>(json, SerializerOptions) ?? new UpdateCacheState();
+                state.OtherRateLimits ??= [];
                 state.ApiResponses = new Dictionary<string, CachedApiResponse>(state.ApiResponses ?? [], StringComparer.OrdinalIgnoreCase);
                 state.CoreLatest = new Dictionary<string, CachedUpdateEntry>(state.CoreLatest ?? [], StringComparer.OrdinalIgnoreCase);
                 state.CoreHistory = new Dictionary<string, CachedCoreHistory>(state.CoreHistory ?? [], StringComparer.OrdinalIgnoreCase);

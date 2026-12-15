@@ -19,12 +19,6 @@ internal static class NodeEditor
 {
     private static bool _natDialogActive;
 
-    public static async Task<int> ImportClipboardAsync()
-    {
-        var result = await ImportTextAsync(await ClipboardTextAsync());
-        return result.Count;
-    }
-
     internal static async Task<(string Text, string? FilePath)?> ReadImportInputAsync(Window owner, bool fromFile)
     {
         if (!fromFile)
@@ -42,11 +36,10 @@ internal static class NodeEditor
     internal static async Task<(int Count, string Issue, string Group)> ImportTextAsync(string text, string? filePath = null, XamlRoot? root = null)
     {
         var issues = new NodeImportIssues();
-        var imported = ShareLink.ParseCandidates(text, issues);
+        var (imported, group) = ShareLink.ParseImportCandidates(text, issues, filePath);
         if (imported.Count == 0)
-            return (0, issues.Summary, Constants.DefaultGroup);
+            return (0, issues.Summary, group);
 
-        var group = NodeGroupHelper.ResolveImportGroupName(text, filePath);
         foreach (var server in imported)
         {
             server.Id = Guid.NewGuid().ToString("N");
@@ -1192,24 +1185,21 @@ internal static class NodeEditor
         }, contentMaxWidth: 560))
             return false;
 
-        if (existing != null)
+        try
         {
-            var index = Global.Settings.Server.IndexOf(existing);
-            if (index < 0)
-            {
-                AppEvents.Notify(T("The node changed. Reopen the editor and try again.", "节点已变更，请重新打开编辑器。"), false);
-                return false;
-            }
-            Global.Settings.Server[index] = server;
+            await ServerEditorHelper.SaveNodeAsync(server, existing);
+            return true;
         }
-        else
+        catch (MessageException e)
         {
-            server.Group = Constants.DefaultGroup;
-            server.IsSub = false;
-            Global.Settings.Server.Add(server);
+            AppEvents.Notify(e.Message, false);
         }
-        await Configuration.SaveAsync();
-        return true;
+        catch (Exception e)
+        {
+            Log.Warning(e, "Could not save node");
+            await ShowAsync(root, T("Operation failed", "操作失败"), Text(e.Message));
+        }
+        return false;
     }
 
     public static async Task ShareAsync(XamlRoot? root, Server server, bool qr)

@@ -69,9 +69,9 @@ internal static class MihomoConfig
         BuildProxyForSubscription(server, upstream, null, name);
 
     internal static Dictionary<string, object?> BuildProxyForSubscription(Server server, string upstream,
-        Subscription? importing, string name = "upstream")
+        Subscription? importing, string name = "upstream", XhttpOptions? xhttp = null)
     {
-        TransportCompatibility.EnsureSupported(server, CoreSelector.CoreKind.Mihomo);
+        xhttp = TransportCompatibility.EnsureSupported(server, CoreSelector.CoreKind.Mihomo, xhttp);
         var extra = server.ProtoExtra;
         var proxy = new Dictionary<string, object?>
         {
@@ -121,7 +121,7 @@ internal static class MihomoConfig
             case VLESSServer:
             case VMessServer:
             case TrojanServer:
-                ConfigureV2ray(proxy, server);
+                ConfigureV2ray(proxy, server, xhttp?.Mihomo);
                 break;
             case WireGuardServer:
                 ConfigureWireGuard(proxy, server);
@@ -182,7 +182,7 @@ internal static class MihomoConfig
         return proxy;
     }
 
-    private static void ConfigureV2ray(Dictionary<string, object?> proxy, Server server)
+    private static void ConfigureV2ray(Dictionary<string, object?> proxy, Server server, Dictionary<string, object>? xhttp)
     {
         var extra = server.ProtoExtra;
         if (server is TrojanServer)
@@ -279,7 +279,7 @@ internal static class MihomoConfig
             case "xhttp" when server is VLESSServer:
                 proxy["network"] = "xhttp";
                 var xhttpHost = server.Sni.IsNotEmpty() && server.StreamSecurity == "tls" ? server.Sni : server.Address;
-                var xhttp = XhttpOptions.Read(server.Extra).Mihomo ??
+                if (xhttp == null)
                     throw new MessageException(i18N.Translate("The selected core cannot preserve the node's transport settings."));
                 xhttp["path"] = path;
                 xhttp["host"] = host.IsNotEmpty() ? host : ProxyUri.Host(xhttpHost);

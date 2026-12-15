@@ -336,20 +336,44 @@ internal static class Ui
         Margin = new Thickness(0, 0, 0, 2.5)
     };
 
-    private static bool _dialogOpen;
+    private static TaskCompletionSource? _dialogClosed;
 
     internal static bool TryAcquireDialogSlot()
     {
-        if (_dialogOpen)
+        if (_dialogClosed != null)
             return false;
 
-        _dialogOpen = true;
+        _dialogClosed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         return true;
     }
 
-    internal static void ReleaseDialogSlot() => _dialogOpen = false;
+    internal static void ReleaseDialogSlot()
+    {
+        var completion = _dialogClosed;
+        _dialogClosed = null;
+        completion?.TrySetResult();
+    }
 
-    public static async Task<bool> ShowAsync(XamlRoot? root, string title, UIElement body, string? confirm = null, Func<string?>? apply = null, double? contentMaxWidth = null, string? cancel = null)
+    internal static async Task<bool> ConfirmInMainWindowAsync(string title, string message, string confirm,
+        bool defaultCancel = false)
+    {
+        if (App.IsExiting)
+            return false;
+        App.ShowMainWindow();
+        if (App.MainWindow?.Content?.XamlRoot == null)
+            await Task.Yield();
+        while (_dialogClosed is { } active)
+        {
+            await active.Task;
+            if (App.IsExiting)
+                return false;
+            App.ShowMainWindow();
+        }
+        return !App.IsExiting && await ShowAsync(App.MainWindow?.Content?.XamlRoot, title, Text(message), confirm,
+            defaultCancel: defaultCancel);
+    }
+
+    public static async Task<bool> ShowAsync(XamlRoot? root, string title, UIElement body, string? confirm = null, Func<string?>? apply = null, double? contentMaxWidth = null, string? cancel = null, bool defaultCancel = false)
     {
         if (root is null || !TryAcquireDialogSlot())
             return false;
@@ -375,7 +399,7 @@ internal static class Ui
             Style = Resource<Style>("DefaultContentDialogStyle"), Title = title,
             Content = content, PrimaryButtonText = confirm ?? "",
             CloseButtonText = cancel ?? (confirm == null ? T("Close", "关闭") : T("Cancel", "取消")),
-            DefaultButton = confirm == null ? ContentDialogButton.Close : ContentDialogButton.Primary
+            DefaultButton = confirm == null || defaultCancel ? ContentDialogButton.Close : ContentDialogButton.Primary
         };
         if (root.Size.Height > 0)
             dialog.Resources["ContentDialogMaxHeight"] = Math.Max(360, root.Size.Height - 40);

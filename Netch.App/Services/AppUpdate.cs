@@ -1,4 +1,5 @@
 using System.Diagnostics;
+using System.Runtime.InteropServices;
 using System.Text;
 using Netch.App.Helpers;
 using Netch.Controllers;
@@ -10,15 +11,54 @@ namespace Netch.App.Services;
 
 internal static class AppUpdate
 {
+    [DllImport("kernel32.dll", EntryPoint = "GetDiskFreeSpaceExW", CharSet = CharSet.Unicode, ExactSpelling = true, SetLastError = true)]
+    private static extern bool GetDiskFreeSpaceEx(string path, out ulong available, IntPtr total, IntPtr free);
+
+    private const string StagePrefix = ".netch-stage-";
+    private const string ExtractionMarker = ".extracting";
+
+    internal static void CleanInterruptedExtraction()
+    {
+        try
+        {
+            foreach (var dir in new DirectoryInfo(Global.NetchDir).EnumerateDirectories(StagePrefix + "*"))
+            {
+                if (dir.Attributes.HasFlag(FileAttributes.ReparsePoint) ||
+                    !Guid.TryParseExact(dir.Name.AsSpan(StagePrefix.Length), "N", out _) ||
+                    !File.Exists(Path.Combine(dir.FullName, ExtractionMarker)))
+                    continue;
+                // Only unfinished extractions belong to the app. The installer owns the
+                // directory once the marker is removed, including during the next launch.
+                dir.Delete(recursive: true);
+            }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning(e, "Could not clean an interrupted app extraction");
+        }
+    }
+
+    private static void CheckSpace(string directory, long required)
+    {
+        if (!GetDiskFreeSpaceEx(directory + Path.DirectorySeparatorChar, out var available, IntPtr.Zero, IntPtr.Zero))
+            throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        if ((ulong)required > available)
+            throw new IOException(i18N.Translate("Not enough disk space to stage the update."));
+    }
+
     public static async Task RestartAsync(string archive, DownloadTransfer transfer, string version, string historyPath)
     {
         string? staging = null;
         try
         {
             Downloads.ReportProgress(transfer, new TransferProgress(TransferStage.Extracting));
-            staging = Directory.CreateTempSubdirectory("netch-update-").FullName;
+            // Extract on the installation volume. All new files, including the launcher, must
+            // fit before the updater exits Netch. Publishing only moves staged files.
+            staging = Directory.CreateDirectory(Path.Combine(Global.NetchDir, $"{StagePrefix}{Guid.NewGuid():N}")).FullName;
+            var marker = Path.Combine(staging, ExtractionMarker);
+            File.WriteAllBytes(marker, []);
             await Task.Run(() => UpdateArchiveExtractor.ExtractToDirectory(archive, staging,
-                Downloads.ExtractionProgress(transfer), transfer.Token), transfer.Token);
+                Downloads.ExtractionProgress(transfer), transfer.Token, size => CheckSpace(staging, size)), transfer.Token);
             Downloads.ReportProgress(transfer, new TransferProgress(TransferStage.Verifying));
             var source = File.Exists(Path.Combine(staging, "Netch.App.exe")) ? staging : Path.Combine(staging, "Netch");
             foreach (var relative in new[] { "Netch.App.exe", @"bin\nfdriver.sys", @"bin\Redirector.bin" })
@@ -30,7 +70,7 @@ internal static class AppUpdate
                     i18N.Translate("Core versions could not be compared"),
                     Ui.Text(i18N.TranslateFormat("Continuing will install the bundled versions for: {0}.",
                         string.Join(", ", unknownVersions))),
-                    i18N.Translate("Update and restart")))
+                    i18N.Translate("Update and restart")).WaitAsync(transfer.Token))
             {
                 transfer.Cancel();
                 transfer.Token.ThrowIfCancellationRequested();
@@ -41,6 +81,7 @@ internal static class AppUpdate
             if (App.IsExiting)
                 throw new InvalidOperationException(i18N.Translate("Netch is closing. Restart Netch to update."));
             transfer.BeginInstall();
+            File.Delete(marker);
             Downloads.ReportProgress(transfer, new TransferProgress(TransferStage.LaunchingUpdater));
             var powershell = Path.Combine(Environment.SystemDirectory, "WindowsPowerShell", "v1.0", "powershell.exe");
             var info = new ProcessStartInfo(powershell) { UseShellExecute = false, CreateNoWindow = true, WindowStyle = ProcessWindowStyle.Hidden };
@@ -50,7 +91,6 @@ internal static class AppUpdate
                          "-AppName", UpdateChecker.Name, "-Title", i18N.Translate("Netch update"),
                          "-Waiting", i18N.Translate("Waiting for Netch to close…"),
                          "-Installing", i18N.Translate("Installing update…"),
-                         "-Restoring", i18N.Translate("Restoring previous files…"),
                          "-Restarting", i18N.Translate("Restarting Netch…"),
                          "-Failure", i18N.Translate("Update failed"),
                          "-ExitTimeout", i18N.Translate("Netch did not shut down within 30 seconds.") })
@@ -94,23 +134,27 @@ internal static class AppUpdate
             if (Array.Find(packagedFiles, path => !File.Exists(path)) is { } missing)
                 throw new InvalidDataException($"The update archive is missing {Path.GetRelativePath(source, missing)}.");
 
-            var installedFiles = Downloads.CoreFiles(core, installedBin);
-            if (!installedFiles.All(File.Exists))
-                continue;
+            if (packagedFiles.Length > 1 && !EnvironmentChecker.HasLibcronet(packagedFiles[1]))
+                throw new InvalidDataException(i18N.Translate("Invalid libcronet.dll. Install a sing-box ZIP with the matching x64 DLL."));
 
+            var installedFiles = Downloads.CoreFiles(core, installedBin);
             var versions = await Task.WhenAll(
                 Downloads.ReadVersionAsync(core, installedFiles[0], cancellationToken),
                 Downloads.ReadVersionAsync(core, packagedFiles[0], cancellationToken));
             if (core == Downloads.Pcap2Socks && Downloads.PcapDependencyIssues.Count > 0)
             {
-                preservedFiles.Add(Path.GetRelativePath(source, packagedFiles[0]));
+                if (installedFiles.All(File.Exists))
+                    preservedFiles.Add(Path.GetRelativePath(source, packagedFiles[0]));
                 continue;
             }
 
-            if (!SuffixVersion.TryParse(versions[0], out var installed) ||
-                !SuffixVersion.TryParse(versions[1], out var packaged))
+            if (!CoreVersion.IsStable(versions[1]))
+                throw new InvalidDataException(i18N.TranslateFormat(CoreVersion.StableRequirement, core.Name));
+            if (!Downloads.CompleteCore(installedFiles))
+                continue;
+            if (versions[0].Length == 0)
                 unknownVersions.Add(core.Name);
-            else if (installed.CompareTo(packaged) > 0)
+            else if (CoreVersion.IsStable(versions[0]) && Version.Parse(versions[0]) > Version.Parse(versions[1]))
                 preservedFiles.AddRange(packagedFiles.Select(path => Path.GetRelativePath(source, path)));
         }
         return (preservedFiles, unknownVersions);
@@ -119,7 +163,7 @@ internal static class AppUpdate
     private const string Installer = """
         param([int]$Previous, [string]$Source, [string]$Staging, [string]$Destination,
               [string]$Version, [string]$HistoryPath, [string]$AppName,
-              [string]$Title, [string]$Waiting, [string]$Installing, [string]$Restoring,
+              [string]$Title, [string]$Waiting, [string]$Installing,
               [string]$Restarting, [string]$Failure, [string]$ExitTimeout, [string]$PreservedCoreFiles = '')
         $ErrorActionPreference = 'Stop'
         $exe = Join-Path $Destination 'Netch.App.exe'
@@ -192,11 +236,7 @@ internal static class AppUpdate
             }
         }
 
-        $backup = Join-Path $Destination ('.netch-update-' + [Guid]::NewGuid().ToString('N'))
-        $changed = [System.Collections.Generic.List[string]]::new()
-        $staged = $null
-        $restored = $true
-        $hadApp = [IO.File]::Exists($exe)
+        $completed = 0
         $resultSaved = $false
         $failed = $false
         $form.Show()
@@ -210,36 +250,32 @@ internal static class AppUpdate
                     [Windows.Forms.Application]::DoEvents()
                 }
             }
-        } catch {
-            Show-Failure $_
-            $form.Dispose()
-            exit 1
-        }
-        try {
             Show-Stage $Installing
             $preserved = $PreservedCoreFiles -split '\|'
             $files = @(Get-ChildItem -LiteralPath $Source -File -Recurse -Force | Where-Object {
                 $relative = $_.FullName.Substring($Source.Length + 1)
                 $_.Name -ne 'install.ps1' -and $relative -notmatch '^(data|logging|mode)\\' -and $relative -notin $preserved
             })
+            # Probe all destinations before replacing any file. Publish the launcher last.
             foreach ($file in $files) {
-                $relative = $file.FullName.Substring($Source.Length + 1)
-                Show-Stage "$Installing $($changed.Count)/$($files.Count)  $relative" $changed.Count $files.Count
-                $target = Join-Path $Destination $relative
-                $original = Join-Path $backup $relative
-                New-Item -ItemType Directory -Force -Path (Split-Path $target) | Out-Null
-                $staged = $target + '.' + [Guid]::NewGuid().ToString('N') + '.tmp'
-                [IO.File]::Copy($file.FullName, $staged)
+                $target = Join-Path $Destination $file.FullName.Substring($Source.Length + 1)
+                [IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($target)) | Out-Null
                 if ([IO.File]::Exists($target)) {
-                    New-Item -ItemType Directory -Force -Path (Split-Path $original) | Out-Null
-                    [IO.File]::Replace($staged, $target, $original)
-                } else {
-                    [IO.File]::Move($staged, $target)
+                    [IO.File]::Open($target, 'Open', 'ReadWrite', 'None').Dispose()
                 }
-                $changed.Add($relative)
-                $staged = $null
             }
-            Show-Stage "$Installing $($changed.Count)/$($files.Count)" $changed.Count $files.Count
+            foreach ($file in ($files | Sort-Object { $_.Name -eq 'Netch.App.exe' })) {
+                $relative = $file.FullName.Substring($Source.Length + 1)
+                Show-Stage "$Installing $($completed)/$($files.Count)  $relative" $completed $files.Count
+                $target = Join-Path $Destination $relative
+                if ([IO.File]::Exists($target)) {
+                    [IO.File]::Replace($file.FullName, $target, [NullString]::Value)
+                } else {
+                    [IO.File]::Move($file.FullName, $target)
+                }
+                $completed++
+            }
+            Show-Stage "$Installing $($completed)/$($files.Count)" $completed $files.Count
             Show-Stage $Restarting
             $resultSaved = Save-UpdateResult $true ''
             Start-Process -FilePath $exe -WorkingDirectory $Destination
@@ -248,39 +284,13 @@ internal static class AppUpdate
             $failed = $true
             $problem = $_
             $failedStage = $label.Text
-            Show-Stage $Restoring
-            for ($i = $changed.Count - 1; $i -ge 0; $i--) {
-                $relative = $changed[$i]
-                $target = Join-Path $Destination $relative
-                $original = Join-Path $backup $relative
-                try {
-                    if ([IO.File]::Exists($original)) { [IO.File]::Replace($original, $target, [NullString]::Value) }
-                    else { [IO.File]::Delete($target) }
-                } catch {
-                    $restored = $false
-                    Add-Content -LiteralPath $errorLog -Value $_ -ErrorAction Continue
-                }
-            }
-            $label.Text = $failedStage
             $null = Save-UpdateResult $false ($failedStage + [Environment]::NewLine + $problem) $resultSaved
             Show-Failure $problem
         }
-        if ($staged) { Remove-Item -LiteralPath $staged -Force -ErrorAction SilentlyContinue }
-        if (-not $restored) {
-            $form.Dispose()
-            exit 1
-        }
-        foreach ($candidate in @($backup, $Staging)) {
-            $path = [IO.Path]::GetFullPath($candidate)
-            if ($path.StartsWith([IO.Path]::GetFullPath($Destination).TrimEnd('\') + '\.netch-update-', [StringComparison]::OrdinalIgnoreCase) -or
-                $path.StartsWith([IO.Path]::GetTempPath().TrimEnd('\') + '\netch-update-', [StringComparison]::OrdinalIgnoreCase)) {
-                Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
-            }
-        }
-        if ($failed -and $hadApp) {
-            Show-Stage $Restarting
-            try { Start-Process -FilePath $exe -WorkingDirectory $Destination }
-            catch { Show-Failure $_ }
+        $path = [IO.Path]::GetFullPath($Staging)
+        if ([IO.Path]::GetDirectoryName($path).TrimEnd('\') -eq [IO.Path]::GetFullPath($Destination).TrimEnd('\') -and
+            [IO.Path]::GetFileName($path) -match '^\.netch-stage-[0-9a-f]{32}$') {
+            Remove-Item -LiteralPath $path -Recurse -Force -ErrorAction SilentlyContinue
         }
         $form.Dispose()
         if ($failed) { exit 1 }

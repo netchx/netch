@@ -27,5 +27,7 @@ public class Asset
 
     public DateTime updated_at { get; set; }
 
+    public string digest { get; set; }
+
     public string browser_download_url { get; set; }
 }

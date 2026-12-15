@@ -30,6 +30,7 @@ public class PcapController : Guard, IModeController
         if (mode is not ShareMode shareMode)
             throw new InvalidOperationException();
 
+        await CoreVersion.RequireStableAsync(ExecutablePath);
         _server = server;
         _mode = shareMode;
 

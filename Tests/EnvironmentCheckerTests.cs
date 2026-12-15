@@ -44,6 +44,8 @@ public class EnvironmentCheckerTests
 
         public void SeedAllBinaries(string baseDir)
         {
+            X64Libraries.Add(Path.Combine(baseDir, @"bin\sing_box\libcronet.dll"));
+            NativeExports[Path.Combine(baseDir, @"bin\sing_box\libcronet.dll")] = new HashSet<string> { "Cronet_Engine_Create", "Cronet_UrlRequest_Create" };
             foreach (var rel in new[]
                      {
                          @"bin\mihomo.exe",
@@ -332,6 +334,35 @@ public class EnvironmentCheckerTests
     }
 
     [TestMethod]
+    public void OptionalCoresAreCheckedForTheirNodesOnly()
+    {
+        const string root = @"D:\Netch";
+        var probe = CreateHealthyProbe(root);
+        foreach (var file in new[] { @"bin\xray.exe", @"bin\sing_box\sing-box.exe", @"bin\sing_box\libcronet.dll" })
+            probe.ExistingFiles.Remove(Path.Combine(root, file));
+        Assert.IsEmpty(EnvironmentChecker.Inspect(root, probe).AllMissingBinFiles);
+        var regular = new VLESSServer { Network = "xhttp", StreamSecurity = "tls" };
+        Assert.IsNull(OptionalCore.ForServer(regular));
+        Assert.IsEmpty(EnvironmentChecker.GetIssuesForBuiltInCore(regular, [new Redirector()], root, probe));
+
+        var reality = new VLESSServer { Network = "xhttp", StreamSecurity = "reality" };
+        Assert.AreEqual(OptionalCore.Xray, OptionalCore.ForServer(reality));
+        Assert.Contains("xray.exe", EnvironmentChecker.GetIssuesForBuiltInCore(reality, [], root, probe).Single().Detail);
+        var naive = new NaiveServer();
+        Assert.AreEqual(OptionalCore.Singbox, OptionalCore.ForServer(naive));
+        var issue = EnvironmentChecker.GetIssuesForBuiltInCore(naive, [], root, probe).Single();
+        Assert.Contains("libcronet.dll", issue.Detail);
+        Assert.Contains("sing-box.exe", issue.Detail);
+        Assert.AreEqual(OptionalCore.Singbox, OptionalCore.ForServer(new MASQUEServer()));
+        Assert.IsFalse(CoreVersion.SupportsMasque("1.14.9"));
+        Assert.IsFalse(CoreVersion.SupportsMasque("1.15.0-alpha.7"));
+        Assert.IsTrue(CoreVersion.SupportsMasque("1.15.0"));
+        Assert.IsNull(OptionalCore.ForServer(new ExternalCliServer()));
+        probe.ExistingFiles.Add(Path.Combine(root, @"bin\sing_box\sing-box.exe"));
+        Assert.Contains(@"bin\sing_box\libcronet.dll", EnvironmentChecker.Inspect(root, probe).MissingCoreFiles);
+    }
+
+    [TestMethod]
     public void InspectDetectsMissingBinFilesAndRespectsRootSingboxLayout()
     {
         const string baseDir = @"D:\Netch";
@@ -342,6 +373,8 @@ public class EnvironmentCheckerTests
         probe.ExistingFiles.Remove(Path.Combine(baseDir, @"bin\sing_box\libcronet.dll"));
         probe.ExistingFiles.Add(Path.Combine(baseDir, @"bin\sing-box.exe"));
         probe.ExistingFiles.Add(Path.Combine(baseDir, @"bin\libcronet.dll"));
+        probe.X64Libraries.Add(Path.Combine(baseDir, @"bin\libcronet.dll"));
+        probe.NativeExports[Path.Combine(baseDir, @"bin\libcronet.dll")] = new HashSet<string> { "Cronet_Engine_Create", "Cronet_UrlRequest_Create" };
 
         var report = EnvironmentChecker.Inspect(baseDir, probe);
         Assert.IsEmpty(report.AllMissingBinFiles);

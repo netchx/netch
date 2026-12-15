@@ -41,6 +41,20 @@
     <DebugSymbols>false</DebugSymbols>
   </PropertyGroup>
 
+  <PropertyGroup Condition="'$(Configuration)' == 'Release' and '$(SelfContained)' == 'true' and '$(PublishSingleFile)' == 'true'">
+    <PublishTrimmed>true</PublishTrimmed>
+    <TrimMode>partial</TrimMode>
+    <!-- WMI, Task Scheduler and Windows Firewall use runtime COM interop. -->
+    <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
+    <!-- Settings, node converters and release metadata still use reflection. -->
+    <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
+  </PropertyGroup>
+
+  <!-- WMI activates COM classes including WbemDefPath through reflection. -->
+  <ItemGroup Condition="'$(PublishTrimmed)' == 'true'">
+    <TrimmerRootAssembly Include="System.Management" />
+  </ItemGroup>
+
   <ItemGroup>
     <AssemblyMetadata Include="DeploymentMode" Value="self-contained" Condition="'$(SelfContained)' == 'true'" />
     <AssemblyMetadata Include="DeploymentMode" Value="framework-dependent" Condition="'$(SelfContained)' != 'true'" />

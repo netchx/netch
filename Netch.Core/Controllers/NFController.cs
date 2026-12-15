@@ -15,7 +15,6 @@ namespace Netch.Controllers;
 
 public class NFController : IModeController
 {
-    private Server? _server;
     private Redirector _mode = null!;
     private RedirectorConfig _rdrConfig = null!;
     private static readonly object RuleSync = new();
@@ -33,7 +32,6 @@ public class NFController : IModeController
         if (mode is not Redirector processMode)
             throw new InvalidOperationException();
 
-        _server = server;
         _mode = processMode;
         _rdrConfig = Global.Settings.Redirector;
 
@@ -113,32 +111,9 @@ public class NFController : IModeController
 
     #region CheckRule
 
-    /// <summary>
-    /// </summary>
-    /// <param name="r"></param>
-    /// <param name="clear"></param>
-    /// <returns>No Problem true</returns>
-    private static bool CheckCppRegex(string r, bool clear = true)
-    {
-        try
-        {
-            if (r.StartsWith("!"))
-                return Dial(NameList.AIO_ADDNAME, r.Substring(1));
+    private static bool CheckCppRegex(string rule) =>
+        Dial(NameList.AIO_ADDNAME, rule.StartsWith('!') ? rule[1..] : rule);
 
-            return Dial(NameList.AIO_ADDNAME, r);
-        }
-        finally
-        {
-            if (clear)
-                Dial(NameList.AIO_CLRNAME, "");
-        }
-    }
-
-    /// <summary>
-    /// </summary>
-    /// <param name="rules"></param>
-    /// <param name="results"></param>
-    /// <returns>No Problem true</returns>
     public static bool CheckRules(IEnumerable<string> rules, out IEnumerable<string> results)
     {
         lock (RuleSync)
@@ -146,7 +121,7 @@ public class NFController : IModeController
             Dial(NameList.AIO_BEGINRULES, string.Empty);
             try
             {
-                var invalid = rules.Where(r => !CheckCppRegex(r, false)).ToList();
+                var invalid = rules.Where(r => !CheckCppRegex(r)).ToList();
                 results = invalid;
                 return invalid.Count == 0;
             }
@@ -164,6 +139,30 @@ public class NFController : IModeController
         var invalid = rules.Where(r => !RouteUtils.TryNormalizeIpOrCidr(r, out _)).ToList();
         results = invalid;
         return invalid.Count == 0;
+    }
+
+    public static (List<string> Handle, List<string> Bypass) NormalizeIpRules(IEnumerable<string> handle, IEnumerable<string> bypass)
+    {
+        var invalid = new List<string>();
+        var normalizedHandle = Normalize(handle);
+        var normalizedBypass = Normalize(bypass);
+        if (invalid.Count != 0)
+            throw new InvalidDataException(GenerateInvalidIpRulesMessage(invalid));
+        return (normalizedHandle, normalizedBypass);
+
+        List<string> Normalize(IEnumerable<string> rules)
+        {
+            var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            var result = new List<string>();
+            foreach (var rule in rules)
+            {
+                if (!RouteUtils.TryNormalizeIpOrCidr(rule, out var normalized))
+                    invalid.Add(rule);
+                else if (seen.Add(normalized))
+                    result.Add(normalized);
+            }
+            return result;
+        }
     }
 
     public static string GenerateInvalidRulesMessage(IEnumerable<string> rules)

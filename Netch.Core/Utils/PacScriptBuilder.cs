@@ -226,16 +226,7 @@ public static partial class PacScriptBuilder
 
         if (mode.PacPreset == PacRulePreset.CustomScript)
         {
-            if (string.IsNullOrWhiteSpace(mode.PacScriptPath))
-                throw new InvalidDataException(i18N.Translate("Select a custom PAC script file."));
-
-            var fullPath = ResolveScriptPath(mode.PacScriptPath, baseDir);
-            if (!File.Exists(fullPath))
-                throw new InvalidDataException(i18N.Translate("The custom PAC script file does not exist."));
-
-            var script = File.ReadAllText(fullPath, Encoding.UTF8);
-            if (!script.Contains("FindProxyForURL", StringComparison.Ordinal))
-                throw new InvalidDataException(i18N.Translate("The PAC script must define FindProxyForURL."));
+            ReadCustomPacScript(mode, baseDir);
             return;
         }
 
@@ -426,18 +417,32 @@ public static partial class PacScriptBuilder
         return sb.ToString();
     }
 
-    private static string BuildCustomPacScript(WebProxyMode mode, string proxyDirective, string? baseDir)
+    private static string ReadCustomPacScript(WebProxyMode mode, string? baseDir)
     {
         if (string.IsNullOrWhiteSpace(mode.PacScriptPath))
-            throw new MessageException(i18N.Translate("Select a custom PAC script file."));
+            throw new InvalidDataException(i18N.Translate("Select a custom PAC script file."));
 
         var fullPath = ResolveScriptPath(mode.PacScriptPath, baseDir);
         if (!File.Exists(fullPath))
-            throw new MessageException(i18N.Translate("The custom PAC script file does not exist."));
+            throw new InvalidDataException(i18N.Translate("The custom PAC script file does not exist."));
 
         var script = File.ReadAllText(fullPath, Encoding.UTF8);
         if (!script.Contains("FindProxyForURL", StringComparison.Ordinal))
-            throw new MessageException(i18N.Translate("The PAC script must define FindProxyForURL."));
+            throw new InvalidDataException(i18N.Translate("The PAC script must define FindProxyForURL."));
+        return script;
+    }
+
+    private static string BuildCustomPacScript(WebProxyMode mode, string proxyDirective, string? baseDir)
+    {
+        string script;
+        try
+        {
+            script = ReadCustomPacScript(mode, baseDir);
+        }
+        catch (InvalidDataException ex)
+        {
+            throw new MessageException(ex.Message);
+        }
 
         if (script.Contains("__PROXY__", StringComparison.Ordinal))
             return script.Replace("__PROXY__", proxyDirective, StringComparison.Ordinal);

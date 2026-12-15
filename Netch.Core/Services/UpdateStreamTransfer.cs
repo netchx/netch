@@ -60,6 +60,11 @@ public sealed class UpdateStreamTransfer(TimeSpan idleTimeout)
                 }
                 count = await source.ReadAsync(buffer.AsMemory(), deadline.Token);
             }
+            catch (IOException ex)
+            {
+                // Only reads are network operations. Local writes must not trigger a mirror retry.
+                throw new HttpRequestException(ex.Message, ex);
+            }
             catch (OperationCanceledException) when (!token.IsCancellationRequested && deadline.IsCancellationRequested)
             {
                 throw new TimeoutException(i18N.Translate("The download stopped receiving data. Try again."));
@@ -90,7 +95,7 @@ public sealed class UpdateStreamTransfer(TimeSpan idleTimeout)
         }
 
         if (total is { } length && received < length)
-            throw new IOException(i18N.Translate("The download ended before all data was received."));
+            throw new HttpRequestException(i18N.Translate("The download ended before all data was received."));
         report(new UpdateStreamProgress(100, received, total, 0));
 
         double Percent() => total > 0 ? Math.Clamp(received * 100.0 / total.Value, 0, 100) : -1;

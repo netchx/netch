@@ -223,7 +223,7 @@ public static class Configuration
         settings.GitHubMirror = GitHubRateLimitPolicy.TryNormalizeHttpsUrl(settings.GitHubMirror, out var normalizedMirror)
             ? normalizedMirror
             : string.Empty;
-        if (settings.DownloadChannel == DownloadChannel.GitHubMirror && settings.GitHubMirror.Length == 0)
+        if (settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto && settings.GitHubMirror.Length == 0)
             settings.GitHubMirror = Constants.GitHubMirrorPresets[0];
 
         settings.CustomGitHubMirrors = EndpointPresetHelper.NormalizeCustomList(
@@ -305,7 +305,8 @@ public static class Configuration
 
     public static async Task SaveAsync(Setting settings, bool throwOnError)
     {
-        if (_lock.IsLockHeld)
+        // Explicit saves must wait for a concurrent subscription write instead of silently losing the edit.
+        if (!throwOnError && _lock.IsLockHeld)
             return;
 
         try

@@ -9,9 +9,10 @@ namespace Netch.Utils;
 /// <summary>Check the selected core after applying node and subscription overrides.</summary>
 internal static class TransportCompatibility
 {
-    internal static void Validate(Server server, CoreKind core, Subscription? subscription = null)
+    internal static void Validate(Server server, CoreKind core, Subscription? subscription = null, XhttpOptions? xhttp = null)
     {
-        if (UnsupportedField(server, core, subscription) is not { } field) return;
+        xhttp ??= XhttpOptions.ForServer(server);
+        if (UnsupportedField(server, core, xhttp, subscription) is not { } field) return;
         // The UI groups skipped nodes by category. Log the core and constraint, without link values.
         var reason = (core, field) switch
         {
@@ -28,28 +29,26 @@ internal static class TransportCompatibility
         throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, field, reason);
     }
 
-    internal static void EnsureSupported(Server server, CoreKind kind)
+    internal static XhttpOptions? EnsureSupported(Server server, CoreKind kind, XhttpOptions? xhttp = null)
     {
-        if (UnsupportedField(server, kind) != null)
+        xhttp ??= XhttpOptions.ForServer(server);
+        if (UnsupportedField(server, kind, xhttp) != null)
             throw new MessageException(i18N.Translate("The selected core cannot preserve the node's transport settings."));
+        return xhttp;
     }
 
-    private static string? UnsupportedField(Server server, CoreKind kind, Subscription? subscription = null)
+    private static string? UnsupportedField(Server server, CoreKind kind, XhttpOptions? xhttp, Subscription? subscription = null)
     {
         var extra = server.ProtoExtra;
         if (server is MieruServer && MieruUtil.NeedsCustomMtu(extra) &&
             (kind != CoreKind.ExternalCli || !CustomCoreHelper.UsesMieruMtu(server, CustomCoreHelper.ResolveForServer(server, subscription))))
             return "mtu";
 
-        if (CoreSelector.UsesXhttp(server))
+        if (xhttp is { } options)
         {
             if (kind == CoreKind.Singbox) return "network";
-            if (server.Extra.IsNotEmpty())
-            {
-                var options = XhttpOptions.Read(server.Extra, server.HeaderType);
-                if (kind == CoreKind.Mihomo && options.Mihomo == null || kind == CoreKind.Xray && !options.Xray)
-                    return "xhttp-opts.extra";
-            }
+            if (kind == CoreKind.Mihomo && options.Mihomo == null || kind == CoreKind.Xray && !options.Xray)
+                return "xhttp-opts.extra";
         }
 
         if (kind != CoreKind.Mihomo)

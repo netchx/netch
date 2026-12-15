@@ -67,7 +67,8 @@ public sealed partial class SettingsPage : Page
 
         var heading = Stack(Text(T("Settings", "设置"), 24, true), _settingsError);
         heading.Spacing = 0;
-        Content = Ui.Page(Body(heading, TwoColumns(_categories, _pane, new GridLength(165))));
+        var categoryWidth = i18N.LangCode is "zh-CN" or "zh-TW" ? 165 : 224;
+        Content = Ui.Page(Body(heading, TwoColumns(_categories, _pane, new GridLength(categoryWidth))));
     }
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
@@ -846,7 +847,7 @@ public sealed partial class SettingsPage : Page
     private StackPanel UpdatesPane()
     {
         var settings = Global.Settings;
-        var channels = new[] { T("Direct", "直连"), T("Current proxy", "通过当前代理"), T("GitHub mirror", "GitHub 镜像") };
+        var channels = new[] { "GitHub", T("Current proxy", "通过当前代理"), T("GitHub mirror", "GitHub 镜像"), T("Automatic", "自动") };
         var channel = Choice(T("Download channel", "下载通道"), channels, (int)settings.DownloadChannel);
 
         var mirrorChoice = new ComboBox
@@ -869,14 +870,6 @@ public sealed partial class SettingsPage : Page
         var syncingMirrors = false;
         var mirrorBusy = false;
 
-        ComboBoxItem? FindMirrorItem(string? value)
-        {
-            if (string.IsNullOrWhiteSpace(value))
-                return null;
-            return mirrorChoice.Items.OfType<ComboBoxItem>()
-                .FirstOrDefault(item => item.Tag is string tag && string.Equals(tag, value, StringComparison.OrdinalIgnoreCase));
-        }
-
         void RefreshDeleteButton()
         {
             var selected = mirrorChoice.SelectedItem is ComboBoxItem { Tag: string value } ? value : settings.GitHubMirror;
@@ -891,58 +884,10 @@ public sealed partial class SettingsPage : Page
             var normalizedPreferred = GitHubRateLimitPolicy.TryNormalizeHttpsUrl(preferredSelection, out var norm)
                 ? norm
                 : string.Empty;
-            var options = EndpointPresetHelper.BuildOptions(
-                Constants.GitHubMirrorPresets,
-                settings.CustomGitHubMirrors,
-                normalizedPreferred);
-            var target = options.FirstOrDefault(o => string.Equals(o, normalizedPreferred, StringComparison.OrdinalIgnoreCase))
-                ?? options.FirstOrDefault()
-                ?? string.Empty;
-
             syncingMirrors = true;
             try
             {
-                // Detach selected visual content before clearing items so WinUI never hits stale parent errors.
-                mirrorChoice.SelectedIndex = -1;
-                mirrorChoice.Items.Clear();
-
-                foreach (var option in options)
-                {
-                    if (EndpointPresetHelper.IsCustomValue(settings.CustomGitHubMirrors, Constants.GitHubMirrorPresets, option))
-                    {
-                        var textBlock = Text(option);
-                        textBlock.FontFamily = new FontFamily("Consolas");
-                        mirrorChoice.Items.Add(new ComboBoxItem
-                        {
-                            Tag = option,
-                            Content = Split(textBlock, Pill(T("Custom", "自定义")), 8),
-                            HorizontalContentAlignment = HorizontalAlignment.Stretch
-                        });
-                    }
-                    else
-                    {
-                        mirrorChoice.Items.Add(new ComboBoxItem
-                        {
-                            Tag = option,
-                            Content = option,
-                            FontFamily = new FontFamily("Consolas")
-                        });
-                    }
-                }
-
-                mirrorChoice.Items.Add(new ComboBoxItem
-                {
-                    Tag = AddCustomSentinel,
-                    Content = IconContent(Icons.Add, T("Add custom…", "添加自定义…"), iconSize: 12, spacing: 6),
-                    Foreground = Resource<Brush>("AccentTextFillColorPrimaryBrush"),
-                    FontFamily = FontFamily.XamlAutoFontFamily,
-                    BorderThickness = new Thickness(0, 1, 0, 0),
-                    BorderBrush = Resource<Brush>("CardStrokeColorDefaultBrush"),
-                    Margin = new Thickness(0, 2, 0, 0)
-                });
-
-                mirrorChoice.SelectedItem = FindMirrorItem(target)
-                    ?? mirrorChoice.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string);
+                RebuildPresetItems(mirrorChoice, Constants.GitHubMirrorPresets, settings.CustomGitHubMirrors, normalizedPreferred);
                 RefreshDeleteButton();
             }
             finally
@@ -1006,7 +951,6 @@ public sealed partial class SettingsPage : Page
                 if (await SaveSettingAsync(
                     () =>
                     {
-                        settings.DownloadChannel = DownloadChannel.GitHubMirror;
                         settings.GitHubMirror = normalized;
                         settings.CustomGitHubMirrors = nextCustom;
                     },
@@ -1060,7 +1004,7 @@ public sealed partial class SettingsPage : Page
         };
         var (mirrorRow, setMirrorVisible) = OptionalRow(
             SettingRow(Icons.Link, T("HTTPS mirror prefix", "HTTPS 镜像前缀"), mirrorContainer));
-        setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
+        setMirrorVisible(settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto);
         RebuildMirrorItems(settings.GitHubMirror);
 
         async Task SelectMirrorAsync()
@@ -1076,7 +1020,7 @@ public sealed partial class SettingsPage : Page
                 syncingMirrors = true;
                 try
                 {
-                    mirrorChoice.SelectedItem = FindMirrorItem(settings.GitHubMirror)
+                    mirrorChoice.SelectedItem = FindPresetItem(mirrorChoice, settings.GitHubMirror)
                         ?? mirrorChoice.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string);
                     RefreshDeleteButton();
                 }
@@ -1092,7 +1036,7 @@ public sealed partial class SettingsPage : Page
                 return;
 
             SetErrorOpen(false);
-            if (settings.DownloadChannel == DownloadChannel.GitHubMirror &&
+            if (settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto &&
                 string.Equals(settings.GitHubMirror, selectedMirror, StringComparison.OrdinalIgnoreCase))
             {
                 RefreshDeleteButton();
@@ -1105,13 +1049,13 @@ public sealed partial class SettingsPage : Page
             try
             {
                 await SaveSettingAsync(
-                    () => (settings.DownloadChannel, settings.GitHubMirror) = (DownloadChannel.GitHubMirror, selectedMirror),
+                    () => settings.GitHubMirror = selectedMirror,
                     () => (settings.DownloadChannel, settings.GitHubMirror) = previous);
             }
             finally
             {
                 channel.SelectedIndex = (int)settings.DownloadChannel;
-                setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
+                setMirrorVisible(settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto);
                 RebuildMirrorItems(settings.GitHubMirror);
                 SetMirrorControlsEnabled(true);
                 mirrorBusy = false;
@@ -1167,12 +1111,12 @@ public sealed partial class SettingsPage : Page
 
             var selected = (DownloadChannel)channel.SelectedIndex;
             SetErrorOpen(false);
-            if (selected != DownloadChannel.GitHubMirror && inlineRow.Visibility == Visibility.Visible)
+            if (inlineRow.Visibility == Visibility.Visible)
                 CancelInline();
-            setMirrorVisible(selected == DownloadChannel.GitHubMirror);
+            setMirrorVisible(selected is DownloadChannel.GitHubMirror or DownloadChannel.Auto);
 
             var nextMirror = settings.GitHubMirror;
-            if (selected == DownloadChannel.GitHubMirror &&
+            if (selected is DownloadChannel.GitHubMirror or DownloadChannel.Auto &&
                 !GitHubRateLimitPolicy.TryNormalizeHttpsUrl(settings.GitHubMirror, out nextMirror))
             {
                 nextMirror = Constants.GitHubMirrorPresets[0];
@@ -1200,7 +1144,7 @@ public sealed partial class SettingsPage : Page
             finally
             {
                 channel.SelectedIndex = (int)settings.DownloadChannel;
-                setMirrorVisible(settings.DownloadChannel == DownloadChannel.GitHubMirror);
+                setMirrorVisible(settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto);
                 RebuildMirrorItems(settings.GitHubMirror);
                 SetMirrorControlsEnabled(true);
                 mirrorBusy = false;
@@ -1230,9 +1174,16 @@ public sealed partial class SettingsPage : Page
                 settings.CheckUpdateWhenOpened = hours > 0;
             });
 
+        var prereleases = SettingToggle(settings.CheckBetaUpdate, v => settings.CheckBetaUpdate = v);
+        var appOnly = T("Only Netch can receive prereleases. Cores always use stable versions.",
+            "仅 Netch 程序可接收预发布版本，核心始终使用正式版。");
+        ToolTipService.SetToolTip(prereleases, appOnly);
+        Microsoft.UI.Xaml.Automation.AutomationProperties.SetHelpText(prereleases, appOnly);
+
         return Stack(
             Group(T("Download channel", "下载通道"),
-                SettingRow(Icons.Download, T("Download channel", "下载通道"), channel),
+                SettingRow(Icons.Download, T("Download channel", "下载通道"), channel,
+                    T("Automatic tries GitHub first, then the selected mirror.", "自动模式先用 GitHub，下载失败时通过所选镜像重试一次。")),
                 mirrorRow),
             Group(T("Automatic checks", "自动检查"),
                 SettingRow(Icons.Refresh, T("Automatic update checks", "自动检查更新"),
@@ -1241,7 +1192,7 @@ public sealed partial class SettingsPage : Page
                 SettingRow(Icons.Cloud, T("Update subscriptions at launch", "打开时自动更新订阅"),
                     SettingToggle(settings.UpdateServersWhenOpened, v => settings.UpdateServersWhenOpened = v)),
                 SettingRow(Icons.PreRelease, T("Include prereleases", "包含预发布版本"),
-                    SettingToggle(settings.CheckBetaUpdate, v => settings.CheckBetaUpdate = v))));
+                    prereleases)));
     }
 
     private StackPanel MaintenancePane()
@@ -1538,6 +1489,52 @@ public sealed partial class SettingsPage : Page
         _settingsError.Margin = open ? new Thickness(0, 8, 0, 0) : new Thickness(0);
     }
 
+    private static ComboBoxItem? FindPresetItem(ComboBox box, string? value) =>
+        box.Items.OfType<ComboBoxItem>()
+            .FirstOrDefault(item => item.Tag is string tag && string.Equals(tag, value, StringComparison.OrdinalIgnoreCase));
+
+    private static string RebuildPresetItems(ComboBox box, IReadOnlyList<string> presets, IReadOnlyList<string> customItems, string? selection)
+    {
+        var options = EndpointPresetHelper.BuildOptions(presets, customItems, selection);
+        // Detach selected visual content before clearing items so WinUI never hits stale parent errors.
+        box.SelectedIndex = -1;
+        box.Items.Clear();
+
+        foreach (var option in options)
+        {
+            var item = new ComboBoxItem { Tag = option };
+            if (EndpointPresetHelper.IsCustomValue(customItems, presets, option))
+            {
+                var textBlock = Text(option);
+                textBlock.FontFamily = new FontFamily("Consolas");
+                item.Content = Split(textBlock, Pill(T("Custom", "自定义")), 8);
+                item.HorizontalContentAlignment = HorizontalAlignment.Stretch;
+            }
+            else
+            {
+                item.Content = option;
+                item.FontFamily = new FontFamily("Consolas");
+            }
+            box.Items.Add(item);
+        }
+
+        box.Items.Add(new ComboBoxItem
+        {
+            Tag = AddCustomSentinel,
+            Content = IconContent(Icons.Add, T("Add custom…", "添加自定义…"), iconSize: 12, spacing: 6),
+            Foreground = Resource<Brush>("AccentTextFillColorPrimaryBrush"),
+            FontFamily = FontFamily.XamlAutoFontFamily,
+            BorderThickness = new Thickness(0, 1, 0, 0),
+            BorderBrush = Resource<Brush>("CardStrokeColorDefaultBrush"),
+            Margin = new Thickness(0, 2, 0, 0)
+        });
+
+        var selected = FindPresetItem(box, selection?.Trim())
+            ?? box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string);
+        box.SelectedItem = selected;
+        return selected?.Tag as string ?? string.Empty;
+    }
+
     private (UIElement Control, Func<string> GetValue, Func<List<string>> GetCustomItems, Func<string?> CommitPendingInput) CustomizableChoice(
         string label,
         IReadOnlyList<string> presets,
@@ -1591,10 +1588,6 @@ public sealed partial class SettingsPage : Page
         var selectedValue = string.Empty;
         var syncing = false;
 
-        ComboBoxItem? FindItem(string value) =>
-            box.Items.OfType<ComboBoxItem>()
-                .FirstOrDefault(item => item.Tag is string tag && string.Equals(tag, value, StringComparison.OrdinalIgnoreCase));
-
         void RefreshDeleteButton()
         {
             deleteBtn.Visibility = EndpointPresetHelper.IsCustomValue(workingCustom, presets, selectedValue)
@@ -1604,57 +1597,10 @@ public sealed partial class SettingsPage : Page
 
         void RebuildItems(string? targetSelection)
         {
-            var options = EndpointPresetHelper.BuildOptions(presets, workingCustom, targetSelection);
-            var target = options.FirstOrDefault(o => string.Equals(o, targetSelection?.Trim(), StringComparison.OrdinalIgnoreCase))
-                ?? options.FirstOrDefault()
-                ?? string.Empty;
-
             syncing = true;
             try
             {
-                // Detach selected visual content before clearing items so WinUI never hits stale parent errors.
-                box.SelectedIndex = -1;
-                box.Items.Clear();
-
-                foreach (var option in options)
-                {
-                    if (EndpointPresetHelper.IsCustomValue(workingCustom, presets, option))
-                    {
-                        var textBlock = Text(option);
-                        textBlock.FontFamily = new FontFamily("Consolas");
-                        box.Items.Add(new ComboBoxItem
-                        {
-                            Tag = option,
-                            Content = Split(textBlock, Pill(T("Custom", "自定义")), 8),
-                            HorizontalContentAlignment = HorizontalAlignment.Stretch
-                        });
-                    }
-                    else
-                    {
-                        box.Items.Add(new ComboBoxItem
-                        {
-                            Tag = option,
-                            Content = option,
-                            FontFamily = new FontFamily("Consolas")
-                        });
-                    }
-                }
-
-                box.Items.Add(new ComboBoxItem
-                {
-                    Tag = AddCustomSentinel,
-                    Content = IconContent(Icons.Add, T("Add custom…", "添加自定义…"), iconSize: 12, spacing: 6),
-                    Foreground = Resource<Brush>("AccentTextFillColorPrimaryBrush"),
-                    FontFamily = FontFamily.XamlAutoFontFamily,
-                    BorderThickness = new Thickness(0, 1, 0, 0),
-                    BorderBrush = Resource<Brush>("CardStrokeColorDefaultBrush"),
-                    Margin = new Thickness(0, 2, 0, 0)
-                });
-
-                var selectedItem = FindItem(target)
-                    ?? box.Items.OfType<ComboBoxItem>().FirstOrDefault(i => i.Tag is string);
-                box.SelectedItem = selectedItem;
-                selectedValue = selectedItem?.Tag as string ?? string.Empty;
+                selectedValue = RebuildPresetItems(box, presets, workingCustom, targetSelection);
                 RefreshDeleteButton();
             }
             finally
@@ -1759,7 +1705,7 @@ public sealed partial class SettingsPage : Page
                 if (ReferenceEquals(tag, AddCustomSentinel))
                 {
                     syncing = true;
-                    try { box.SelectedItem = FindItem(selectedValue); }
+                    try { box.SelectedItem = FindPresetItem(box, selectedValue); }
                     finally { syncing = false; }
                     EnterInlineMode();
                 }
@@ -2077,7 +2023,7 @@ public sealed partial class SettingsPage : Page
         }
     }
 
-    private Task<bool> EditKcpAsync()
+    private async Task<bool> EditKcpAsync()
     {
         var kcp = Global.Settings.V2RayConfig.KcpItem;
         var congestion = new CheckBox { Content = T("KCP congestion control", "KCP 拥塞控制"), IsChecked = kcp.Congestion };
@@ -2090,25 +2036,13 @@ public sealed partial class SettingsPage : Page
             (T("KCP read buffer", "KCP 读取缓冲区") + " (MiB)", kcp.ReadBufferSize, NodeKcpOptions.MaxBufferMiB, n => kcp.ReadBufferSize = n),
             (T("KCP write buffer", "KCP 写入缓冲区") + " (MiB)", kcp.WriteBufferSize, NodeKcpOptions.MaxBufferMiB, n => kcp.WriteBufferSize = n)
         };
-        var previous = kcp.Congestion;
-        var next = false;
-        return SaveNumbersAsync(T("KCP parameters", "KCP 参数"), Stack(congestion), fields,
-            () =>
-            {
-                next = congestion.IsChecked == true;
-                return () => kcp.Congestion = next;
-            },
-            () => kcp.Congestion = previous);
-    }
-
-    private async Task<bool> SaveNumbersAsync(string title, StackPanel editor, (string Label, int Value, int Max, Action<int> Set)[] fields,
-        Func<Action>? capture = null, Action? restore = null)
-    {
+        var previousCongestion = kcp.Congestion;
+        var editor = Stack(congestion);
         var boxes = fields.Select(field => Input(field.Label, field.Value.ToString())).ToArray();
         foreach (var box in boxes)
             editor.Children.Add(box);
         var values = new int[boxes.Length];
-        if (!await ShowAsync(XamlRoot, title, editor, T("Save", "保存"), () =>
+        if (!await ShowAsync(XamlRoot, T("KCP parameters", "KCP 参数"), editor, T("Save", "保存"), () =>
         {
             for (var i = 0; i < boxes.Length; i++)
             {
@@ -2121,17 +2055,17 @@ public sealed partial class SettingsPage : Page
         }))
             return false;
 
-        var apply = capture?.Invoke();
+        var nextCongestion = congestion.IsChecked == true;
         return await SaveSettingAsync(() =>
         {
             for (var i = 0; i < fields.Length; i++)
                 fields[i].Set(values[i]);
-            apply?.Invoke();
+            kcp.Congestion = nextCongestion;
         }, () =>
         {
             foreach (var field in fields)
                 field.Set(field.Value);
-            restore?.Invoke();
+            kcp.Congestion = previousCongestion;
         });
     }
 

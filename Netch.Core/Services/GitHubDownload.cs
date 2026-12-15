@@ -1,0 +1,39 @@
+using System.Net;
+using Netch.Enums;
+
+namespace Netch.Services;
+
+public static class GitHubDownload
+{
+    // Retry the whole operation so timeouts during a streamed response are covered too.
+    public static async Task<T> FetchAsync<T>(string url, DownloadChannel channel, string mirror,
+        Func<string, Task<T>> fetch, CancellationToken cancellationToken = default)
+    {
+        cancellationToken.ThrowIfCancellationRequested();
+        if (channel is not (DownloadChannel.Auto or DownloadChannel.GitHubMirror)
+            || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
+            || uri.Host is not ("github.com" or "api.github.com" or "raw.githubusercontent.com")
+            || !GitHubRateLimitPolicy.TryNormalizeHttpsUrl(mirror, out var prefix))
+            return await fetch(url);
+
+        if (channel == DownloadChannel.Auto)
+        {
+            try
+            {
+                var result = await fetch(url);
+                if (result is not HttpResponseMessage response || response.IsSuccessStatusCode
+                    || response.StatusCode == HttpStatusCode.NotModified)
+                    return result;
+                response.Dispose();
+            }
+            catch (Exception ex) when (!cancellationToken.IsCancellationRequested &&
+                ex is HttpRequestException or HttpIOException or TimeoutException or OperationCanceledException)
+            {
+                Log.Debug(ex, "GitHub transfer failed, retrying via mirror");
+            }
+        }
+
+        cancellationToken.ThrowIfCancellationRequested();
+        return await fetch($"{prefix.TrimEnd('/')}/{url}");
+    }
+}

@@ -80,7 +80,9 @@ jobs:
       - name: Cache Other
         uses: actions/cache@v6.1.0
         with:
-          key: Netch-windows-2025-Other-${{ hashFiles('Other/cores.psd1', 'Other/build.ps1', 'Other/clean.ps1') }}
+          key: Netch-windows-2025-Other-${{ hashFiles('build.ps1', 'Other/build.ps1', 'Other/clean.ps1') }}-${{ hashFiles('Other/cores.psd1') }}
+          restore-keys: |
+            Netch-windows-2025-Other-${{ hashFiles('build.ps1', 'Other/build.ps1', 'Other/clean.ps1') }}-
           path: |
             .\Other\release
 
@@ -111,6 +113,10 @@ jobs:
           if (-not [string]::IsNullOrWhiteSpace($env:BUILD_VERSION)) {
             $commonArgs.Version = $env:BUILD_VERSION
           }
+          # Manual releases can check out an older tag with an older build script.
+          if ((Get-Command .\build.ps1).Parameters.ContainsKey('DownloadedAssets')) {
+            $commonArgs.DownloadedAssets = @{}
+          }
           .\build.ps1 @commonArgs -OutputPath 'release-self-contained' -SelfContained $true
           if ($LASTEXITCODE -ne 0) { throw 'WinUI self-contained build failed.' }
           .\build.ps1 @commonArgs -OutputPath 'release-framework-dependent' -SelfContained $false
@@ -139,7 +145,7 @@ jobs:
             }
             Push-Location $winuiPackage
             try {
-              & $sevenZip a -t7z -mx=9 -ms=off -mf=BCJ -m0=LZMA2:d=16m -bd -- $sevenZipPath *
+              & $sevenZip a -t7z -mx=9 -ms=on -mf=BCJ -m0=LZMA2:d=64m -bd -- $sevenZipPath *
               if ($LASTEXITCODE -ne 0) { throw "7z packaging failed for $($target.PackageName).7z" }
             }
             finally {

@@ -394,7 +394,9 @@ public static class ServerEditorHelper
             // Address-dependent core checks and CLI templates need a complete endpoint.
             if (ServerValidator.Validate(server) is { } validationError)
                 return validationError;
-            TransportCompatibility.Validate(server, Servers.CoreSelector.SelectCore(server));
+            var xhttp = XhttpOptions.ForServer(server);
+            var core = Servers.CoreSelector.SelectCore(server, xhttp: xhttp);
+            TransportCompatibility.Validate(server, core, xhttp: xhttp);
         }
         catch (SubscriptionParseException e)
         {
@@ -403,6 +405,30 @@ public static class ServerEditorHelper
                 : "Check the transport settings.";
         }
         return util.CheckServer(server) ? null : "Check the required protocol fields.";
+    }
+
+    public static Task SaveNodeAsync(Server server, Server? existing)
+    {
+        var nodes = Global.Settings.Server;
+        if (existing == null)
+        {
+            server.Group = Constants.DefaultGroup;
+            server.IsSub = false;
+            return Configuration.ApplyChangeAsync(() => nodes.Add(server), () => nodes.Remove(server));
+        }
+
+        return Configuration.ApplyChangeAsync(() =>
+        {
+            var index = nodes.IndexOf(existing);
+            if (index < 0)
+                throw new MessageException(i18N.Translate("The node changed. Reopen the editor and try again."));
+            nodes[index] = server;
+        }, () =>
+        {
+            var index = nodes.IndexOf(server);
+            if (index >= 0)
+                nodes[index] = existing;
+        });
     }
 
     private static void NormalizeMultilineHeaders(string? headers, Action<string> assign)

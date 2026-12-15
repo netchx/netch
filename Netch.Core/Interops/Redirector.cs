@@ -1,3 +1,4 @@
+using System.Buffers;
 using System.Runtime.InteropServices;
 using System.Text;
 
@@ -42,15 +43,12 @@ public static class Redirector
         AIO_COMMITRULES
     }
 
-    public static bool Dial(NameList name, bool value)
-    {
-        Log.Verbose($"[Redirector] Dial {name}: {value}");
-        return aio_dial(name, value.ToString().ToLower());
-    }
+    public static bool Dial(NameList name, bool value) => Dial(name, value ? "true" : "false");
 
     public static bool Dial(NameList name, string value)
     {
-        Log.Verbose($"[Redirector] Dial {name}: {value}");
+        Log.Verbose("[Redirector] Dial {Name}: {Value}", name,
+            name is NameList.AIO_TGTUSER or NameList.AIO_TGTPASS ? "[redacted]" : value);
         return aio_dial(name, value);
     }
 
@@ -69,10 +67,13 @@ public static class Redirector
     /// </summary>
     public static (ulong Download, ulong Upload) GetTrafficBytes() => (aio_getDL(), aio_getUP());
 
-    public static string GetConnectionsJson() => ReadTwoPassUtf8(aio_getConnectionsJson);
+    private static int _connectionsCapacity;
+    private static int _eventsCapacity;
+
+    public static string GetConnectionsJson() => ReadJsonUtf8(aio_getConnectionsJson, ref _connectionsCapacity);
 
     public static string DrainConnectionEventsJson(ulong afterSeq) =>
-        ReadTwoPassUtf8((buf, cap) => aio_drainConnectionEventsJson(afterSeq, buf, cap));
+        ReadJsonUtf8((buf, cap) => aio_drainConnectionEventsJson(afterSeq, buf, cap), ref _eventsCapacity);
 
     public static bool CloseConnection(ulong connId) => aio_closeConnection(connId);
 
@@ -80,24 +81,32 @@ public static class Redirector
 
     public static void ClearClosedConnections() => aio_clearClosedConnections();
 
-    private static string ReadTwoPassUtf8(Func<byte[]?, int, int> reader)
+    internal static string ReadJsonUtf8(Func<byte[], int, int> reader, ref int capacityHint)
     {
-        var needed = reader(null, 0);
-        if (needed <= 0)
-            return string.Empty;
-
-        var capacity = needed + 1024;
-        for (var attempt = 0; attempt < 4; attempt++)
+        // A native size query also builds the full JSON. Share only a size hint, never a writable buffer.
+        var capacity = Math.Max(4096, Volatile.Read(ref capacityHint));
+        for (var attempt = 0; attempt < 5; attempt++)
         {
-            var buffer = new byte[capacity];
-            var actual = reader(buffer, capacity);
-            if (actual <= 0)
-                return string.Empty;
+            var buffer = ArrayPool<byte>.Shared.Rent(capacity);
+            try
+            {
+                var length = reader(buffer, buffer.Length);
+                if (length <= 0 || length >= Array.MaxLength)
+                    return string.Empty;
 
-            if (actual < capacity)
-                return Encoding.UTF8.GetString(buffer, 0, actual);
+                // The native result excludes the NUL. On an exact fit no bytes were written.
+                if (length < buffer.Length)
+                {
+                    Volatile.Write(ref capacityHint, length + 1);
+                    return Encoding.UTF8.GetString(buffer, 0, length);
+                }
 
-            capacity = actual + 4096;
+                capacity = length + 1;
+            }
+            finally
+            {
+                ArrayPool<byte>.Shared.Return(buffer);
+            }
         }
 
         return string.Empty;

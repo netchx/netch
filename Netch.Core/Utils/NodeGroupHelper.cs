@@ -30,16 +30,25 @@ public static class NodeGroupHelper
         return ClashProxyList.IsClashYaml(SubscriptionDocument.Unwrap(text));
     }
 
-    public static IReadOnlyList<string> GetImportedGroups(IEnumerable<Server>? servers = null)
+    public static (IReadOnlyDictionary<string, int> Subscriptions, IReadOnlyList<KeyValuePair<string, int>> Imported, int Manual)
+        CountGroups(IEnumerable<Server> servers)
     {
-        var source = servers ?? Global.Settings.Server;
-        return source
-            .Where(s => !s.IsSub && !IsManualGroup(s.Group))
-            .Select(s => NormalizeGroup(s.Group))
-            .Distinct(StringComparer.OrdinalIgnoreCase)
-            .OrderBy(name => name, StringComparer.OrdinalIgnoreCase)
-            .ToArray();
+        var subscriptions = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var imported = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var server in servers)
+        {
+            var counts = server.IsSub ? subscriptions : imported;
+            var group = NormalizeGroup(server.Group);
+            counts[group] = counts.GetValueOrDefault(group) + 1;
+        }
+
+        imported.Remove(Constants.DefaultGroup, out var manual);
+        manual += subscriptions.GetValueOrDefault(Constants.DefaultGroup);
+        return (subscriptions, imported.OrderBy(pair => pair.Key, StringComparer.OrdinalIgnoreCase).ToArray(), manual);
     }
+
+    public static IReadOnlyList<string> GetImportedGroups(IEnumerable<Server>? servers = null) =>
+        CountGroups(servers ?? Global.Settings.Server).Imported.Select(pair => pair.Key).ToArray();
 
     public static string? ValidateGroupName(
         string? candidate,
@@ -90,19 +99,23 @@ public static class NodeGroupHelper
         string text,
         string? filePath = null,
         IEnumerable<Subscription>? subscriptions = null,
+        IEnumerable<Server>? servers = null) =>
+        ResolveImportGroupName(text, filePath, null, subscriptions, servers);
+
+    internal static string ResolveImportGroupName(
+        string text,
+        string? filePath,
+        bool? isClashYaml,
+        IEnumerable<Subscription>? subscriptions = null,
         IEnumerable<Server>? servers = null)
     {
-        if (!string.IsNullOrWhiteSpace(filePath))
-        {
-            var baseName = Path.GetFileNameWithoutExtension(filePath).Trim();
-            if (baseName.Length == 0 || IsManualGroup(baseName))
-                baseName = LooksLikeClashYaml(text) ? "Clash YAML" : "Imported";
+        var baseName = Path.GetFileNameWithoutExtension(filePath)?.Trim();
+        if (!IsManualGroup(baseName))
             return MakeUniqueGroupName(baseName, subscriptions, servers);
-        }
 
-        return LooksLikeClashYaml(text)
-            ? MakeUniqueGroupName("Clash YAML", subscriptions, servers)
-            : Constants.DefaultGroup;
+        if (isClashYaml ?? LooksLikeClashYaml(text))
+            return MakeUniqueGroupName("Clash YAML", subscriptions, servers);
+        return string.IsNullOrWhiteSpace(filePath) ? Constants.DefaultGroup : MakeUniqueGroupName("Imported", subscriptions, servers);
     }
 
     public static bool RenameGroup(

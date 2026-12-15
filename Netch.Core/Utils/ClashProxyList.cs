@@ -55,8 +55,9 @@ internal static class ClashProxyList
         }
     }
 
-    internal static List<Server>? TryParse(string text, NodeImportIssues issues)
+    internal static List<Server>? TryParse(string text, NodeImportIssues issues, out bool isClashYaml)
     {
+        isClashYaml = false;
         YamlStream? yaml;
         try
         {
@@ -75,6 +76,7 @@ internal static class ClashProxyList
         }
 
         var lists = new List<YamlSequenceNode>();
+        bool? groupAsClash = null;
         var recognized = false;
         var hasProviders = false;
         for (var document = 0; document < yaml.Documents.Count; document++)
@@ -83,23 +85,29 @@ internal static class ClashProxyList
             // A bad container must not hide its sibling or lists from other documents.
             foreach (var key in new[] { "proxies", "proxy-providers" })
             {
+                YamlNode? container = null;
                 try
                 {
-                    if (GetRootField(root, key) is not { } container) continue;
+                    container = GetRootField(root, key);
+                    if (container == null) continue;
                     recognized = true;
                     if (IsYamlNull(container)) continue;
                     if (key == "proxies")
                     {
                         lists.Add(container as YamlSequenceNode ?? throw Invalid(key, "Expected a proxy sequence."));
+                        groupAsClash ??= true;
                         continue;
                     }
                     hasProviders = true;
                     if (container is not YamlMappingNode map)
                         throw Invalid(key, "Expected a provider mapping.");
+                    groupAsClash ??= true;
                     CollectInlinePayloads(map, lists, issues);
                 }
                 catch (FormatException e)
                 {
+                    // A bad root merge can abort IsClashYaml before a later valid document.
+                    if (container == null) groupAsClash ??= false;
                     recognized = true;
                     issues.Record("YAML document", document + 1, key, e);
                 }
@@ -107,6 +115,7 @@ internal static class ClashProxyList
         }
 
         if (!recognized) return null;
+        isClashYaml = groupAsClash == true;
         var imported = new List<Server>();
         var position = 0;
         foreach (var proxy in lists.SelectMany(list => list.Children))

@@ -454,10 +454,43 @@ public class WebProxyTests
             Assert.AreEqual("[::1]:2801", ipv6Fake.Current.ProxyServer);
             await ipv6Controller.StopAsync();
 
-            var badController = new WebProxyController(new FakeSystemProxyService(), statePath, temp.FullName);
-            await Assert.ThrowsExactlyAsync<MessageException>(() => badController.StartAsync(
-                new SocksServer("127.0.0.1", 2801),
-                new WebProxyMode { Strategy = WebProxyStrategy.Pac, PacPreset = PacRulePreset.CustomScript, PacScriptPath = "does-not-exist.pac" }));
+            var customProxy = new FakeSystemProxyService();
+            var customController = new WebProxyController(customProxy, statePath, temp.FullName);
+            var custom = new WebProxyMode { Strategy = WebProxyStrategy.Pac, PacPreset = PacRulePreset.CustomScript, PacScriptPath = "custom.pac" };
+            var scriptPath = Path.Combine(temp.FullName, custom.PacScriptPath);
+            var server = new SocksServer("127.0.0.1", 2802);
+            var previousStatus = StatusPortInfoText.Value;
+            foreach (var script in new[] { null, "var proxy = '__PROXY__';" })
+            {
+                if (script != null)
+                    await File.WriteAllTextAsync(scriptPath, script);
+                var editorError = Assert.ThrowsExactly<InvalidDataException>(() => PacScriptBuilder.ValidateMode(custom, temp.FullName));
+                var startError = await Assert.ThrowsExactlyAsync<MessageException>(() => customController.StartAsync(server, custom));
+                Assert.AreEqual(editorError.Message, startError.Message);
+                Assert.AreEqual(previousStatus, StatusPortInfoText.Value);
+                Assert.AreEqual(0, customProxy.SetPacCalls);
+                Assert.IsNull(customController.ActivePacUrl);
+                Assert.IsFalse(File.Exists(statePath));
+            }
+
+            using var client = new HttpClient(new HttpClientHandler { UseProxy = false });
+            foreach (var value in new[] { "__PROXY__", "SOCKS5 127.0.0.1:1080" })
+            {
+                await File.WriteAllTextAsync(scriptPath, $"var proxy = '{value}';\nfunction FindProxyForURL(url, host) {{ return proxy; }}\n// {value.Length}");
+                await customController.StartAsync(server, custom);
+                try
+                {
+                    var body = await client.GetStringAsync(customController.ActivePacUrl);
+                    StringAssert.Contains(body, "PROXY 127.0.0.1:2802;");
+                    StringAssert.Contains(body, $"// {value.Length}");
+                }
+                finally
+                {
+                    await customController.StopAsync();
+                }
+                Assert.IsTrue(customProxy.Current.IsDirect);
+                Assert.IsFalse(File.Exists(statePath));
+            }
         }
         finally
         {
@@ -485,28 +518,21 @@ public class WebProxyTests
     }
 
     [TestMethod]
-    public void BundledWebProxyPresetModesLoadCleanly()
+    [DataRow(ModeRuleSource.LegacyDirectory)]
+    [DataRow(ModeRuleSource.Directory)]
+    public void BundledWebProxyPresetModesLoadCleanly(string source)
     {
-        var dir = new DirectoryInfo(AppContext.BaseDirectory);
-        string? webModeDir = null;
-        while (dir != null)
-        {
-            var candidate = Path.Combine(dir.FullName, "Storage", "mode", "Web");
-            if (Directory.Exists(candidate))
-            {
-                webModeDir = candidate;
-                break;
-            }
-            dir = dir.Parent;
-        }
+        var repository = new DirectoryInfo(AppContext.BaseDirectory);
+        while (repository != null && !File.Exists(Path.Combine(repository.FullName, "Netch.sln")))
+            repository = repository.Parent;
+        Assert.IsNotNull(repository);
 
-        Assert.IsNotNull(webModeDir, "Could not locate Storage/mode/Web directory.");
-        var files = Directory.GetFiles(webModeDir, "*.json");
-        Assert.AreEqual(4, files.Length);
-
+        var modeRoot = Path.Combine(repository.FullName, source);
+        var files = Directory.GetFiles(Path.Combine(modeRoot, "Web"), "*.json");
+        Assert.AreEqual(4, files.Length, source);
         foreach (var file in files)
         {
-            var mode = ModeHelper.LoadMode(file) as WebProxyMode;
+            var mode = ModeHelper.LoadMode(file, modeRoot) as WebProxyMode;
             Assert.IsNotNull(mode, $"Failed to load {file} as WebProxyMode.");
             PacScriptBuilder.ValidateMode(mode);
         }

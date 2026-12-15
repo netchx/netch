@@ -82,7 +82,13 @@ public sealed partial class NodesPage : Page
         _clearSelectionBtn = Button(T("Clear selection", "取消选择"), ClearSelection);
         _batchTestBtn = Button(TF("Test selected ({0})", "测速所选 ({0})", 0),
             () => StartDelayTest(TestableServers(SelectedServers())));
-        _batchCoreBtn = new DropDownButton { Content = T("Set core", "指定核心") };
+        var batchCoreMenu = new MenuFlyout();
+        batchCoreMenu.Opening += (_, _) =>
+        {
+            batchCoreMenu.Items.Clear();
+            PopulateCoreAssignItems(batchCoreMenu.Items, TestableServers(SelectedServers()));
+        };
+        _batchCoreBtn = new DropDownButton { Content = T("Set core", "指定核心"), Flyout = batchCoreMenu };
         _batchCopyBtn = Button(TF("Copy share links ({0})", "复制分享链接 ({0})", 0), () => CopyShareLinks(SelectedServers()));
         _batchDeleteBtn = AsyncButton(TF("Delete selected ({0})", "删除所选 ({0})", 0), () => DeleteServersAsync(SelectedServers()), refreshEnabled: UpdateBatchBar);
         foreach (var btn in new Control[] { _selectAllBtn, _clearSelectionBtn, _batchTestBtn, _batchCoreBtn, _batchCopyBtn, _batchDeleteBtn })
@@ -221,7 +227,6 @@ public sealed partial class NodesPage : Page
         {
             _suppressSelectionChanged = false;
         }
-        UpdateBatchBar();
         if (focused != null && _nodeRows.Contains(focused))
             focused.Focus(FocusState.Keyboard);
     });
@@ -232,7 +237,8 @@ public sealed partial class NodesPage : Page
     private void UpdateDelayTestUi(bool isTesting, int completed, int total, bool updateStatus)
     {
         UpdateDelayTestButtons();
-        UpdateBatchBar();
+        if (_nodes.SelectedItems.Count >= 2)
+            _batchTestBtn.IsEnabled = !_showingStop && SelectedServers().Any(DelayTestHelper.CanTest);
 
         if (!updateStatus || !isTesting && (DelayTestHelper.IsTesting || !_sawDelayTesting))
             return;
@@ -513,6 +519,7 @@ public sealed partial class NodesPage : Page
         _refreshing = true;
         _categories.Items.Clear();
         var nodes = Global.Settings.Server.ToArray();
+        var counts = NodeGroupHelper.CountGroups(nodes);
 
         var allItem = Category(T("All nodes", "全部节点"), count: nodes.Length.ToString());
         allItem.Tag = new NodeCategorySelection(NodeCategoryKind.All);
@@ -532,20 +539,18 @@ public sealed partial class NodesPage : Page
                 statusStyle = "NetchWarningText";
                 detailGlyph = Icons.Warning;
             }
-            var count = nodes.Count(s => s.IsSub && NodeGroupHelper.GroupEquals(s.Group, sub.Remark));
+            var count = counts.Subscriptions.GetValueOrDefault(NodeGroupHelper.NormalizeGroup(sub.Remark));
             var item = Category(sub.Remark, detail, count.ToString(), statusStyle, detailGlyph);
             item.Tag = new NodeCategorySelection(NodeCategoryKind.Subscription, sub.Remark, sub);
             item.ContextFlyout = BuildSubscriptionCategoryMenu(sub);
             AddCategory(item, 55.5);
         }
 
-        var importedGroups = NodeGroupHelper.GetImportedGroups(nodes);
-        if (importedGroups.Count > 0)
+        if (counts.Imported.Count > 0)
         {
             _categories.Items.Add(CategoryHeading(T("Local imports", "本地导入")));
-            foreach (var groupName in importedGroups)
+            foreach (var (groupName, count) in counts.Imported)
             {
-                var count = nodes.Count(s => !s.IsSub && NodeGroupHelper.GroupEquals(s.Group, groupName));
                 var item = Category(groupName, count: count.ToString());
                 item.Tag = new NodeCategorySelection(NodeCategoryKind.ImportedGroup, groupName);
                 item.ContextFlyout = BuildImportedGroupMenu(groupName);
@@ -554,7 +559,7 @@ public sealed partial class NodesPage : Page
         }
 
         _categories.Items.Add(CategoryHeading(T("Local", "本地")));
-        var manual = Category(T("Added manually", "手动添加"), count: nodes.Count(s => NodeGroupHelper.IsManualGroup(s.Group)).ToString());
+        var manual = Category(T("Added manually", "手动添加"), count: counts.Manual.ToString());
         manual.Tag = new NodeCategorySelection(NodeCategoryKind.Manual);
         AddCategory(manual, 35);
 
@@ -603,9 +608,9 @@ public sealed partial class NodesPage : Page
         menu.Opening += (_, _) =>
         {
             menu.Items.Clear();
-            var groupTargets = GetImportedGroupServers(groupName);
-            menu.Items.Add(DelayTestMenuItem(TestableServers(groupTargets)));
-            if (TryBuildCoreAssignSubMenu(groupTargets, out var coreSub))
+            var eligible = TestableServers(GetImportedGroupServers(groupName));
+            menu.Items.Add(DelayTestMenuItem(eligible));
+            if (TryBuildCoreAssignSubMenu(eligible, out var coreSub))
                 menu.Items.Add(coreSub);
             menu.Items.Add(MenuItem(T("Rename group", "重命名分组"), Icons.Rename, () => RenameGroupAsync(groupName, isSubscription: false).Forget()));
             menu.Items.Add(new MenuFlyoutSeparator());
@@ -808,15 +813,7 @@ public sealed partial class NodesPage : Page
         _batchTestBtn.IsEnabled = eligible.Length > 0 && !DelayTestHelper.IsTesting;
         _batchCopyBtn.IsEnabled = eligible.Length > 0;
 
-        var showCoreBtn = HasApplicableCustomCores(eligible);
-        _batchCoreBtn.Visibility = showCoreBtn ? Visibility.Visible : Visibility.Collapsed;
-        if (showCoreBtn)
-        {
-            var menu = new MenuFlyout();
-            PopulateCoreAssignItems(menu.Items, eligible);
-            _batchCoreBtn.Flyout = menu;
-            _batchCoreBtn.IsEnabled = menu.Items.Count > 0;
-        }
+        _batchCoreBtn.Visibility = HasApplicableCustomCores(eligible) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private static bool HasApplicableCustomCores(IReadOnlyList<Server> eligible)
@@ -829,14 +826,13 @@ public sealed partial class NodesPage : Page
             || eligible.Any(s => !string.IsNullOrWhiteSpace(s.ProtoExtra.CustomCoreId));
     }
 
-    private bool TryBuildCoreAssignSubMenu(IReadOnlyList<Server> targets, out MenuFlyoutSubItem subMenu)
+    private bool TryBuildCoreAssignSubMenu(IReadOnlyList<Server> eligible, out MenuFlyoutSubItem subMenu)
     {
         subMenu = new MenuFlyoutSubItem
         {
             Text = T("Set core", "指定核心"),
             Icon = new FontIcon { Glyph = Icons.Flash }
         };
-        var eligible = targets.Where(s => s.ConfigType != Netch.Enums.EConfigType.ExternalCli).ToArray();
         if (!HasApplicableCustomCores(eligible))
             return false;
 
@@ -844,10 +840,9 @@ public sealed partial class NodesPage : Page
         return subMenu.Items.Count > 0;
     }
 
-    private void PopulateCoreAssignItems(IList<MenuFlyoutItemBase> items, IReadOnlyList<Server> targets)
+    private void PopulateCoreAssignItems(IList<MenuFlyoutItemBase> items, IReadOnlyList<Server> eligible)
     {
-        var eligible = targets.Where(s => s.ConfigType != Netch.Enums.EConfigType.ExternalCli).ToArray();
-        if (eligible.Length == 0)
+        if (eligible.Count == 0)
             return;
 
         var follow = new MenuFlyoutItem { Text = T("Follow default", "跟随默认") };
@@ -858,7 +853,7 @@ public sealed partial class NodesPage : Page
         builtIn.Click += (_, _) => AssignCustomCoreAsync(eligible, CustomCoreHelper.BuiltInCoreId).Forget();
         items.Add(builtIn);
 
-        var protocols = eligible.Select(s => s.ConfigType).Distinct().ToHashSet();
+        var protocols = eligible.Select(s => s.ConfigType).ToHashSet();
         var matchingCores = CustomCoreHelper.GetAll().Where(c => protocols.Contains(c.Protocol)).ToArray();
         if (matchingCores.Length == 0)
             return;
@@ -977,7 +972,7 @@ public sealed partial class NodesPage : Page
                 var eligible = TestableServers(selected);
                 if (eligible.Length > 0)
                     menu.Items.Add(DelayTestMenuItem(eligible, selected: true));
-                if (TryBuildCoreAssignSubMenu(selected, out var batchCoreSub))
+                if (TryBuildCoreAssignSubMenu(eligible, out var batchCoreSub))
                     menu.Items.Add(batchCoreSub);
                 if (eligible.Length > 0)
                 {
@@ -995,7 +990,7 @@ public sealed partial class NodesPage : Page
             if (canShareOrTest)
                 menu.Items.Add(DelayTestMenuItem([target]));
             menu.Items.Add(MenuItem(T("Edit", "编辑"), "\uE70F", () => EditNodeAsync(target).Forget()));
-            if (TryBuildCoreAssignSubMenu([target], out var singleCoreSub))
+            if (canShareOrTest && TryBuildCoreAssignSubMenu([target], out var singleCoreSub))
                 menu.Items.Add(singleCoreSub);
             if (canShareOrTest)
             {

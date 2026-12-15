@@ -275,6 +275,10 @@ public class ModeComposerTests
         Assert.HasCount(1, deduped.EffectiveModes);
         Assert.AreSame(web1, deduped.EffectiveWebProxyMode);
 
+        var combined = ModeComposer.Compose([share1, web1, web1AltCase, share1, share1AltCase]);
+        CollectionAssert.AreEqual(new Mode[] { share1, web1 }, combined.SourceModes.ToArray());
+        CollectionAssert.AreEqual(new Mode[] { web1, share1 }, combined.EffectiveModes.ToArray());
+
         Assert.ThrowsExactly<MessageException>(() => ModeComposer.Compose([]));
         Assert.ThrowsExactly<MessageException>(() => ModeComposer.Compose([tun1, proc1]));
     }

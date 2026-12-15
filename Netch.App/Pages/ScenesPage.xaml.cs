@@ -66,6 +66,7 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
+        Tray.RegisterHotkeys();
         LoadCards();
         DrawSparkline();
         Session.PropertyChanged += Session_PropertyChanged;
@@ -87,7 +88,6 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
     /// <summary>Rebuilds the wall after scenes were added, removed or edited.</summary>
     private void LoadCards()
     {
-        Tray.RegisterHotkeys();
         Cards.Clear();
         var scenes = SceneService.Scenes.AsEnumerable();
         if (SortByRecent.IsChecked == true)
@@ -297,9 +297,22 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
         await Configuration.SaveAsync();
     }
 
+    private bool RejectLockedEdit(Scene scene)
+    {
+        if (!Session.IsSceneLocked(scene))
+            return false;
+        Session.ErrorMessage = Ui.T("The session is busy. Try again when it is ready.", "场景正在切换，请在切换完成后重试。");
+        return true;
+    }
+
     private async void Pin_Click(object sender, RoutedEventArgs e)
     {
         var card = CardOf(sender);
+        if (RejectLockedEdit(card.Scene))
+        {
+            ((ToggleMenuFlyoutItem)sender).IsChecked = card.Scene.PinnedToTray;
+            return;
+        }
         card.Scene.PinnedToTray = !card.Scene.PinnedToTray;
         card.Refresh();
         await Configuration.SaveAsync();
@@ -308,6 +321,8 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
     private async void Delete_Click(object sender, RoutedEventArgs e)
     {
         var scene = CardOf(sender).Scene;
+        if (RejectLockedEdit(scene))
+            return;
         var confirm = new ContentDialog
         {
             Title = i18N.TranslateFormat("Delete scene \"{0}\"?", scene.Name),
@@ -315,13 +330,20 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
             CloseButtonText = i18N.Translate("Cancel"),
             DefaultButton = ContentDialogButton.Close
         };
-        if (await ShowDialogAsync(confirm) != ContentDialogResult.Primary)
+        if (await ShowDialogAsync(confirm) != ContentDialogResult.Primary || RejectLockedEdit(scene))
             return;
 
-        if (Session.ActiveScene == scene && Session.IsRunning)
-            await Session.StopAsync();
+        if (Session.ActiveScene == scene)
+        {
+            if (Session.IsRunning)
+                await Session.StopAsync();
+            // Stopping can be cancelled while deciding what to do with unsaved rules.
+            if (!Session.IsIdle || Session.IsBusy)
+                return;
+        }
 
         SceneService.Scenes.Remove(scene);
+        Tray.RegisterHotkeys();
         LoadCards();
         if (Session.SceneToEdit == scene)
             Session.ClearError();
@@ -330,8 +352,9 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
     private async Task EditSceneAsync(Scene? scene, bool changeNode = false)
     {
-        var oldModeIds = scene?.GetEffectiveModeIds().ToArray() ?? Array.Empty<string>();
-        var oldServer = scene?.ServerId;
+        if (scene != null && RejectLockedEdit(scene))
+            return;
+        Scene? pending = null;
 
         var dialog = new SceneEditorDialog(scene, changeNode);
         dialog.PrimaryButtonClick += async (_, args) =>
@@ -339,9 +362,24 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
             var deferral = args.GetDeferral();
             try
             {
+                if (scene != null && Session.IsSceneLocked(scene))
+                {
+                    args.Cancel = true;
+                    dialog.ShowSaveError(Ui.T("The session is busy. Try again when it is ready.",
+                        "场景正在切换，请在切换完成后重试。"));
+                    return;
+                }
                 var apply = dialog.ViewModel.CaptureEdits();
                 var draft = scene == null ? new Scene() : new Scene { Id = scene.Id, LastUsed = scene.LastUsed, HotRuleModeId = scene.HotRuleModeId };
                 apply(draft);
+                if (scene != null && Session.IsRunning && Session.ActiveScene == scene &&
+                    (scene.ServerId != draft.ServerId ||
+                     !scene.GetEffectiveModeIds().SequenceEqual(draft.GetEffectiveModeIds(), StringComparer.OrdinalIgnoreCase)))
+                {
+                    // Close the editor before opening an installation or unsaved-rules dialog.
+                    pending = draft;
+                    return;
+                }
                 var settings = Global.Settings.ShallowCopy();
                 settings.Scenes = SceneService.Scenes.Select(item => item == scene ? draft : item).ToList();
                 if (scene == null)
@@ -386,24 +424,30 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
         if (result != ContentDialogResult.Primary)
             return;
 
+        if (pending != null && scene != null)
+        {
+            await Session.StartEditedAsync(scene, pending);
+            Tray.RegisterHotkeys();
+            LoadCards();
+            return;
+        }
+
         LoadCards();
         if (scene != null && Session.SceneToEdit == scene &&
             (Session.NodeIdToEdit == null || scene.ServerId != Session.NodeIdToEdit))
             Session.ClearError();
-
-        // A changed node or mode only takes effect on a restart; do it for the running scene.
-        if (scene != null && Session.IsRunning && Session.ActiveScene == scene &&
-            (!oldModeIds.SequenceEqual(scene.GetEffectiveModeIds(), StringComparer.OrdinalIgnoreCase) || scene.ServerId != oldServer))
-            await Session.StartAsync(scene);
     }
 
-    private Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
+    private async Task<ContentDialogResult> ShowDialogAsync(ContentDialog dialog)
     {
         dialog.XamlRoot = XamlRoot;
         // Dialogs live in the popup layer and do not inherit the theme set on the window content.
         dialog.RequestedTheme = ((FrameworkElement)XamlRoot.Content).RequestedTheme;
         dialog.Style ??= (Style)Application.Current.Resources["DefaultContentDialogStyle"];
-        return dialog.ShowAsync().AsTask();
+        if (!Ui.TryAcquireDialogSlot())
+            return ContentDialogResult.None;
+        try { return await dialog.ShowAsync(); }
+        finally { Ui.ReleaseDialogSlot(); }
     }
 
     private static SceneCard CardOf(object sender) => (SceneCard)((FrameworkElement)sender).Tag;

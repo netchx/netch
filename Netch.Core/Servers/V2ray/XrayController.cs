@@ -2,6 +2,7 @@ using System.Text.Json;
 using Netch.Controllers;
 using Netch.Interfaces;
 using Netch.Models;
+using Netch.Services;
 using Netch.Utils;
 
 namespace Netch.Servers;
@@ -33,6 +34,9 @@ public sealed class XrayController : Guard, IServerController
 
     public async Task<SocksServer> StartAsync(Server server)
     {
+        if (!_isCustomExecutable)
+            await CoreVersion.RequireStableAsync(ExecutablePath);
+
         if (!_isCustomExecutable && !CoreSelector.UsesXhttp(server))
             throw new MessageException("Xray 仅用于 XHTTP 节点。");
 

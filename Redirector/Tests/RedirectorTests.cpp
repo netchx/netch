@@ -31,8 +31,8 @@ namespace
 	condition_variable g_mockCv;
 
 	NF_STATUS g_mockNfInitStatus = NF_STATUS_SUCCESS;
-	int g_mockRulesAdded = 0;
-	int g_mockFailedUdpFamily = 0;
+	vector<NF_RULE> g_mockRules;
+	size_t g_mockFailedRule = 0;
 	int g_mockRulesDeleted = 0;
 	bool g_mockNfInitialized = false;
 	vector<ENDPOINT_ID> g_disabledTcpEndpoints;
@@ -64,8 +64,8 @@ namespace
 	{
 		lock_guard<mutex> lg(g_mockLock);
 		g_mockNfInitStatus = NF_STATUS_SUCCESS;
-		g_mockRulesAdded = 0;
-		g_mockFailedUdpFamily = 0;
+		g_mockRules.clear();
+		g_mockFailedRule = 0;
 		g_mockRulesDeleted = 0;
 		g_mockNfInitialized = false;
 		g_disabledTcpEndpoints.clear();
@@ -87,6 +87,7 @@ extern "C" {
 		lock_guard<mutex> lg(g_mockLock);
 		if (g_mockNfInitStatus != NF_STATUS_SUCCESS)
 			return g_mockNfInitStatus;
+		g_mockRules.clear();
 		g_mockNfInitialized = true;
 		return NF_STATUS_SUCCESS;
 	}
@@ -213,12 +214,9 @@ extern "C" {
 
 	NF_STATUS __cdecl nf_addRule(PNF_RULE pRule, int toHead)
 	{
-		UNREFERENCED_PARAMETER(toHead);
 		lock_guard<mutex> lg(g_mockLock);
-		++g_mockRulesAdded;
-		if (pRule->protocol == IPPROTO_UDP && pRule->ip_family == g_mockFailedUdpFamily)
-			return NF_STATUS_FAIL;
-		return NF_STATUS_SUCCESS;
+		g_mockRules.push_back(*pRule);
+		return toHead || g_mockRules.size() == g_mockFailedRule ? NF_STATUS_FAIL : NF_STATUS_SUCCESS;
 	}
 
 	NF_STATUS __cdecl nf_deleteRules()
@@ -324,6 +322,7 @@ namespace
 		}
 
 		USHORT Port() const { return port_; }
+		atomic<void(*)()> beforeNextUdpReply{ nullptr };
 
 		void Stop()
 		{
@@ -503,6 +502,8 @@ namespace
 				CHECK(::bind(relay, reinterpret_cast<PSOCKADDR>(&bindAddr), sizeof(bindAddr)) == 0);
 				TrackSocket(relay);
 
+				if (const auto beforeReply = beforeNextUdpReply.exchange(nullptr))
+					beforeReply();
 				const USHORT relayPort = htons(GetBoundPort(relay));
 				char reply[10] = { 0x05, 0x00, 0x00, 0x01, 127, 0, 0, 1, 0, 0 };
 				memcpy(reply + 8, &relayPort, 2);
@@ -622,6 +623,45 @@ namespace
 		puts("[PASS] TestDialValidationAndSharedRules");
 	}
 
+	void CheckInstalledRules()
+	{
+		size_t index = 0;
+		const auto checkAllowed = [&](USHORT family, const string& address, int prefix)
+		{
+			NF_RULE expected{};
+			expected.ip_family = family;
+			expected.filteringFlag = NF_ALLOW;
+			CHECK(inet_pton(family, address.c_str(), expected.remoteIpAddress) == 1);
+			for (int bit = 0; bit < prefix; ++bit)
+				expected.remoteIpAddressMask[bit / 8] |= static_cast<unsigned char>(0x80 >> (bit % 8));
+			CHECK(index < g_mockRules.size());
+			CHECK(memcmp(&g_mockRules[index], &expected, sizeof(expected)) == 0);
+			++index;
+		};
+
+		checkAllowed(AF_INET, "127.0.0.0", 8);
+		checkAllowed(AF_INET6, "::1", 128);
+		checkAllowed(AF_INET6, "::ffff:127.0.0.0", 104);
+		const pair<const char*, int> intranet[] = {
+			{ "10.0.0.0", 8 }, { "100.64.0.0", 10 }, { "169.254.0.0", 16 }, { "172.16.0.0", 12 },
+			{ "192.0.0.0", 24 }, { "192.168.0.0", 16 }, { "198.18.0.0", 15 }
+		};
+		for (const auto& [ip, prefix] : intranet)
+			checkAllowed(AF_INET, ip, prefix);
+		for (const auto& [ip, prefix] : intranet)
+			checkAllowed(AF_INET6, string("::ffff:") + ip, 96 + prefix);
+		checkAllowed(AF_INET6, "fe80::", 10);
+		checkAllowed(AF_INET6, "fc00::", 7);
+
+		CHECK(g_mockRules.size() == index + 4);
+		for (const int protocol : { IPPROTO_TCP, IPPROTO_UDP })
+			for (const int family : { AF_INET, AF_INET6 })
+			{
+				const auto& rule = g_mockRules[index++];
+				CHECK(rule.protocol == protocol && rule.ip_family == family);
+			}
+	}
+
 	void TestAioInitRollbackAndLifecycle()
 	{
 		ResetMocks();
@@ -638,22 +678,25 @@ namespace
 
 		g_mockNfInitStatus = NF_STATUS_SUCCESS;
 		CHECK(aio_dial(AIO_FILTERUDP, const_cast<LPWSTR>(L"true")) == TRUE);
-		for (const int family : { AF_INET, AF_INET6 })
+		CHECK(aio_dial(AIO_FILTERTCP, const_cast<LPWSTR>(L"true")) == TRUE);
+		// Fail the first native and mapped intranet rules, then each UDP rule.
+		for (const size_t failedRule : { 4u, 11u, 22u, 23u })
 		{
-			g_mockFailedUdpFamily = family;
+			g_mockFailedRule = failedRule;
 			CHECK(aio_init() == FALSE);
 			CHECK(!g_mockNfInitialized);
+			CheckInstalledRules();
 		}
-		CHECK(g_mockRulesDeleted == 2);
-		g_mockFailedUdpFamily = 0;
+		CHECK(g_mockRulesDeleted == 4);
+		g_mockFailedRule = 0;
 		CHECK(aio_init() == TRUE);
 		CHECK(g_mockNfInitialized);
-		CHECK(g_mockRulesAdded > 0);
+		CheckInstalledRules();
 		CHECK(aio_init() == FALSE); // double-init rejected cleanly
 
 		aio_free();
 		CHECK(!g_mockNfInitialized);
-		CHECK(g_mockRulesDeleted == 3);
+		CHECK(g_mockRulesDeleted == 5);
 		CHECK(aio_getUP() == 0);
 		CHECK(aio_getDL() == 0);
 
@@ -2047,6 +2090,11 @@ namespace
 		udpT4->sin_family = AF_INET;
 		udpT4->sin_addr.S_un.S_addr = htonl(INADDR_LOOPBACK);
 		udpT4->sin_port = htons(echoUdpPort);
+		// Change the IP match after enqueue but before the worker can dequeue.
+		socks.beforeNextUdpReply = []()
+		{
+			CHECK(aio_dial(AIO_ADDIP, const_cast<LPWSTR>(L"127.0.0.1/32")) == TRUE);
+		};
 		const char udpPayload[] = "udp-bytes-9";
 		udpSend(950, reinterpret_cast<const unsigned char*>(&udpTarget), udpPayload, static_cast<int>(sizeof(udpPayload) - 1), nullptr);
 		{
@@ -2060,6 +2108,7 @@ namespace
 		CHECK(udpActiveJson.find("\"upBytes\":11") != string::npos);
 		CHECK(udpActiveJson.find("\"downBytes\":11") != string::npos);
 		CHECK(udpActiveJson.find("\"localPort\":50123") != string::npos);
+		CHECK(udpActiveJson.find(R"("matchedRule":"127.0.0.1/32","ruleSource":"IP.Handle")") < udpActiveJson.find("\"closed\":"));
 
 		// Apply an IP bypass while the socket is still open; close the old proxy record immediately.
 		CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")) == TRUE);
@@ -2083,7 +2132,9 @@ namespace
 			}));
 		};
 		sendAndWait(950);
-		const auto peerId = ExtractFirstConnId(QueryConnectionsJson());
+		const auto resumed = QueryConnectionsJson();
+		CHECK(resumed.find(R"("matchedRule":"game\\.exe$","ruleSource":"Process.Handle")") < resumed.find("\"closed\":"));
+		const auto peerId = ExtractFirstConnId(resumed);
 		CHECK(peerId > 0);
 		// A UDP socket shares one relay across all its peers.
 		ConnectionTracker::ConnectionOpenInfo secondPeer{};

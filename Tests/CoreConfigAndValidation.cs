@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.Diagnostics;
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -9,11 +8,13 @@ using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
 using System.Text;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch.Enums;
 using Netch.Models;
 using Netch.Servers;
 using Netch.Utils;
+using CoreKind = Netch.Servers.CoreSelector.CoreKind;
 
 namespace Tests;
 
@@ -363,64 +364,64 @@ public class CoreConfigAndValidation
     {
         var pem = SelfSignedPem.Value;
 
-        Assert.AreEqual("mihomo", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid }));
-        Assert.AreEqual("mihomo", SelectCore(new VMessServer { Address = "h", Port = 443, Password = Uuid }));
-        Assert.AreEqual("mihomo", SelectCore(new TrojanServer { Address = "h", Port = 443, Password = "p", StreamSecurity = "tls" }));
-        Assert.AreEqual("mihomo", SelectCore(new ShadowsocksServer { Address = "h", Port = 443, Password = "p", ProtoExtra = { SsMethod = "aes-128-gcm" } }));
-        Assert.AreEqual("mihomo", SelectCore(new ShadowsocksRServer { Address = "h", Port = 443, Password = "p" }));
-        Assert.AreEqual("mihomo", SelectCore(new SocksServer("h", 1080)));
-        Assert.AreEqual("mihomo", SelectCore(new HttpServer("h", 8080)));
-        Assert.AreEqual("mihomo", SelectCore(new Hysteria2Server { Address = "h", Port = 443, Password = "p", ProtoExtra = { Ports = "443,5000-6000", HopInterval = "10" } }));
-        Assert.AreEqual("mihomo", SelectCore(new TUICServer { Address = "h", Port = 443, Username = Uuid, Password = "p" }));
-        Assert.AreEqual("mihomo", SelectCore(new AnyTLSServer { Address = "h", Port = 443, Password = "p" }));
-        Assert.AreEqual("mihomo", SelectCore(new WireGuardServer { Address = "h", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32,fd00::2/128" } }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new VMessServer { Address = "h", Port = 443, Password = Uuid }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new TrojanServer { Address = "h", Port = 443, Password = "p", StreamSecurity = "tls" }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new ShadowsocksServer { Address = "h", Port = 443, Password = "p", ProtoExtra = { SsMethod = "aes-128-gcm" } }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new ShadowsocksRServer { Address = "h", Port = 443, Password = "p" }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new SocksServer("h", 1080)));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new HttpServer("h", 8080)));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new Hysteria2Server { Address = "h", Port = 443, Password = "p", ProtoExtra = { Ports = "443,5000-6000", HopInterval = "10" } }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new TUICServer { Address = "h", Port = 443, Username = Uuid, Password = "p" }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new AnyTLSServer { Address = "h", Port = 443, Password = "p" }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new WireGuardServer { Address = "h", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32,fd00::2/128" } }));
 
-        Assert.AreEqual("mihomo", SelectCore(new VLESSServer
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new VLESSServer
         {
             Address = "h", Port = 443, Password = Uuid, Network = "xhttp", HeaderType = "packet-up",
             StreamSecurity = "tls", Alpn = "h2,http/1.1", Extra = "{}"
         }));
 
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", Extra = """{"xPaddingBytes":"100"}""" }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "reality", PublicKey = "pub" }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", EchConfigList = "ech" }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", EchForceQuery = "full" }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", Cert = pem }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", CertSha = "deadbeef" }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", ProtoExtra = { Flow = "xtls-rprx-vision" } }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", ProtoExtra = { VlessEncryption = "mlkem768x25519plus.native.0rtt.s" } }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", Alpn = "h3" }));
-        Assert.AreEqual("xray", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", MuxEnabled = true }));
-        Assert.AreEqual("xray", SelectCore(new VMessServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp" }));
-        Assert.AreEqual("xray", SelectCore(new TrojanServer { Address = "h", Port = 443, Password = "p", Network = "xhttp", StreamSecurity = "tls" }));
-        Assert.AreEqual("xray", SelectCore(new ShadowsocksServer { Address = "h", Port = 443, Password = "p", Network = "xhttp" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", Extra = """{"xPaddingBytes":"100"}""" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "reality", PublicKey = "pub" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", EchConfigList = "ech" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", EchForceQuery = "full" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", Cert = pem }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", CertSha = "deadbeef" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", ProtoExtra = { Flow = "xtls-rprx-vision" } }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", ProtoExtra = { VlessEncryption = "mlkem768x25519plus.native.0rtt.s" } }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", Alpn = "h3" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", MuxEnabled = true }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new VMessServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new TrojanServer { Address = "h", Port = 443, Password = "p", Network = "xhttp", StreamSecurity = "tls" }));
+        Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(new ShadowsocksServer { Address = "h", Port = 443, Password = "p", Network = "xhttp" }));
 
-        Assert.AreEqual("sing-box", SelectCore(new NaiveServer { Address = "h", Port = 443, Username = "u", Password = "p" }));
-        Assert.AreEqual("sing-box", SelectCore(new MASQUEServer { Address = "h", Port = 443 }));
-        Assert.AreEqual("sing-box", SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, StreamSecurity = "tls", Cert = pem }));
-        Assert.AreEqual("sing-box", SelectCore(new SocksServer("h", 1080) { ProtoExtra = { Uot = true } }));
-        Assert.AreEqual("sing-box", SelectCore(new VMessServer { Address = "h", Port = 443, Password = Uuid, Network = "quic" }));
-        Assert.AreEqual("sing-box", SelectCore(new TrojanServer { Address = "h", Port = 443, Password = "p", Network = "h2", StreamSecurity = "tls" }));
-        Assert.AreEqual("sing-box", SelectCore(new TrojanServer { Address = "h", Port = 443, Password = "p", StreamSecurity = "none" }));
-        Assert.AreEqual("sing-box", SelectCore(new VMessServer { Address = "h", Port = 443, Password = Uuid, Network = "h2", StreamSecurity = "none" }));
-        Assert.AreEqual("sing-box", SelectCore(new HttpServer("h", 443) { StreamSecurity = "tls", ProtoExtra = { HttpHeaders = "Cookie: a=1\nCookie: b=2" } }));
-        Assert.AreEqual("sing-box", SelectCore(new HttpServer("h", 443) { StreamSecurity = "tls", Alpn = "h2" }));
-        Assert.AreEqual("sing-box", SelectCore(new HttpServer("h", 443) { StreamSecurity = "tls", Fingerprint = "chrome" }));
-        Assert.AreEqual("sing-box", SelectCore(new Hysteria2Server { Address = "h", Port = 443, Password = "p", ProtoExtra = { Ports = "443,5000-6000", HopInterval = "3s" } }));
-        Assert.AreEqual("sing-box", SelectCore(new Hysteria2Server { Address = "h", Port = 443, Password = "p", ProtoExtra = { Ports = "443,5000-6000", HopIntervalMax = "30" } }));
-        Assert.AreEqual("sing-box", SelectCore(new Hysteria2Server { Address = "h", Port = 443, Password = "p", ProtoExtra = { BbrProfile = "aggressive" } }));
-        Assert.AreEqual("mihomo", SelectCore(new ShadowTLSServer { Address = "h", Port = 443, Password = "p", ProtoExtra = { ShadowTlsVersion = 3, ShadowTlsPassword = "hpw" } }));
-        Assert.AreEqual("sing-box", SelectCore(new ShadowTLSServer { Address = "h", Port = 443, Password = "p", ProtoExtra = { ShadowTlsVersion = 1 } }));
-        Assert.AreEqual("sing-box", SelectCore(new ShadowTLSServer { Address = "h", Port = 443, Password = "p", Cert = pem, ProtoExtra = { ShadowTlsVersion = 3, ShadowTlsPassword = "hpw" } }));
-        Assert.AreEqual("mihomo", SelectCore(new SSHServer { Address = "h", Port = 22, Username = "root", Password = "p" }));
-        Assert.AreEqual("sing-box", SelectCore(new SSHServer { Address = "h", Port = 22, Username = "root", Password = "p", ProtoExtra = { SshClientVersion = "SSH-2.0-OpenSSH_9.6" } }));
-        Assert.AreEqual("sing-box", SelectCore(new WireGuardServer { Address = "h", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32,10.0.0.3/32" } }));
-        Assert.AreEqual("sing-box", SelectCore(new ShadowsocksServer { Address = "h", Port = 443, Password = "p", ProtoExtra = { SsPlugin = "v2ray-plugin", SsPluginOptions = "mode=quic" } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new NaiveServer { Address = "h", Port = 443, Username = "u", Password = "p" }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new MASQUEServer { Address = "h", Port = 443 }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new VLESSServer { Address = "h", Port = 443, Password = Uuid, StreamSecurity = "tls", Cert = pem }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new SocksServer("h", 1080) { ProtoExtra = { Uot = true } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new VMessServer { Address = "h", Port = 443, Password = Uuid, Network = "quic" }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new TrojanServer { Address = "h", Port = 443, Password = "p", Network = "h2", StreamSecurity = "tls" }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new TrojanServer { Address = "h", Port = 443, Password = "p", StreamSecurity = "none" }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new VMessServer { Address = "h", Port = 443, Password = Uuid, Network = "h2", StreamSecurity = "none" }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new HttpServer("h", 443) { StreamSecurity = "tls", ProtoExtra = { HttpHeaders = "Cookie: a=1\nCookie: b=2" } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new HttpServer("h", 443) { StreamSecurity = "tls", Alpn = "h2" }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new HttpServer("h", 443) { StreamSecurity = "tls", Fingerprint = "chrome" }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new Hysteria2Server { Address = "h", Port = 443, Password = "p", ProtoExtra = { Ports = "443,5000-6000", HopInterval = "3s" } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new Hysteria2Server { Address = "h", Port = 443, Password = "p", ProtoExtra = { Ports = "443,5000-6000", HopIntervalMax = "30" } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new Hysteria2Server { Address = "h", Port = 443, Password = "p", ProtoExtra = { BbrProfile = "aggressive" } }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new ShadowTLSServer { Address = "h", Port = 443, Password = "p", ProtoExtra = { ShadowTlsVersion = 3, ShadowTlsPassword = "hpw" } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new ShadowTLSServer { Address = "h", Port = 443, Password = "p", ProtoExtra = { ShadowTlsVersion = 1 } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new ShadowTLSServer { Address = "h", Port = 443, Password = "p", Cert = pem, ProtoExtra = { ShadowTlsVersion = 3, ShadowTlsPassword = "hpw" } }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new SSHServer { Address = "h", Port = 22, Username = "root", Password = "p" }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new SSHServer { Address = "h", Port = 22, Username = "root", Password = "p", ProtoExtra = { SshClientVersion = "SSH-2.0-OpenSSH_9.6" } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new WireGuardServer { Address = "h", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32,10.0.0.3/32" } }));
+        Assert.AreEqual(CoreKind.Singbox, CoreSelector.SelectCore(new ShadowsocksServer { Address = "h", Port = 443, Password = "p", ProtoExtra = { SsPlugin = "v2ray-plugin", SsPluginOptions = "mode=quic" } }));
 
-        Assert.AreEqual("mihomo", SelectCore(new TrustTunnelServer { Address = "h", Port = 443, Cert = pem }));
-        Assert.AreEqual("mihomo", SelectCore(new MieruServer { Address = "h", Port = 2012, Username = "u", Password = "p", ProtoExtra = { MieruTransport = "UDP" } }));
-        Assert.AreEqual("mihomo", SelectCore(new ShadowQUICServer { Address = "h", Port = 443, Username = "u", Password = "p" }));
-        Assert.AreEqual("mihomo", SelectCore(new AmneziaWGServer { Address = "h", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32" } }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new TrustTunnelServer { Address = "h", Port = 443, Cert = pem }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new MieruServer { Address = "h", Port = 2012, Username = "u", Password = "p", ProtoExtra = { MieruTransport = "UDP" } }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new ShadowQUICServer { Address = "h", Port = 443, Username = "u", Password = "p" }));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(new AmneziaWGServer { Address = "h", Port = 51820, Password = WgKey, ProtoExtra = { WgPublicKey = WgKey, WgInterfaceAddress = "10.0.0.2/32" } }));
 
         Assert.IsTrue(new TrustTunnelServer { Address = "h", Port = 443 }.SupportsTcpPreScreen());
         Assert.IsFalse(new TrustTunnelServer { Address = "h", Port = 443, ProtoExtra = { TrustTunnelQuic = true } }.SupportsTcpPreScreen());
@@ -717,7 +718,7 @@ public class CoreConfigAndValidation
     }
 
     [TestMethod]
-    public void GeneratedConfigsPassCoreSchemaChecksWhenBinariesExist()
+    public async Task GeneratedConfigsPassCoreSchemaChecksWhenBinariesExist()
     {
         var repoRoot = FindRepoRoot();
         if (repoRoot == null)
@@ -760,7 +761,7 @@ public class CoreConfigAndValidation
                     var server = mihomoServers[i];
                     var path = Path.Combine(temp.FullName, $"mihomo-{i}-{server.ConfigType}.json");
                     File.WriteAllText(path, JsonSerializer.Serialize(InvokeMihomoBuild(server), Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
-                    RunSchemaCheck(mihomoExe, $"-t -d \"{temp.FullName}\" -f \"{path}\"", $"mihomo {server.ConfigType} #{i}");
+                    await CoreSchemaCheck.RunAsync(mihomoExe, $"-t -d \"{temp.FullName}\" -f \"{path}\"", $"mihomo {server.ConfigType} #{i}");
                 }
             }
 
@@ -789,7 +790,7 @@ public class CoreConfigAndValidation
                     var server = singboxServers[i];
                     var path = Path.Combine(temp.FullName, $"singbox-{i}-{server.ConfigType}.json");
                     File.WriteAllText(path, JsonSerializer.Serialize(InvokeSingboxBuild(server), Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
-                    RunSchemaCheck(singboxExe, $"check -c \"{path}\"", $"sing-box {server.ConfigType} #{i}");
+                    await CoreSchemaCheck.RunAsync(singboxExe, $"check -c \"{path}\"", $"sing-box {server.ConfigType} #{i}");
                 }
             }
 
@@ -806,7 +807,7 @@ public class CoreConfigAndValidation
                     var path = Path.Combine(temp.FullName, $"xray-{i}.json");
                     var cfg = V2rayConfigUtils.GenerateClientConfig(xrayServers[i], "127.0.0.1", 19081);
                     File.WriteAllText(path, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
-                    RunSchemaCheck(xrayExe, $"run -test -c \"{path}\"", $"xray #{i}");
+                    await CoreSchemaCheck.RunAsync(xrayExe, $"run -test -c \"{path}\"", $"xray #{i}");
                 }
             }
         }
@@ -816,30 +817,8 @@ public class CoreConfigAndValidation
         }
     }
 
-    private static string SelectCore(Server server)
-    {
-        if (CoreSelector.UsesXhttp(server))
-        {
-            var canMihomo = (bool)typeof(CoreSelector).GetMethod("CanUseMihomoXhttp", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [server])!;
-            return canMihomo ? "mihomo" : "xray";
-        }
-        var usesSingbox = (bool)typeof(CoreSelector).GetMethod("UsesSingbox", BindingFlags.Static | BindingFlags.NonPublic)!.Invoke(null, [server])!;
-        return usesSingbox ? "sing-box" : "mihomo";
-    }
-
-    private static object InvokeMihomoBuild(Server server)
-    {
-        try
-        {
-            var builder = typeof(MihomoController).Assembly.GetType("Netch.Servers.MihomoConfig")!;
-            return builder.GetMethod("Build", BindingFlags.Static | BindingFlags.NonPublic)!
-                .Invoke(null, [server, "127.0.0.1", "127.0.0.1", (ushort)19081])!;
-        }
-        catch (TargetInvocationException ex) when (ex.InnerException != null)
-        {
-            throw ex.InnerException;
-        }
-    }
+    private static Dictionary<string, object> InvokeMihomoBuild(Server server) =>
+        MihomoConfig.Build(server, "127.0.0.1", "127.0.0.1", 19081);
 
     private static JsonDocument BuildMihomoJson(Server server) =>
         JsonDocument.Parse(JsonSerializer.Serialize(InvokeMihomoBuild(server), Netch.Global.NewCustomJsonSerializerOptions()));
@@ -875,21 +854,27 @@ public class CoreConfigAndValidation
         return null;
     }
 
-    private static void RunSchemaCheck(string executable, string arguments, string label)
+    [TestMethod]
+    public async Task SchemaCheckDrainsLargeStderrAndReportsBothStreamsOnFailure()
     {
-        using var process = Process.Start(new ProcessStartInfo
-        {
-            FileName = executable,
-            Arguments = arguments,
-            UseShellExecute = false,
-            RedirectStandardOutput = true,
-            RedirectStandardError = true,
-            CreateNoWindow = true
-        })!;
-        var stdout = process.StandardOutput.ReadToEnd();
-        var stderr = process.StandardError.ReadToEnd();
-        Assert.IsTrue(process.WaitForExit(15000), $"{label} timed out");
-        Assert.AreEqual(0, process.ExitCode, $"{label} failed ({process.ExitCode}):\n{stdout}\n{stderr}");
+        var error = await Assert.ThrowsExactlyAsync<AssertFailedException>(() => CoreSchemaCheck.RunAsync(
+            Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            "/d /q /c \"(for /l %i in (1,1,4096) do @echo stderr-line-%i-0123456789) 1>&2 & echo stdout-done & exit /b 7\"",
+            "large output"));
+        StringAssert.Contains(error.Message, "large output failed (7)");
+        StringAssert.Contains(error.Message, "stdout-done");
+        StringAssert.Contains(error.Message, "stderr-line-4096-0123456789");
+    }
+
+    [TestMethod]
+    public async Task SchemaCheckStopsHungProcessTreeWhileOutputIsOpen()
+    {
+        var error = await Assert.ThrowsExactlyAsync<AssertFailedException>(() => CoreSchemaCheck.RunAsync(
+            Path.Combine(Environment.SystemDirectory, "cmd.exe"),
+            "/d /q /c \"echo waiting-for-child & ping.exe -n 30 127.0.0.1\"",
+            "hung check", timeoutMs: 1000).WaitAsync(TimeSpan.FromSeconds(10)));
+        StringAssert.Contains(error.Message, "hung check timed out");
+        StringAssert.Contains(error.Message, "waiting-for-child");
     }
 
     private static string CreateSelfSignedPem()
@@ -944,7 +929,7 @@ public class CoreConfigAndValidation
         Netch.Global.Settings.V2RayConfig.HysteriaItem.UpMbps = 100;
         Netch.Global.Settings.V2RayConfig.HysteriaItem.DownMbps = 200;
 
-        Assert.AreEqual("mihomo", SelectCore(node));
+        Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(node));
         using var mihomo = BuildMihomoJson(node);
         var proxy = mihomo.RootElement.GetProperty("proxies")[0];
         Assert.AreEqual(pin, proxy.GetProperty("fingerprint").GetString());
@@ -1135,15 +1120,15 @@ public class CoreConfigAndValidation
             Assert.ThrowsExactly<MessageException>(() => InvokeSingboxBuild(singboxVmess));
 
             var xhttpInherited = new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls" };
-            Assert.AreEqual("mihomo", SelectCore(xhttpInherited));
+            Assert.AreEqual(CoreKind.Mihomo, CoreSelector.SelectCore(xhttpInherited));
             Assert.IsNull(ServerValidator.Validate(xhttpInherited));
             Assert.IsNotNull(InvokeMihomoBuild(xhttpInherited));
             xhttpInherited.Extra = "{\"noGRPCHeader\":true}";
-            Assert.AreEqual("xray", SelectCore(xhttpInherited));
+            Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(xhttpInherited));
             Assert.IsFalse(V2rayConfigUtils.GenerateClientConfig(xhttpInherited, "127.0.0.1", 19081).outbounds[0].mux.enabled);
 
             var xhttpExplicit = new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", MuxEnabled = true };
-            Assert.AreEqual("xray", SelectCore(xhttpExplicit));
+            Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(xhttpExplicit));
             Assert.IsNull(ServerValidator.Validate(xhttpExplicit));
             Assert.IsFalse(V2rayConfigUtils.GenerateClientConfig(xhttpExplicit, "127.0.0.1", 19081).outbounds[0].mux.enabled);
 

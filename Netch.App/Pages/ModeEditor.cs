@@ -162,8 +162,6 @@ internal sealed class ModeEditor : UserControl
                 {
                     mode.Handle = ReadRules(include);
                     mode.Bypass = ReadRules(exclude);
-                    var rawIncludeIps = ReadRules(includeIps);
-                    var rawExcludeIps = ReadRules(excludeIps);
                     mode.FilterTCP = tcp.IsOn;
                     mode.FilterUDP = udp.IsOn;
                     mode.FilterICMP = icmp.IsOn;
@@ -186,10 +184,7 @@ internal sealed class ModeEditor : UserControl
                     mode.DNSHost = dnsHost.Text.Trim();
                     if (dns.IsOn && mode.DNSHost.Length > 0 && !IPEndPoint.TryParse(mode.DNSHost, out _))
                         throw new InvalidDataException(T("Invalid DNS endpoint.", "DNS 地址无效。"));
-                    if (!NFController.CheckIpRules(rawIncludeIps.Concat(rawExcludeIps), out var invalidIps))
-                        throw new InvalidDataException(NFController.GenerateInvalidIpRulesMessage(invalidIps));
-                    mode.HandleIPs = rawIncludeIps.Select(r => RouteUtils.TryNormalizeIpOrCidr(r, out var norm) ? norm : r).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
-                    mode.BypassIPs = rawExcludeIps.Select(r => RouteUtils.TryNormalizeIpOrCidr(r, out var norm) ? norm : r).Distinct(StringComparer.OrdinalIgnoreCase).ToList();
+                    (mode.HandleIPs, mode.BypassIPs) = NFController.NormalizeIpRules(ReadRules(includeIps), ReadRules(excludeIps));
                     if (!Session.Current.IsIdle)
                         throw new InvalidOperationException(T("Disconnect before validating process rules.", "请先断开连接，再验证进程规则。"));
                     if (!NFController.CheckRules(mode.Handle.Concat(mode.Bypass), out var invalid))

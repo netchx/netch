@@ -516,26 +516,6 @@ bool SocksHelper::TCP::Connect(PSOCKADDR_IN6 target)
 	return connected;
 }
 
-int SocksHelper::TCP::Send(const char* buffer, int length)
-{
-	lock_guard<mutex> lg(ioLock_);
-	const SOCKET s = tcpSocket.load();
-	if (s != INVALID_SOCKET)
-		return SendAll(s, buffer, length) ? length : SOCKET_ERROR;
-
-	return SOCKET_ERROR;
-}
-
-int SocksHelper::TCP::Read(char* buffer, int length)
-{
-	lock_guard<mutex> lg(ioLock_);
-	const SOCKET s = tcpSocket.load();
-	if (s != INVALID_SOCKET)
-		return recv(s, buffer, length, 0);
-
-	return SOCKET_ERROR;
-}
-
 SocksHelper::UDP::~UDP()
 {
 	Stop();
@@ -944,56 +924,6 @@ int SocksHelper::UDP::Send(PSOCKADDR_IN6 target, const char* buffer, int length)
 	}
 
 	return length;
-}
-
-int SocksHelper::UDP::Read(PSOCKADDR_IN6 target, char* buffer, int length, int* payloadOffset, PTIMEVAL timeout)
-{
-	const SOCKET udp = this->udpSocket.load();
-	if (udp == INVALID_SOCKET || length < 4)
-		return SOCKET_ERROR;
-	if (payloadOffset != NULL)
-		*payloadOffset = 0;
-
-	const auto deadline = timeout == NULL ? chrono::steady_clock::time_point{} :
-		chrono::steady_clock::now() + chrono::seconds(timeout->tv_sec) + chrono::microseconds(timeout->tv_usec);
-
-	for (;;)
-	{
-		if (timeout != NULL)
-		{
-			const auto remaining = chrono::duration_cast<chrono::microseconds>(deadline - chrono::steady_clock::now()).count();
-			if (remaining <= 0)
-				return 0;
-
-			timeval wait{};
-			wait.tv_sec = static_cast<long>(remaining / 1000000);
-			wait.tv_usec = static_cast<long>(remaining % 1000000);
-			fd_set fds;
-			FD_ZERO(&fds);
-			FD_SET(udp, &fds);
-
-			const int readyStatus = select(NULL, &fds, NULL, NULL, &wait);
-			if (readyStatus == 0 || readyStatus == SOCKET_ERROR)
-				return readyStatus;
-		}
-
-		const int size = recvfrom(udp, buffer, length, 0, NULL, NULL);
-		if (size == SOCKET_ERROR)
-		{
-			if (WSAGetLastError() == WSAEMSGSIZE)
-				continue;
-			return SOCKET_ERROR;
-		}
-
-		int offset = 0;
-		int payloadLen = 0;
-		if (!UnpackSocks5UdpPacket(buffer, size, target, &offset, &payloadLen))
-			continue;
-
-		if (payloadOffset != NULL)
-			*payloadOffset = offset;
-		return payloadLen;
-	}
 }
 
 bool SocksHelper::UDP::CanRetry() const

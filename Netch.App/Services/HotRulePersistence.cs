@@ -37,7 +37,7 @@ internal static class HotRulePersistence
             : ModeSaveKind.CustomJson;
     }
 
-    public static string PrimarySaveLabel(Redirector mode) => Classify(mode) switch
+    public static string PrimarySaveLabel(ModeSaveKind kind) => kind switch
     {
         ModeSaveKind.CustomJson => T("Save to mode", "保存到模式"),
         ModeSaveKind.BuiltInJson => T("Save as copy", "存为副本"),
@@ -48,7 +48,7 @@ internal static class HotRulePersistence
         _ => T("Save", "保存")
     };
 
-    public static string? SecondarySaveLabel(Redirector mode) => Classify(mode) switch
+    public static string? SecondarySaveLabel(ModeSaveKind kind) => kind switch
     {
         ModeSaveKind.CustomJson => T("Save as copy", "另存为副本"),
         ModeSaveKind.BuiltInJson => T("Overwrite built-in mode", "直接覆盖内置模式"),
@@ -57,7 +57,7 @@ internal static class HotRulePersistence
         _ => null
     };
 
-    public static string DescribeTarget(Redirector mode) => Classify(mode) switch
+    public static string DescribeTarget(Redirector mode, ModeSaveKind kind) => kind switch
     {
         ModeSaveKind.CustomJson => Path.GetFileName(mode.FullName),
         ModeSaveKind.BuiltInJson => $"Custom/{SafeCustomName(mode)}.json",
@@ -321,11 +321,12 @@ internal static class HotRulePersistence
             return false;
 
         var pending = tracker.PendingHotRules.Entries;
+        var kind = Classify(mode);
         var summary = Caption(TF(
             "{0} rule(s) were added dynamically in this session. Target: {1}",
             "当前会话有 {0} 条临时热更新规则。默认保存目标：{1}",
             pending.Count,
-            DescribeTarget(mode)));
+            DescribeTarget(mode, kind)));
         summary.TextWrapping = TextWrapping.Wrap;
 
         var listPanel = new StackPanel { Spacing = 4 };
@@ -358,7 +359,7 @@ internal static class HotRulePersistence
             Style = Resource<Style>("DefaultContentDialogStyle"),
             Title = T("Unsaved session rules", "有未保存的临时规则"),
             Content = Scroll(body),
-            PrimaryButtonText = Classify(mode) switch
+            PrimaryButtonText = kind switch
             {
                 ModeSaveKind.CustomJson => T("Save & continue", "保存并继续"),
                 ModeSaveKind.LegacyTxt => T("Save as new mode & continue", "存为新模式并继续"),
@@ -373,6 +374,8 @@ internal static class HotRulePersistence
         if (root.Size.Height > 0)
             dialog.Resources["ContentDialogMaxHeight"] = Math.Max(360, root.Size.Height - 40);
 
+        if (!TryAcquireDialogSlot())
+            return false;
         _confirmOpen = true;
         try
         {
@@ -406,6 +409,7 @@ internal static class HotRulePersistence
         finally
         {
             _confirmOpen = false;
+            ReleaseDialogSlot();
         }
     }
 

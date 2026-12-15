@@ -2,8 +2,10 @@ using CommunityToolkit.Mvvm.ComponentModel;
 using Microsoft.UI.Dispatching;
 using Microsoft.Win32;
 using Netch.Controllers;
+using static Netch.App.Helpers.Ui;
 using Netch.Enums;
 using Netch.Models;
+using Netch.Models.Modes;
 using Netch.Services;
 using Netch.Utils;
 
@@ -89,7 +91,7 @@ public sealed partial class Session : ObservableObject
 
     public bool IsRunning => State == State.Started;
 
-    public event Action<Scene, string, IReadOnlyList<DependencyIssue>>? DependencyCheckFailed;
+    public event Func<Scene, string, IReadOnlyList<DependencyIssue>, Task<bool>>? DependencyCheckFailed;
 
     /// <summary>Must run on the UI thread before anything else uses the session.</summary>
     public void Attach(DispatcherQueue dispatcher)
@@ -129,18 +131,16 @@ public sealed partial class Session : ObservableObject
     /// <summary>Starts <paramref name="scene" />, stopping the running scene first.</summary>
     public async Task StartAsync(Scene scene)
     {
-        if (IsBusy || App.IsExiting)
+        if (IsBusy || _preparingCore || App.IsExiting)
             return;
 
-        if (IsRunning && ConnectionTrackerService.Instance.HasUnsavedHotRules &&
-            !await HotRulePersistence.ConfirmBeforeLeaveAsync())
-            return;
-
-        if (IsBusy || App.IsExiting)
-            return;
-
-        await StartCoreAsync(scene);
+        await StartCoreAsync(scene, prepareOptional: true);
     }
+
+    internal Task StartEditedAsync(Scene original, Scene draft) =>
+        !IsRunning || ActiveScene != original || IsBusy || _preparingCore || App.IsExiting
+            ? Task.CompletedTask
+            : StartCoreAsync(draft, prepareOptional: true, original: original);
 
     public void ClearError()
     {
@@ -149,19 +149,141 @@ public sealed partial class Session : ObservableObject
         ErrorMessage = null;
     }
 
-    internal async Task StartCoreAsync(Scene scene)
+    // A download can keep the old connection running. Allow Stop and Cancel while
+    // reserving both cards through dependency checks, retries and the final save.
+    private Scene? _startingScene;
+    internal bool IsSceneLocked(Scene scene) => _startingScene == scene ||
+        (ActiveScene == scene && (_startingScene != null || IsBusy));
+
+    private bool _preparingCore;
+
+    private async Task<bool> PrepareOptionalCoreAsync(Server server, IReadOnlyList<Mode>? modes = null,
+        Func<Task<bool>>? beforeDisconnect = null)
+    {
+        if (_preparingCore || App.IsExiting)
+            return false;
+
+        _preparingCore = true;
+        try
+        {
+            var release = OptionalCore.ForServer(server);
+            if (release == null)
+                return true;
+
+            var core = Downloads.Cores.Single(c => c.Name == release.Name);
+            var path = Downloads.CorePath(core);
+            var present = File.Exists(path);
+            var installed = await CoreVersion.InstalledAsync(path);
+            var masque = server.ConfigType == EConfigType.MASQUE;
+            if (masque && !CoreVersion.SupportsMasque(installed) && !CoreVersion.SupportsMasque(release.Version))
+            {
+                ErrorMessage = i18N.Translate(CoreVersion.MasqueRequirement);
+                await ShowAsync(App.MainWindow?.Content?.XamlRoot, "MASQUE", Text(ErrorMessage));
+                return false;
+            }
+
+            var missingCompanion = release == OptionalCore.Singbox &&
+                (OptionalCore.InstallPending(path) ||
+                 server.ConfigType == EConfigType.Naive && !Downloads.CompleteCore(Downloads.CoreFiles(core)));
+            if (CoreVersion.IsStable(installed) && (!masque || CoreVersion.SupportsMasque(installed)) && !missingCompanion)
+                return true;
+            var version = release.RepairVersion(installed);
+
+            // Avoid prompting for a core that cannot serve this mode (e.g. Naive over TUN).
+            if (modes != null)
+            {
+                try { MainController.EnsureUdpCompatibility(server, ModeComposer.Compose(modes).EffectiveModes); }
+                catch (MessageException ex)
+                {
+                    ErrorMessage = ex.Message;
+                    return false;
+                }
+            }
+
+            var body = TF("This node requires {0} {1}. After installation, Netch will continue automatically. You can also install a ZIP from Downloads.",
+                "此节点需要 {0} {1}。安装后将自动继续，也可以在下载页从 ZIP 安装。", core.Name, version);
+            if (present)
+                body += "\n" + T("This will replace the installed core.", "此操作将替换已安装的核心。");
+            if (!await ConfirmInMainWindowAsync(T("Install optional core", "安装可选核心"), body,
+                    T("Download and continue", "下载并继续")) || App.IsExiting || IsBusy)
+                return false;
+
+            if (Downloads.Checking || Downloads.Applying)
+                throw new InvalidOperationException(T("A download or update check is in progress. Try again when it finishes.",
+                    "正在下载或检查更新，请完成后重试。"));
+
+            var install = Downloads.InstallAsync(core, core.Release(version),
+                beforeDisconnect ?? (() => Task.FromResult(false)));
+            if (!install.IsCompleted)
+                App.MainWindow?.Navigate("Downloads");
+            return await install && !App.IsExiting && !IsBusy && Downloads.CompleteCore(Downloads.CoreFiles(core));
+        }
+        catch (Exception e)
+        {
+            Log.Warning(e, "Optional core installation failed");
+            ErrorMessage = e.Message;
+            await ShowAsync(App.MainWindow?.Content?.XamlRoot, T("Installation failed", "安装失败"), Text(e.Message));
+            return false;
+        }
+        finally
+        {
+            _preparingCore = false;
+        }
+    }
+
+    internal async Task StartCoreAsync(Scene scene, bool prepareOptional = false, Scene? original = null)
+    {
+        if (_startingScene != null || App.IsExiting)
+            return;
+
+        var target = original ?? scene;
+        _startingScene = target;
+        try
+        {
+            while (true)
+            {
+                try
+                {
+                    await StartAttemptAsync(scene, prepareOptional, original);
+                    return;
+                }
+                catch (DependencyException dep)
+                {
+                    Progress = null;
+                    State = State.Stopped;
+                    if (App.IsExiting)
+                        return;
+                    if (DependencyCheckFailed is not { } handler ||
+                        !await handler(scene, dep.ScopeTitle, dep.Issues).WaitAsync(App.ExitToken))
+                    {
+                        ErrorMessage = dep.Message;
+                        return;
+                    }
+                    if (App.IsExiting || !IsIdle || !SceneService.Scenes.Contains(target))
+                        return;
+                    // Re-resolve the same draft after the dialog. Only a successful start commits it.
+                }
+            }
+        }
+        catch (OperationCanceledException) when (App.IsExiting) { }
+        finally
+        {
+            _startingScene = null;
+        }
+    }
+
+    private async Task StartAttemptAsync(Scene scene, bool prepareOptional, Scene? original)
     {
         ClearError();
+        var target = original ?? scene;
         var server = SceneService.FindServer(scene);
-        var modeIds = scene.GetEffectiveModeIds();
-        var missingModeIds = SceneService.FindMissingModeIds(scene);
-        var modes = SceneService.FindModes(scene);
-        if (server == null || modeIds.Count == 0 || missingModeIds.Count > 0)
+        var modes = SceneService.FindModes(scene, out var requestedCount);
+        if (server == null || requestedCount == 0 || modes.Count != requestedCount)
         {
-            SceneToEdit = scene;
+            SceneToEdit = target;
             ErrorMessage = $"{scene.Name}: " + i18N.Translate(server == null
                 ? "The node of this scene no longer exists. Choose another node."
-                : modeIds.Count <= 1
+                : requestedCount <= 1
                     ? "The mode of this scene no longer exists. Edit the scene to choose another mode."
                     : "One or more modes in this scene no longer exist. Edit the scene to update its modes.");
             return;
@@ -169,40 +291,90 @@ public sealed partial class Session : ObservableObject
 
         if (!ModeComposer.ValidateSelection(modes, out var validationError))
         {
-            SceneToEdit = scene;
+            SceneToEdit = target;
             ErrorMessage = $"{scene.Name}: {validationError}";
             return;
         }
 
         if (ServerValidator.ValidateLegacyMux(server) is { } muxError)
         {
-            SceneToEdit = scene;
+            SceneToEdit = target;
             NodeIdToEdit = server.Id;
             ErrorMessage = $"{scene.Name} · {Helpers.Format.NodeName(server)}: {i18N.Translate(muxError)}";
             return;
         }
 
+        if (prepareOptional)
+        {
+            var previous = (ActiveScene, State);
+            var originalServer = target.ServerId;
+            var originalModes = target.GetEffectiveModeIds();
+            var stoppedForInstall = false;
+
+            bool SelectionCurrent() =>
+                SceneService.Scenes.Contains(target) && target.ServerId == originalServer &&
+                ReferenceEquals(SceneService.FindServer(scene), server) &&
+                SceneService.FindModes(scene, out var count).SequenceEqual(modes) && count == requestedCount;
+
+            async Task<bool> ConfirmSwitchAsync()
+            {
+                if (App.IsExiting || IsBusy || previous != (ActiveScene, State) || !SelectionCurrent())
+                    return false;
+                if (IsRunning && ConnectionTrackerService.Instance.HasUnsavedHotRules)
+                {
+                    if (!await HotRulePersistence.ConfirmBeforeLeaveAsync() || App.IsExiting || IsBusy ||
+                        previous != (ActiveScene, State) || ConnectionTrackerService.Instance.HasUnsavedHotRules)
+                        return false;
+
+                    // Saving an overlay can reload modes and change the active scene's mode IDs.
+                    if (original != null && originalModes.SequenceEqual(scene.GetEffectiveModeIds(), StringComparer.OrdinalIgnoreCase))
+                    {
+                        scene.HotRuleModeId = original.HotRuleModeId;
+                        scene.SetModeIds(original.GetEffectiveModeIds());
+                    }
+                    modes = SceneService.FindModes(scene, out requestedCount);
+                    if (!SelectionCurrent() || modes.Count == 0 || !ModeComposer.ValidateSelection(modes, out _))
+                    {
+                        ErrorMessage = T("The scene changed. Start it again.", "场景已更改，请重新启动。");
+                        return false;
+                    }
+                }
+                return true;
+            }
+
+            async Task<bool> BeforeDisconnectAsync()
+            {
+                stoppedForInstall = await ConfirmSwitchAsync();
+                return stoppedForInstall;
+            }
+
+            if (!await PrepareOptionalCoreAsync(server, modes, BeforeDisconnectAsync) || App.IsExiting || IsBusy)
+                return;
+            if (!SelectionCurrent())
+            {
+                ErrorMessage = T("The scene changed. Start it again.", "场景已更改，请重新启动。");
+                return;
+            }
+            if (stoppedForInstall)
+            {
+                if (State != State.Stopped || ActiveScene != previous.ActiveScene)
+                    return;
+            }
+            else if (!await ConfirmSwitchAsync())
+                return;
+        }
+
         if (IsRunning)
             await StopCoreAsync();
 
-        ActiveScene = scene;
+        ActiveScene = target;
 
         State = State.Starting;
         try
         {
             await MainController.StartAsync(server, modes);
         }
-        catch (DependencyException dep)
-        {
-            Progress = null;
-            State = State.Stopped;
-            if (DependencyCheckFailed is { } handler)
-                handler(scene, dep.ScopeTitle, dep.Issues);
-            else
-                ErrorMessage = dep.Message;
-            return;
-        }
-        catch (Exception e)
+        catch (Exception e) when (e is not DependencyException)
         {
             Progress = null;
             State = State.Stopped;
@@ -210,8 +382,21 @@ public sealed partial class Session : ObservableObject
             return;
         }
 
-        scene.LastUsed = DateTime.Now;
-        Configuration.SaveAsync().Forget();
+        if (original != null)
+            original.ApplyEdits(scene);
+        target.LastUsed = DateTime.Now;
+        if (original == null)
+            Configuration.SaveAsync().Forget();
+        else
+        {
+            try { await Configuration.SaveAsync(throwOnError: true); }
+            catch (Exception e)
+            {
+                Log.Warning(e, "Could not persist the running scene");
+                ErrorMessage = T("Could not save the scene. Check the configuration file and try again.",
+                    "无法保存场景，请检查配置文件后重试。");
+            }
+        }
         Progress = null;
         ResetStatistics();
         _startedAt = DateTime.Now;
@@ -272,6 +457,9 @@ public sealed partial class Session : ObservableObject
         if (IsRunning)
             return await RunWithActiveProxyAsync(action);
 
+        if (!await PrepareOptionalCoreAsync(node) || !IsIdle || IsBusy || App.IsExiting)
+            return false;
+
         State = State.Starting;
         try
         {
@@ -327,6 +515,9 @@ public sealed partial class Session : ObservableObject
 
         if (!IsIdle)
             throw new InvalidOperationException(i18N.Translate("Disconnect before testing another node."));
+
+        if (!await PrepareOptionalCoreAsync(server) || !IsIdle || IsBusy || App.IsExiting)
+            return T("NAT test cancelled.", "已取消 NAT 测试。");
 
         State = State.Starting;
         try
@@ -504,7 +695,7 @@ public sealed partial class Session : ObservableObject
                 Log.Information("OS Resume, Restart");
                 var scene = _resumeScene;
                 _resumeScene = null;
-                await StartCoreAsync(scene);
+                await StartCoreAsync(scene, prepareOptional: true);
                 break;
         }
     }

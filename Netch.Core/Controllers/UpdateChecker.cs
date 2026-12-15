@@ -148,31 +148,30 @@ public static class UpdateChecker
         }
     }
 
-    public static (string fileName, string sha256) GetLatestUpdateFileNameAndHash(string? keyword = null)
+    internal static List<(string fileName, string sha256)> ReadReleaseHashes(string body)
     {
-        var body = LatestRelease.body ?? string.Empty;
         var hashSectionIndex = body.IndexOf("## SHA256", StringComparison.OrdinalIgnoreCase);
         if (hashSectionIndex < 0)
             hashSectionIndex = body.IndexOf("校验", StringComparison.Ordinal);
 
-        var searchText = hashSectionIndex >= 0 ? body[hashSectionIndex..] : body;
-        var entries = Regex.Matches(searchText, @"^\|\s*(?<filename>[^|\r\n]+?)\s*\|\s*(?<sha256>[^|\r\n]+?)\s*\|\s*\r?$", RegexOptions.Multiline)
-            .Select(m => (
-                fileName: Path.GetFileName(m.Groups["filename"].Value.Trim().Trim('`')),
-                sha256: m.Groups["sha256"].Value.Trim().Trim('`')))
-            .Where(e => !string.IsNullOrEmpty(e.fileName) && Regex.IsMatch(e.sha256, @"^[0-9a-fA-F]{64}$"))
-            .ToList();
-
-        if (entries.Count == 0 && hashSectionIndex >= 0)
-        {
-            entries = Regex.Matches(body, @"^\|\s*(?<filename>[^|\r\n]+?)\s*\|\s*(?<sha256>[^|\r\n]+?)\s*\|\s*\r?$", RegexOptions.Multiline)
+        static List<(string fileName, string sha256)> ParseEntries(string text) =>
+            Regex.Matches(text, @"^\|\s*(?<filename>[^|\r\n]+?)\s*\|\s*(?<sha256>[^|\r\n]+?)\s*\|\s*\r?$", RegexOptions.Multiline)
                 .Select(m => (
                     fileName: Path.GetFileName(m.Groups["filename"].Value.Trim().Trim('`')),
                     sha256: m.Groups["sha256"].Value.Trim().Trim('`')))
                 .Where(e => !string.IsNullOrEmpty(e.fileName) && Regex.IsMatch(e.sha256, @"^[0-9a-fA-F]{64}$"))
                 .ToList();
-        }
 
+        var entries = ParseEntries(hashSectionIndex > 0 ? body[hashSectionIndex..] : body);
+        if (entries.Count == 0 && hashSectionIndex > 0)
+            entries = ParseEntries(body);
+
+        return entries;
+    }
+
+    public static (string fileName, string sha256) GetLatestUpdateFileNameAndHash(string? keyword = null)
+    {
+        var entries = ReadReleaseHashes(LatestRelease.body ?? string.Empty);
         if (keyword != null)
             return entries.First(e => e.fileName.Contains(keyword, StringComparison.OrdinalIgnoreCase));
 

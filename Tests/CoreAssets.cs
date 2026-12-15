@@ -17,6 +17,46 @@ namespace Tests;
 [TestClass]
 public class CoreAssets
 {
+    private sealed class TestGuard(string file) : Guard(file)
+    {
+        public override string Name => "test";
+        public void Change(string file) => ChangeMainFile(file);
+    }
+
+    [TestMethod]
+    public void GuardValidatesTheReplacementBeforeReleasingTheOriginalProcess()
+    {
+        var executable = Path.Combine(Environment.SystemDirectory, "cmd.exe");
+        var guard = new TestGuard(executable);
+        using var original = guard.Instance;
+        Assert.ThrowsExactly<MessageException>(() => guard.Change(Guid.NewGuid().ToString("N")));
+        Assert.AreSame(original, guard.Instance);
+        Assert.AreEqual(executable, guard.ExecutablePath);
+
+        var replacement = Path.Combine(Environment.SystemDirectory, "ping.exe");
+        guard.Change(replacement);
+        using var changed = guard.Instance;
+        Assert.AreNotSame(original, changed);
+        Assert.AreEqual(replacement, guard.ExecutablePath);
+    }
+
+    [TestMethod]
+    public void JsonSerializationPreservesLegacyPresetsAndExplicitOptions()
+    {
+        var data = new { Text = "中文", Missing = (string)null };
+        var legacy = JsonUtils.Serialize(data);
+        StringAssert.Contains(legacy, "\n");
+        StringAssert.Contains(legacy, "中文");
+        Assert.IsFalse(legacy.Contains("Missing"));
+        Assert.AreEqual(legacy, JsonUtils.Serialize(data, indented: false));
+        Assert.AreEqual(legacy, JsonUtils.Serialize(data, options: null));
+        StringAssert.Contains(JsonUtils.Serialize(data, nullValue: true), "\"Missing\": null");
+        var compact = JsonUtils.Serialize(data, new System.Text.Json.JsonSerializerOptions());
+        Assert.IsFalse(compact.Contains('\n'));
+        Assert.AreEqual("", JsonUtils.Serialize(null));
+        Assert.AreEqual("", JsonUtils.Serialize(typeof(string)));
+    }
+
     [TestMethod]
     public void EmbeddedAssetsLoadFromCore()
     {
@@ -295,6 +335,28 @@ public class CoreAssets
 
         using var client = WebUtil.CreateHttpClient(proxyServer: authed);
         Assert.IsNotNull(client);
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    [DataRow("## SHA256")]
+    [DataRow("## 校验和")]
+    public void ReleaseHashesPreferTheirSectionAndFallBackOnlyWhenEmpty(string heading)
+    {
+        var original = UpdateChecker.LatestRelease;
+        var hash = new string('a', 64);
+        try
+        {
+            UpdateChecker.LatestRelease = new Release { body = $"| earlier.zip | {hash} |\n{heading}\n| invalid.7z | bad |\n" };
+            Assert.AreEqual(("earlier.zip", hash), UpdateChecker.GetLatestUpdateFileNameAndHash());
+            UpdateChecker.LatestRelease.body += $"| current.7z | {hash} |\n";
+            Assert.AreEqual(("current.7z", hash), UpdateChecker.GetLatestUpdateFileNameAndHash());
+            Assert.ThrowsExactly<InvalidOperationException>(() => UpdateChecker.GetLatestUpdateFileNameAndHash("earlier"));
+        }
+        finally
+        {
+            UpdateChecker.LatestRelease = original;
+        }
     }
 
     [TestMethod]

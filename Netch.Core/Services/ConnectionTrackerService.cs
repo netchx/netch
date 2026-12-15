@@ -141,12 +141,23 @@ public sealed class ConnectionTrackerService
         }
     }
 
-    public IReadOnlyList<ProcessConnectionEvent> Events
+    public int EventCount
     {
         get
         {
             lock (_stateLock)
-                return _events.ToArray();
+                return _events.Count;
+        }
+    }
+
+    public IReadOnlyList<ProcessConnectionEvent> Events => GetEventSnapshot(out _);
+
+    public IReadOnlyList<ProcessConnectionEvent> GetEventSnapshot(out ulong lastSequence)
+    {
+        lock (_stateLock)
+        {
+            lastSequence = _lastAssignedSeq;
+            return _events.ToArray();
         }
     }
 
@@ -625,54 +636,70 @@ public sealed class ConnectionTrackerService
         bool deduplicateConsecutive,
         out string? regexError)
     {
-        regexError = null;
-        Regex? compiledRegex = null;
-        var trimmedQuery = query?.Trim() ?? string.Empty;
+        var filter = new EventFilter(query, useRegex);
+        regexError = filter.RegexError;
+        return filter.Filter(items, actionFilter, deduplicateConsecutive);
+    }
 
-        if (trimmedQuery.Length > 0 && useRegex)
+    public sealed class EventFilter
+    {
+        private readonly string _query;
+        private readonly Regex? _regex;
+
+        public EventFilter(string? query, bool useRegex)
         {
+            _query = query?.Trim() ?? string.Empty;
+            if (!useRegex || _query.Length == 0)
+                return;
+
             try
             {
-                compiledRegex = new Regex(trimmedQuery, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
+                _regex = new Regex(_query, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
             }
             catch (ArgumentException e)
             {
-                regexError = e.Message;
-                return Array.Empty<FilteredConnectionEventRow>();
+                RegexError = e.Message;
             }
         }
 
-        var result = new List<FilteredConnectionEventRow>();
-        foreach (var ev in items)
+        public string? RegexError { get; }
+
+        public IReadOnlyList<FilteredConnectionEventRow> Filter(
+            IEnumerable<ProcessConnectionEvent> items, string? actionFilter, bool deduplicateConsecutive)
         {
-            if (!MatchesActionGroup(ev.Action, actionFilter))
-                continue;
-
-            if (trimmedQuery.Length > 0)
+            var result = new List<FilteredConnectionEventRow>();
+            foreach (var (ev, merge) in Match(items, actionFilter, deduplicateConsecutive))
             {
-                if (compiledRegex != null)
-                {
-                    if (!MatchesEventRegex(ev, compiledRegex))
-                        continue;
-                }
-                else if (!MatchesEventSubstring(ev, trimmedQuery))
-                {
-                    continue;
-                }
+                if (merge)
+                    result[^1] = new FilteredConnectionEventRow(ev, result[^1].Count + 1);
+                else
+                    result.Add(new FilteredConnectionEventRow(ev, 1));
             }
-
-            if (deduplicateConsecutive && result.Count > 0 && IsSameConsecutiveEvent(result[^1].Event, ev))
-            {
-                var prev = result[^1];
-                result[^1] = new FilteredConnectionEventRow(ev, prev.Count + 1);
-            }
-            else
-            {
-                result.Add(new FilteredConnectionEventRow(ev, 1));
-            }
+            return result;
         }
 
-        return result;
+        // Incremental callers pass the last visible event so a repeat can span batches.
+        public IEnumerable<(ProcessConnectionEvent Event, bool Merge)> Match(
+            IEnumerable<ProcessConnectionEvent> items, string? actionFilter, bool deduplicateConsecutive,
+            ProcessConnectionEvent? previous = null)
+        {
+            if (RegexError != null)
+                yield break;
+
+            foreach (var ev in items)
+            {
+                if (!MatchesActionGroup(ev.Action, actionFilter))
+                    continue;
+                var matches = _regex != null
+                    ? MatchesEventRegex(ev, _regex)
+                    : _query.Length == 0 || MatchesEventSubstring(ev, _query);
+                if (!matches)
+                    continue;
+
+                yield return (ev, deduplicateConsecutive && previous != null && IsSameConsecutiveEvent(previous, ev));
+                previous = ev;
+            }
+        }
     }
 
     public static string BuildProcessRegexFromName(string processName)

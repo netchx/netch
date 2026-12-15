@@ -77,9 +77,8 @@ public sealed partial class SceneCard : ObservableObject
     {
         var session = Session.Current;
         var server = SceneService.FindServer(Scene);
-        var modes = SceneService.FindModes(Scene);
-        var missingModes = SceneService.FindMissingModeIds(Scene);
-        var modeUnavailable = modes.Count == 0 || missingModes.Count > 0;
+        var modes = SceneService.FindModes(Scene, out var requestedCount);
+        var modeUnavailable = requestedCount == 0 || modes.Count != requestedCount;
 
         Name = Scene.Name;
         Icon = SceneIcon.NormalizeKey(Scene.Icon);
@@ -105,7 +104,7 @@ public sealed partial class SceneCard : ObservableObject
         TileState = IsActive ? "Active" : IsUnavailable ? "Unavailable" : "Normal";
         TileDetail = IsActive
             ? session.IsRunning && session.Latency is { } latency ? $"{latency} ms" : Status
-            : IsUnavailable ? Status : server == null ? "—" : Format.NodeName(server);
+            : IsUnavailable ? Status : nodeName;
     }
 }
 

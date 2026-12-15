@@ -899,6 +899,47 @@ public class ProtocolImport
     }
 
     [TestMethod]
+    [DoNotParallelize]
+    public void UriLookupsAndImportsRespectChangesToThePublicProtocolRegistry()
+    {
+        var registry = ServerHelper.ServerUtilDictionary;
+        var original = registry["HTTP"];
+        const string links = "http://a.example\nhttps://b.example";
+        try
+        {
+            var replacement = new HttpUtil();
+            registry["HTTP"] = replacement;
+            Assert.AreSame(replacement, ServerHelper.GetUtilByUriScheme("https"));
+            Assert.HasCount(2, ShareLink.ParseCandidates(links, new NodeImportIssues()));
+
+            registry.Remove("HTTP");
+            Assert.IsNull(ServerHelper.GetUtilByUriScheme("HTTP"));
+            Assert.IsEmpty(ShareLink.ParseCandidates(links, new NodeImportIssues()));
+        }
+        finally
+        {
+            registry["HTTP"] = original;
+        }
+        Assert.AreSame(original, ServerHelper.GetUtilByUriScheme("https"));
+        Assert.HasCount(2, ShareLink.ParseCandidates(links, new NodeImportIssues()));
+    }
+
+    [TestMethod]
+    public void AllRegisteredNamesAndUriAliasesResolveToTheirProtocol()
+    {
+        foreach (var util in ServerHelper.ServerUtilDictionary.Values)
+        {
+            Assert.AreSame(util, ServerHelper.GetUtilByTypeName(util.TypeName.ToLowerInvariant()));
+            foreach (var scheme in util.UriScheme)
+                Assert.AreSame(util, ServerHelper.GetUtilByUriScheme(scheme.ToUpperInvariant()), scheme);
+        }
+
+        Assert.IsNull(ServerHelper.GetUtilByUriScheme(""));
+        Assert.IsNull(ServerHelper.GetUtilByUriScheme("unknown"));
+        Assert.ThrowsExactly<NotSupportedException>(() => ServerHelper.GetUtilByTypeName("unknown"));
+    }
+
+    [TestMethod]
     public void ClashYamlHandlesAliasesAndRejectsIncompatibleOptions()
     {
         var yaml = $$"""

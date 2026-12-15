@@ -749,7 +749,8 @@ public static class ServerValidator
 
     internal static void ValidateImportedCore(Server server, Subscription? subscription)
     {
-        var core = CoreSelector.SelectCore(server, subscription);
+        var xhttp = XhttpOptions.ForServer(server);
+        var core = CoreSelector.SelectCore(server, subscription, xhttp);
         ValidateTlsSettings(server, importing: true, core);
         if (server.StreamSecurity == Constants.StreamSecurityReality &&
             core is CoreSelector.CoreKind.Mihomo or CoreSelector.CoreKind.Singbox &&
@@ -758,20 +759,20 @@ public static class ServerValidator
                 "The selected core cannot preserve the REALITY extension.");
         if (ValidateLegacyMux(server, core) is { } error)
             throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "mux", error);
-        TransportCompatibility.Validate(server, core, subscription);
+        TransportCompatibility.Validate(server, core, subscription, xhttp);
         // Exercise the same in-memory builder as launch. Never start a core or resolve hosts on import.
         try
         {
             switch (core)
             {
                 case CoreSelector.CoreKind.Mihomo:
-                    MihomoConfig.BuildProxyForSubscription(server, server.Address, subscription);
+                    MihomoConfig.BuildProxyForSubscription(server, server.Address, subscription, xhttp: xhttp);
                     break;
                 case CoreSelector.CoreKind.Singbox:
                     SingboxController.BuildOutbounds(server);
                     break;
                 case CoreSelector.CoreKind.Xray:
-                    V2rayConfigUtils.GenerateOutbound(server);
+                    V2rayConfigUtils.GenerateOutbound(server, xhttp: xhttp);
                     break;
             }
         }

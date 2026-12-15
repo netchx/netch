@@ -2,7 +2,6 @@ using System.Collections.ObjectModel;
 using System.ComponentModel;
 using System.Runtime.CompilerServices;
 using System.Text;
-using System.Text.RegularExpressions;
 using Microsoft.UI.Xaml;
 using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
@@ -155,11 +154,6 @@ public sealed class ConnectionLogRowVm : INotifyPropertyChanged
             ? $"pid:{row.Event.Pid}"
             : $"{row.Event.ProcessName} ({row.Event.Pid})";
         Endpoint = row.Event.Endpoint;
-        RuleDisplay = string.IsNullOrEmpty(row.Event.MatchedRule)
-            ? row.Event.RuleSource
-            : string.IsNullOrEmpty(row.Event.RuleSource)
-                ? row.Event.MatchedRule
-                : $"{row.Event.MatchedRule} · {row.Event.RuleSource}";
         _repeatText = row.Count > 1 ? $"×{row.Count}" : string.Empty;
         _repeatVisibility = row.Count > 1 ? Visibility.Visible : Visibility.Collapsed;
     }
@@ -185,7 +179,11 @@ public sealed class ConnectionLogRowVm : INotifyPropertyChanged
     public string Protocol { get; }
     public string ProcessDisplay { get; }
     public string Endpoint { get; }
-    public string RuleDisplay { get; }
+    public string RuleDisplay => string.IsNullOrEmpty(Event.MatchedRule)
+        ? Event.RuleSource
+        : string.IsNullOrEmpty(Event.RuleSource)
+            ? Event.MatchedRule
+            : $"{Event.MatchedRule} · {Event.RuleSource}";
 
     public string RepeatText
     {
@@ -201,7 +199,10 @@ public sealed class ConnectionLogRowVm : INotifyPropertyChanged
 
     public void MergeRepeat(ProcessConnectionEvent latest)
     {
+        var sourceChanged = Event.RuleSource != latest.RuleSource;
         Event = latest;
+        if (sourceChanged)
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RuleDisplay)));
         Count++;
         SeqText = $"#{latest.Seq}";
         TimeText = latest.TimestampLocal.ToString("HH:mm:ss.fff");
@@ -302,9 +303,11 @@ public sealed partial class ConnectionsPage : Page
     private ConnectionSortColumn _connSortColumn = ConnectionSortColumn.None;
     private bool _connSortDescending = true;
     private string _logActionFilter = "ALL";
+    private ConnectionTrackerService.EventFilter _logFilter = new(null, false);
+    private ulong _logSnapshotSequence;
     private bool _syncingControls;
     private bool _suppressSelectionChanged;
-    private bool _hasRegexError;
+    private bool _showingRegexError;
     private bool _showingEtwWarning;
     private bool _savingHotRules;
     private bool? _pauseBtnPausedState;
@@ -548,15 +551,15 @@ public sealed partial class ConnectionsPage : Page
         _logActionErrorBtn = MakeCompactTabButton(T("Error", "错误"), () => SetLogActionFilter("ERROR"));
 
         _logSearchBox = Input(T("Filter IP, process, rule, detail", "筛选 IP、进程、规则、详情"), search: true);
-        _logSearchBox.TextChanged += (_, _) => RefreshLogs();
+        _logSearchBox.TextChanged += (_, _) => UpdateLogFilter();
 
         _logRegexToggle = new ToggleButton
         {
             Content = T("Regex", "正则"),
             Padding = TabButtonPadding
         };
-        _logRegexToggle.Checked += (_, _) => RefreshLogs();
-        _logRegexToggle.Unchecked += (_, _) => RefreshLogs();
+        _logRegexToggle.Checked += (_, _) => UpdateLogFilter();
+        _logRegexToggle.Unchecked += (_, _) => UpdateLogFilter();
 
         _logDedupToggle = new ToggleButton
         {
@@ -763,7 +766,7 @@ public sealed partial class ConnectionsPage : Page
     private void OnTrackerEventsAppended(IReadOnlyList<ProcessConnectionEvent> added) => DispatcherQueue?.TryEnqueue(() =>
     {
         UpdateHeaderCountersAndTelemetry();
-        if (_activeView == 1 && !_hasRegexError)
+        if (_activeView == 1 && _logFilter.RegexError == null)
             AppendFilteredEvents(added);
     });
 
@@ -830,10 +833,9 @@ public sealed partial class ConnectionsPage : Page
     {
         var active = _tracker.ActiveConnections;
         var closed = _tracker.ClosedConnections;
-        var events = _tracker.Events;
 
         SetTextContentIfChanged(_tabConnections, TF("Live ({0})", "实时连接 ({0})", active.Count));
-        SetTextContentIfChanged(_tabLogs, TF("Logs ({0})", "连接日志 ({0})", events.Count));
+        SetTextContentIfChanged(_tabLogs, TF("Logs ({0})", "连接日志 ({0})", _tracker.EventCount));
 
         SetTextContentIfChanged(_connFilterActiveBtn, TF("Active ({0})", "活跃 ({0})", active.Count));
         SetTextContentIfChanged(_connFilterClosedBtn, TF("Closed ({0})", "已关闭 ({0})", closed.Count));
@@ -897,13 +899,6 @@ public sealed partial class ConnectionsPage : Page
         }
 
         _hotRuleBanner.Visibility = Visibility.Visible;
-        var mode = _tracker.ActiveMode;
-        var summaryText = mode == null
-            ? TF("{0} unsaved session rule(s)", "有 {0} 条未保存的临时规则", entries.Count)
-            : TF("{0} unsaved rule(s) -> {1}", "有 {0} 条未保存规则 -> {1}", entries.Count, HotRulePersistence.DescribeTarget(mode));
-        _hotRuleSummary.Text = summaryText;
-        ToolTipService.SetToolTip(_hotRuleSummary, summaryText);
-
         _hotRuleChips.Children.Clear();
         var console = new FontFamily("Consolas");
         foreach (var entry in entries)
@@ -927,10 +922,19 @@ public sealed partial class ConnectionsPage : Page
         }
 
         _hotRuleSaveHost.Children.Clear();
-        if (mode != null)
+        var mode = _tracker.ActiveMode;
+        string summaryText;
+        if (mode == null)
         {
-            var primaryLabel = HotRulePersistence.PrimarySaveLabel(mode);
-            var secondaryLabel = HotRulePersistence.SecondarySaveLabel(mode);
+            summaryText = TF("{0} unsaved session rule(s)", "有 {0} 条未保存的临时规则", entries.Count);
+        }
+        else
+        {
+            var kind = HotRulePersistence.Classify(mode);
+            summaryText = TF("{0} unsaved rule(s) -> {1}", "有 {0} 条未保存规则 -> {1}", entries.Count,
+                HotRulePersistence.DescribeTarget(mode, kind));
+            var primaryLabel = HotRulePersistence.PrimarySaveLabel(kind);
+            var secondaryLabel = HotRulePersistence.SecondarySaveLabel(kind);
 
             if (secondaryLabel != null)
             {
@@ -946,7 +950,7 @@ public sealed partial class ConnectionsPage : Page
             {
                 var saveBtn = AsyncButton(primaryLabel, () => HotRulePersistence.SavePrimaryAsync(mode), accent: true, glyph: Icons.Save);
                 saveBtn.Padding = CompactButtonPadding;
-                if (HotRulePersistence.Classify(mode) == HotRulePersistence.ModeSaveKind.LegacyTxt)
+                if (kind == HotRulePersistence.ModeSaveKind.LegacyTxt)
                 {
                     ToolTipService.SetToolTip(saveBtn, T(
                         "Legacy .txt modes do not support IP rules; saves as a new JSON mode and switches automatically.",
@@ -955,6 +959,9 @@ public sealed partial class ConnectionsPage : Page
                 _hotRuleSaveHost.Children.Add(saveBtn);
             }
         }
+
+        _hotRuleSummary.Text = summaryText;
+        ToolTipService.SetToolTip(_hotRuleSummary, summaryText);
 
         var discardBtn = Button(T("Discard", "放弃"), () => _tracker.DiscardHotRules(), glyph: Icons.Delete);
         discardBtn.Padding = CompactButtonPadding;
@@ -970,12 +977,12 @@ public sealed partial class ConnectionsPage : Page
         try
         {
             await saveAction();
-            _hasRegexError = false;
+            _showingRegexError = false;
             ShowFeedback(T("Rules saved to mode.", "规则已保存到模式文件。"), InfoBarSeverity.Success);
         }
         catch (Exception e)
         {
-            _hasRegexError = false;
+            _showingRegexError = false;
             ShowFeedback(e.Message, InfoBarSeverity.Error);
         }
         finally
@@ -1057,24 +1064,26 @@ public sealed partial class ConnectionsPage : Page
         _connEmptyText.Visibility = _connRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
     }
 
+    private void UpdateLogFilter()
+    {
+        _logFilter = new ConnectionTrackerService.EventFilter(_logSearchBox.Text, _logRegexToggle.IsChecked == true);
+        RefreshLogs();
+    }
+
     private void RefreshLogs()
     {
-        var filtered = ConnectionTrackerService.FilterEvents(
-            _tracker.Events,
-            _logSearchBox.Text,
-            _logRegexToggle.IsChecked == true,
-            _logActionFilter,
-            _logDedupToggle.IsChecked == true,
-            out var regexError);
+        var events = _tracker.GetEventSnapshot(out _logSnapshotSequence);
+        var filtered = _logFilter.Filter(events, _logActionFilter, _logDedupToggle.IsChecked == true);
+        var regexError = _logFilter.RegexError;
 
         if (regexError != null)
         {
-            _hasRegexError = true;
+            _showingRegexError = true;
             ShowFeedback(TF("Invalid regex: {0}", "正则表达式无效：{0}", regexError), InfoBarSeverity.Error);
         }
-        else if (_hasRegexError)
+        else if (_showingRegexError)
         {
-            _hasRegexError = false;
+            _showingRegexError = false;
             if (_feedbackBar.Severity == InfoBarSeverity.Error)
                 _feedbackBar.IsOpen = false;
         }
@@ -1104,7 +1113,7 @@ public sealed partial class ConnectionsPage : Page
 
         _logEmptyText.Text = regexError != null
             ? T("Invalid regular expression", "正则表达式语法错误")
-            : _tracker.Events.Count == 0
+            : events.Count == 0
                 ? T("No connection log entries yet", "暂无连接日志记录")
                 : T("No matching log entries", "暂无符合筛选条件的记录");
         _logEmptyText.Visibility = _logRows.Count == 0 ? Visibility.Visible : Visibility.Collapsed;
@@ -1115,36 +1124,22 @@ public sealed partial class ConnectionsPage : Page
 
     private void AppendFilteredEvents(IReadOnlyList<ProcessConnectionEvent> added)
     {
-        if (added.Count == 0)
+        // A full refresh or clear may have overtaken a queued append on the UI thread.
+        if (added.Count == 0 || added[^1].Seq <= _logSnapshotSequence)
             return;
 
-        Regex? compiledRegex = null;
-        var trimmedQuery = _logSearchBox.Text?.Trim() ?? string.Empty;
-        if (trimmedQuery.Length > 0 && _logRegexToggle.IsChecked == true)
-        {
-            try
-            {
-                compiledRegex = new Regex(trimmedQuery, RegexOptions.IgnoreCase | RegexOptions.CultureInvariant);
-            }
-            catch (ArgumentException)
-            {
-                return;
-            }
-        }
-
+        var pending = added[0].Seq > _logSnapshotSequence ? added : added.SkipWhile(ev => ev.Seq <= _logSnapshotSequence);
         var dedup = _logDedupToggle.IsChecked == true;
         var appendedAny = false;
 
         _suppressSelectionChanged = true;
         try
         {
-            foreach (var ev in added)
+            var previous = _logRows.LastOrDefault()?.Event;
+            foreach (var (ev, merge) in _logFilter.Match(pending, _logActionFilter, dedup, previous))
             {
-                if (!MatchesLogEvent(ev, _logActionFilter, trimmedQuery, compiledRegex))
-                    continue;
-
                 appendedAny = true;
-                if (dedup && _logRows.Count > 0 && IsSameConsecutiveLogEvent(_logRows[^1].Event, ev))
+                if (merge)
                 {
                     var lastIdx = _logRows.Count - 1;
                     _logRows[lastIdx].MergeRepeat(ev);
@@ -1231,7 +1226,7 @@ public sealed partial class ConnectionsPage : Page
 
         var lines = _logRows.Select(r => r.Event.FormatLogLine()).ToArray();
         await File.WriteAllLinesAsync(file.Path, lines, new UTF8Encoding(false));
-        _hasRegexError = false;
+        _showingRegexError = false;
         ShowFeedback(TF("Exported {0} log line(s).", "已导出 {0} 条日志。", lines.Length), InfoBarSeverity.Success);
     }
 
@@ -1467,14 +1462,20 @@ public sealed partial class ConnectionsPage : Page
 
     private void ApplyQuickRule(HotRuleKind kind, string pattern, string displayLabel)
     {
+        if (Session.Current.IsBusy)
+        {
+            ShowFeedback(T("The session is busy. Try again when it is ready.", "场景正在切换，请在切换完成后重试。"),
+                InfoBarSeverity.Warning);
+            return;
+        }
         if (_tracker.TryApplyHotRule(kind, pattern, displayLabel, out var error))
         {
-            _hasRegexError = false;
+            _showingRegexError = false;
             ShowFeedback(TF("Applied session rule: {0}", "已热下发临时规则：{0}", pattern), InfoBarSeverity.Informational);
         }
         else if (!string.IsNullOrEmpty(error))
         {
-            _hasRegexError = false;
+            _showingRegexError = false;
             ShowFeedback(error, InfoBarSeverity.Error);
         }
     }
@@ -1537,55 +1538,6 @@ public sealed partial class ConnectionsPage : Page
         _feedbackBar.Severity = severity;
         _feedbackBar.IsOpen = true;
     }
-
-    private static bool MatchesLogEvent(ProcessConnectionEvent ev, string actionFilter, string query, Regex? compiledRegex)
-    {
-        var actionOk = actionFilter.ToUpperInvariant() switch
-        {
-            "ALL" => true,
-            "PROXY" => ev.Action is "PROXY" or "DNS_PROXY",
-            "BYPASS" => ev.Action is "BYPASS_IP" or "BYPASS_PROC" or "DNS_DIRECT" or "DIRECT",
-            "CLOSE" => ev.Action is "CLOSE",
-            "ERROR" => ev.Action is "ERROR",
-            _ => string.Equals(ev.Action, actionFilter, StringComparison.OrdinalIgnoreCase)
-        };
-        if (!actionOk)
-            return false;
-
-        if (query.Length == 0)
-            return true;
-
-        if (compiledRegex != null)
-        {
-            return compiledRegex.IsMatch(ev.Action) ||
-                   compiledRegex.IsMatch(ev.Protocol) ||
-                   compiledRegex.IsMatch(ev.ProcessName) ||
-                   compiledRegex.IsMatch(ev.ProcessPath) ||
-                   compiledRegex.IsMatch(ev.Endpoint) ||
-                   compiledRegex.IsMatch(ev.MatchedRule) ||
-                   compiledRegex.IsMatch(ev.Detail);
-        }
-
-        return ev.Action.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.Protocol.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.ProcessName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.ProcessPath.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.ParentName.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.Endpoint.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.MatchedRule.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.RuleSource.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.Detail.Contains(query, StringComparison.OrdinalIgnoreCase) ||
-               ev.Pid.ToString().Contains(query, StringComparison.OrdinalIgnoreCase);
-    }
-
-    private static bool IsSameConsecutiveLogEvent(ProcessConnectionEvent a, ProcessConnectionEvent b) =>
-        a.Pid == b.Pid &&
-        a.RemotePort == b.RemotePort &&
-        string.Equals(a.Action, b.Action, StringComparison.Ordinal) &&
-        string.Equals(a.Protocol, b.Protocol, StringComparison.Ordinal) &&
-        string.Equals(a.RemoteIp, b.RemoteIp, StringComparison.Ordinal) &&
-        string.Equals(a.MatchedRule, b.MatchedRule, StringComparison.Ordinal) &&
-        string.Equals(a.ProcessName, b.ProcessName, StringComparison.Ordinal);
 
     private static Button MakeCompactTabButton(string label, Action onClick)
     {

@@ -21,13 +21,13 @@ public static class RouteUtils
 
     public static bool CreateRouteFill(NetRoute template, string rule, int? metric = null)
     {
-        if (!TryParseIPNetwork(rule, out var network, out var cidr))
+        if (!TryParseRoute(rule, out var network, out var cidr))
         {
             Log.Warning("invalid rule {Rule}", rule);
             return false;
         }
 
-        return CreateRoute(template.FillTemplate(network, (byte)cidr, metric));
+        return CreateRoute(template.FillTemplate(network.ToString(), (byte)cidr, metric), network.AddressFamily);
     }
 
     public static bool CreateRoute(NetRoute o)
@@ -35,10 +35,11 @@ public static class RouteUtils
         if (!IPAddress.TryParse(o.Network, out var network))
             return false;
 
-        var family = network.AddressFamily;
-        if (family is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
-            return false;
+        return CreateRoute(o, network.AddressFamily);
+    }
 
+    private static bool CreateRoute(NetRoute o, AddressFamily family)
+    {
         var status = RouteHelper.CreateRouteStatus(family, o.Network, o.Cidr, o.Gateway, (ulong)o.InterfaceIndex, o.Metric);
         var Result = status is 0 or ErrorObjectAlreadyExists;
 
@@ -74,13 +75,13 @@ public static class RouteUtils
 
     public static bool DeleteRouteFill(NetRoute template, string rule, int? metric = null)
     {
-        if (!TryParseIPNetwork(rule, out var network, out var cidr))
+        if (!TryParseRoute(rule, out var network, out var cidr))
         {
             Log.Warning("invalid rule {Rule}", rule);
             return false;
         }
 
-        return DeleteRoute(template.FillTemplate(network, (byte)cidr, metric));
+        return DeleteRoute(template.FillTemplate(network.ToString(), (byte)cidr, metric), network.AddressFamily);
     }
 
     public static bool DeleteRoute(NetRoute o)
@@ -88,10 +89,11 @@ public static class RouteUtils
         if (!IPAddress.TryParse(o.Network, out var network))
             return false;
 
-        var family = network.AddressFamily;
-        if (family is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
-            return false;
+        return DeleteRoute(o, network.AddressFamily);
+    }
 
+    internal static bool DeleteRoute(NetRoute o, AddressFamily family)
+    {
         var Result = RouteHelper.DeleteRoute(family, o.Network, o.Cidr, o.Gateway, (ulong)o.InterfaceIndex, o.Metric);
 
 #if DEBUG_TUN
@@ -109,19 +111,26 @@ public static class RouteUtils
 
     public static bool TryParseIPNetwork(string ipNetwork, [NotNullWhen(true)] out string? ip, out int cidr)
     {
+        if (TryParseRoute(ipNetwork, out var address, out cidr))
+        {
+            ip = address.ToString();
+            return true;
+        }
         ip = null;
-        cidr = 0;
+        return false;
+    }
 
-        var s = ipNetwork.Split('/');
-        if (s.Length != 2 ||
-            !IPAddress.TryParse(s[0], out var address) ||
-            address.AddressFamily is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6) ||
-            !int.TryParse(s[1], NumberStyles.None, CultureInfo.InvariantCulture, out cidr) ||
-            cidr is < 0 || (address.AddressFamily == AddressFamily.InterNetwork && cidr > 32) ||
-            (address.AddressFamily == AddressFamily.InterNetworkV6 && cidr > 128))
+    internal static bool TryParseRoute(string rule, [NotNullWhen(true)] out IPAddress? address, out int cidr)
+    {
+        address = null;
+        cidr = 0;
+        var slash = rule.IndexOf('/');
+        if (slash < 0 || !IPAddress.TryParse(rule.AsSpan(0, slash), out var ip) ||
+            !int.TryParse(rule.AsSpan(slash + 1), NumberStyles.None, CultureInfo.InvariantCulture, out cidr) ||
+            cidr < 0 || cidr > (ip.AddressFamily == AddressFamily.InterNetwork ? 32 : 128))
             return false;
 
-        ip = address.ToString();
+        address = ip;
         return true;
     }
 

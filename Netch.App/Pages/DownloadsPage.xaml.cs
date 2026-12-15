@@ -3,6 +3,7 @@ using Microsoft.UI.Xaml.Automation;
 using Microsoft.UI.Xaml.Controls;
 using Microsoft.UI.Xaml.Media;
 using Microsoft.UI.Xaml.Navigation;
+using Microsoft.Windows.Storage.Pickers;
 using Netch.App.Helpers;
 using Netch.App.Services;
 using Netch.Controllers;
@@ -47,7 +48,7 @@ public sealed partial class DownloadsPage : Page
     public DownloadsPage()
     {
         InitializeComponent();
-        _check = AsyncButton(T("Check updates", "检查更新"), () => Downloads.CheckAsync(isAuto: false), glyph: Icons.Refresh);
+        _check = AsyncButton(T("Check updates", "检查更新"), Downloads.CheckAsync, glyph: Icons.Refresh);
         _apply = AsyncButton("", () => RunUpdateAsync(ApplyAsync), true, ChangeApply);
         _openDownloadSettings = Button(T("Download settings", "下载设置"), () => App.MainWindow?.Navigate("Settings", "updates"));
         _tabs.Items.Add(DownloadCategory(T("App and cores", "程序与核心"), _coreCount, _coreDetail));
@@ -140,7 +141,7 @@ public sealed partial class DownloadsPage : Page
         Downloads.ProgressChanged += UpdateProgress;
         if (e.Parameter is true) _tabs.SelectedIndex = TabRules;
         else if (e.Parameter is "pac") _tabs.SelectedIndex = TabPac;
-        else if (e.Parameter is "check") _ = Downloads.CheckAsync(isAuto: false);
+        else if (e.Parameter is "check") _ = Downloads.CheckAsync();
         _ = Downloads.PopulateInstalledAsync();
         Refresh();
     }
@@ -165,8 +166,8 @@ public sealed partial class DownloadsPage : Page
 
         var labels = new DownloadNoticeLabels(
             ProxyBlockedTitle: T("Proxy scene not connected", "未连接代理场景"),
-            ProxyBlockedMessage: T("Download channel is set to Current proxy. Connect a scene, or switch to Direct or a GitHub mirror.",
-                "当前下载通道为「通过当前代理」，请先连接场景，或切换为直连 / 镜像。"),
+            ProxyBlockedMessage: T("Connect a scene to use the current proxy, or select another download channel.",
+                "请先连接场景以使用当前代理，或选择其他下载通道。"),
             CheckFailedTitle: T("Check failed", "检查失败"),
             SingleFailedTitleFormat: T("{0} check failed", "{0} 检查失败"),
             MultiFailedTitleFormat: T("{0} checks failed", "{0} 项检查失败"),
@@ -181,7 +182,7 @@ public sealed partial class DownloadsPage : Page
                 Downloads.IsProxyChannelBlocked,
                 BuildOrderedCoreTabErrors(),
                 Downloads.Cores.Length + 1,
-                (Global.Settings.CheckBetaUpdate || Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror) ? rateMsg : null,
+                (Global.Settings.CheckBetaUpdate || Global.Settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto) ? rateMsg : null,
                 labels),
             TabRules => DownloadNoticeFormatter.FormatSingleScopeNotice(
                 Downloads.IsProxyChannelBlocked,
@@ -191,7 +192,7 @@ public sealed partial class DownloadsPage : Page
             TabPac => DownloadNoticeFormatter.FormatSingleScopeNotice(
                 Downloads.IsProxyChannelBlocked,
                 Downloads.Errors.GetValueOrDefault("PAC"),
-                Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror ? rateMsg : null,
+                Global.Settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto ? rateMsg : null,
                 labels),
             _ => null
         };
@@ -299,26 +300,34 @@ public sealed partial class DownloadsPage : Page
             }
 
             var current = Downloads.Installed.GetValueOrDefault(core) ?? "";
-            var versions = Downloads.Versions.GetValueOrDefault(core)?.Where(choice => !choice.Prerelease ||
-                Global.Settings.CheckBetaUpdate && !string.Equals(choice.Version, current, StringComparison.OrdinalIgnoreCase)).ToList();
+            var versions = Downloads.Versions.GetValueOrDefault(core);
             var next = Downloads.LatestStable(core);
-            var update = Downloads.AvailableCore(core);
+            var paths = Downloads.CoreFiles(core);
+            var present = File.Exists(paths[0]);
+            var incomplete = core.Recommended != null && paths.Any(File.Exists) && !Downloads.CompleteCore(paths);
+            var repair = incomplete || (present && core.Recommended != null && !CoreVersion.IsStable(current) && Downloads.Installed.ContainsKey(core));
+            var update = core.Recommended != null && (!present || repair)
+                ? core.Release(core.Recommended.RepairVersion(present ? current : "")) : Downloads.AvailableCore(core);
             var inUse = Downloads.InUse(core);
             var options = new List<(string, Action)>();
             if (core.Repo.Length > 0 || versions?.Count > 0)
                 options.Add((T("Choose version", "指定版本"), () => ChooseVersionAsync(core).Forget()));
-            if (Downloads.HasRollback(core))
-                options.Add((T("Rollback", "回滚"), () => RollbackCoreAsync(core).Forget()));
+            if (core.Recommended != null)
+            {
+                options.Add((T("Install from ZIP", "从 ZIP 安装"), () => RunUpdateAsync(() => ImportCoreAsync(core)).Forget()));
+                if ((present || incomplete) && !inUse && paths[0] == Path.Combine(Bootstrap.BinDirectory, core.File))
+                    options.Add((T("Uninstall", "卸载"), () => RunUpdateAsync(() => UninstallCoreAsync(core)).Forget()));
+            }
             options.Add((T("Open release", "打开 Release"), () => Utils.Utils.Open(next?.ReleaseUrl ??
                 (core.Repo.Length == 0 ? "https://www.wintun.net/" : $"https://github.com/{core.Repo}/releases"))));
-            var notInstalled = current.Length == 0 && (!isPcap || !File.Exists(Downloads.CorePath(core)));
-            var version = Caption(notInstalled ? T("Not installed", "未安装")
+            var notInstalled = !present;
+            var version = Caption(incomplete ? T("Missing files", "文件不完整") : notInstalled ? T("Not installed", "未安装")
                 : current.Length == 0 ? T("Version unavailable", "版本未知") : current);
             version.FontFamily = new Microsoft.UI.Xaml.Media.FontFamily("Consolas");
             var detail = Row(version);
             if (update != null)
             {
-                if (current.Length > 0)
+                if (current.Length > 0 && !repair && present)
                 {
                     var target = Caption(update.Version);
                     target.Style = Resource<Style>("NetchAccentText");
@@ -329,8 +338,14 @@ public sealed partial class DownloadsPage : Page
                     delta.Spacing = 4;
                     detail.Children.Add(delta);
                 }
-                var button = AsyncButton(notInstalled ? T("Download", "下载") : T("Update", "更新"),
-                    () => RunUpdateAsync(() => Downloads.InstallAsync(core, update)));
+                var button = AsyncButton(repair ? T("Repair", "修复") : notInstalled ? T("Download", "下载") : T("Update", "更新"),
+                    () => RunUpdateAsync(async () =>
+                    {
+                        if (repair && present && !await ShowAsync(XamlRoot, $"{core.Name} {update.Version}",
+                                Text(T("This will replace the installed core.", "此操作将替换已安装的核心。")), T("Repair", "修复")))
+                            return;
+                        await Downloads.InstallAsync(core, update);
+                    }));
                 button.IsEnabled = canUpdate;
                 detail.Children.Add(button);
             }
@@ -873,12 +888,33 @@ public sealed partial class DownloadsPage : Page
         }
     }
 
+    private async Task ImportCoreAsync(CorePackage core)
+    {
+        var picker = new FileOpenPicker(App.MainWindow!.AppWindow.Id);
+        picker.FileTypeFilter.Add(".zip");
+        if (await picker.PickSingleFileAsync() is not { } file)
+            return;
+
+        if (await ShowAsync(XamlRoot, core.Name, Text(TF(
+            "Install and run the core from {0}? Only use ZIP files you trust.",
+            "安装并运行 {0} 中的核心？请仅使用可信来源的 ZIP 文件。", file.Path)), T("Install", "安装")))
+            await Downloads.InstallLocalAsync(core, file.Path);
+    }
+
+    private async Task UninstallCoreAsync(CorePackage core)
+    {
+        if (await ShowAsync(XamlRoot, core.Name, Text(T(
+            "Remove this optional core? Your nodes and settings will be kept.",
+            "移除此可选核心？节点与设置会保留。")), T("Uninstall", "卸载")))
+            await Downloads.UninstallAsync(core);
+    }
+
     private async Task ChooseVersionAsync(CorePackage core)
     {
-        List<UpdateChoice> loaded;
+        List<UpdateChoice> choices;
         try
         {
-            loaded = await Downloads.LoadCoreHistoryAsync(core);
+            choices = await Downloads.LoadCoreHistoryAsync(core);
         }
         catch (Exception e)
         {
@@ -887,9 +923,6 @@ public sealed partial class DownloadsPage : Page
             return;
         }
 
-        var current = Downloads.Installed.GetValueOrDefault(core) ?? "";
-        var choices = loaded.Where(choice => !choice.Prerelease ||
-            Global.Settings.CheckBetaUpdate && !string.Equals(choice.Version, current, StringComparison.OrdinalIgnoreCase)).ToList();
         if (choices.Count == 0)
         {
             if (_present && XamlRoot is { } root)
@@ -902,12 +935,6 @@ public sealed partial class DownloadsPage : Page
             await ShowAsync(dialogRoot, core.Name, version, T("Download", "下载")) &&
             version.SelectedIndex >= 0)
             await RunUpdateAsync(() => Downloads.InstallAsync(core, choices[version.SelectedIndex]));
-    }
-
-    private async Task RollbackCoreAsync(CorePackage core)
-    {
-        try { await Downloads.RollbackAsync(core); }
-        catch (Exception e) { await ShowAsync(XamlRoot, T("Rollback failed", "回滚失败"), Text(e.Message)); }
     }
 
     private async Task ApplyAsync()

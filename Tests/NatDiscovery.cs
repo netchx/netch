@@ -399,7 +399,8 @@ public class NatDiscovery
             var result = await Socks5ServerTestUtils.HttpConnectAsync(new SocksServer(hostname, socks.Port), cts.Token);
 
             Assert.IsNotNull(result);
-            Assert.IsTrue(result > 0);
+            // The loopback exchange can round to zero milliseconds.
+            Assert.IsTrue(DelayStatus.IsValid(result.Value));
             Assert.AreEqual(2, dns.QueryCount);
         }
         finally

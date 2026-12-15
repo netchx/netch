@@ -53,6 +53,17 @@ public class Scene
         return result;
     }
 
+    public void ApplyEdits(Scene draft)
+    {
+        Name = draft.Name;
+        Icon = draft.Icon;
+        ServerId = draft.ServerId;
+        PinnedToTray = draft.PinnedToTray;
+        Hotkey = draft.Hotkey;
+        HotRuleModeId = draft.HotRuleModeId;
+        SetModeIds(draft.GetEffectiveModeIds());
+    }
+
     public void NormalizeModes() => SetModeIds(GetEffectiveModeIds());
 
     public void SetModeIds(IEnumerable<string> modeIds)

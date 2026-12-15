@@ -4,5 +4,6 @@ public enum DownloadChannel
 {
     Direct,
     Proxy,
-    GitHubMirror
+    GitHubMirror,
+    Auto
 }

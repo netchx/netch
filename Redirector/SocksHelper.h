@@ -19,9 +19,6 @@ namespace SocksHelper
 		bool Connect(PSOCKADDR_IN6 target);
 		void Close();
 
-		int Send(const char* buffer, int length);
-		int Read(char* buffer, int length);
-
 		std::atomic<SOCKET> tcpSocket{ INVALID_SOCKET };
 
 	private:
@@ -44,7 +41,6 @@ namespace SocksHelper
 		bool StartAsync(PacketCallback onPacket, CloseCallback onClose = {});
 
 		int Send(PSOCKADDR_IN6 target, const char* buffer, int length);
-		int Read(PSOCKADDR_IN6 target, char* buffer, int length, int* payloadOffset, PTIMEVAL timeout);
 
 		static void WaitAllIoDrained();
 

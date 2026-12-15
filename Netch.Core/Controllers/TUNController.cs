@@ -32,7 +32,7 @@ public class TUNController : IModeController
     private bool _ipv6Configured;
     private bool _tun2SocksInitialized;
     private bool _dnsInitialized;
-    private readonly List<NetRoute> _createdRoutes = new();
+    private readonly List<(NetRoute Route, AddressFamily Family)> _createdRoutes = new();
 
     public string Name => "tun2socks";
     public string InterfaceName => "Netch";
@@ -44,6 +44,8 @@ public class TUNController : IModeController
         if (mode is not TunMode tunMode)
             throw new InvalidOperationException();
 
+        await CoreVersion.RequireStableAsync(Path.Combine(Global.NetchDir, Constants.TUN2SocksFile));
+        await CoreVersion.RequireStableAsync(Path.Combine(Global.NetchDir, Constants.WintunDllFile));
         _mode = tunMode;
         _socksServer = server;
         _tunConfig = tunMode.Network ?? Global.Settings.TUNTAP;
@@ -188,7 +190,7 @@ public class TUNController : IModeController
         var invalidRoute = config.BypassIPs
             .Concat(mode.Handle)
             .Concat(mode.Bypass)
-            .FirstOrDefault(rule => !RouteUtils.TryParseIPNetwork(rule, out _, out _));
+            .FirstOrDefault(rule => !RouteUtils.TryParseRoute(rule, out _, out _));
         if (invalidRoute != null)
             throw new MessageException($"TUN mode only supports IPv4/IPv6 CIDR routes: {invalidRoute}");
     }
@@ -275,9 +277,8 @@ public class TUNController : IModeController
             {
                 var dnsAddress = IPAddress.Parse(_tunConfig.DNS);
                 var dnsTemplate = GetTemplate(_tun, _ipv6Configured ? _tun6 : null, dnsAddress);
-                EnsureTrackedRoute(dnsTemplate.FillTemplate(
-                    _tunConfig.DNS,
-                    dnsAddress.AddressFamily == AddressFamily.InterNetwork ? (byte)32 : (byte)128));
+                var prefix = dnsAddress.AddressFamily == AddressFamily.InterNetwork ? (byte)32 : (byte)128;
+                EnsureTrackedRoute(dnsTemplate.FillTemplate(_tunConfig.DNS, prefix), dnsAddress.AddressFamily);
             }
 
             tunNetworkInterface.SetDns(_tunConfig.DNS);
@@ -309,8 +310,8 @@ public class TUNController : IModeController
     {
         for (var i = _createdRoutes.Count - 1; i >= 0; i--)
         {
-            var route = _createdRoutes[i];
-            if (!RouteUtils.DeleteRoute(route))
+            var (route, family) = _createdRoutes[i];
+            if (!RouteUtils.DeleteRoute(route, family))
                 Log.Warning("Failed to delete route {Network}/{Cidr} via {Gateway}", route.Network, route.Cidr, route.Gateway);
         }
 
@@ -329,15 +330,14 @@ public class TUNController : IModeController
     {
         foreach (var rule in rules)
         {
-            if (!RouteUtils.TryParseIPNetwork(rule, out var network, out var cidr))
+            if (!RouteUtils.TryParseRoute(rule, out var address, out var cidr))
                 throw new MessageException($"Invalid TUN route: {rule}");
 
-            var address = IPAddress.Parse(network);
             if (!_tunConfig.EnableIPv6 && address.AddressFamily == AddressFamily.InterNetworkV6)
                 continue;
 
             var template = GetTemplate(ipv4Template, ipv6Template, address);
-            EnsureTrackedRoute(template.FillTemplate(network, (byte)cidr));
+            EnsureTrackedRoute(template.FillTemplate(address.ToString(), (byte)cidr), address.AddressFamily);
         }
     }
 
@@ -379,9 +379,8 @@ public class TUNController : IModeController
     private void EnsureAddressHostRoute(NetRoute ipv4Template, NetRoute? ipv6Template, IPAddress address)
     {
         var template = GetTemplate(ipv4Template, ipv6Template, address);
-        EnsureTrackedRoute(template.FillTemplate(
-            address.ToString(),
-            address.AddressFamily == AddressFamily.InterNetwork ? (byte)32 : (byte)128));
+        var prefix = address.AddressFamily == AddressFamily.InterNetwork ? (byte)32 : (byte)128;
+        EnsureTrackedRoute(template.FillTemplate(address.ToString(), prefix), address.AddressFamily);
     }
 
     private static NetRoute GetTemplate(NetRoute ipv4Template, NetRoute? ipv6Template, IPAddress address)
@@ -395,13 +394,10 @@ public class TUNController : IModeController
         throw new MessageException($"No IPv6 route template is available for {address}.");
     }
 
-    private void EnsureTrackedRoute(NetRoute route)
+    private void EnsureTrackedRoute(NetRoute route, AddressFamily family)
     {
-        if (!IPAddress.TryParse(route.Network, out var address))
-            throw new MessageException($"Invalid TUN route address: {route.Network}");
-
         var status = RouteHelper.CreateRouteStatus(
-            address.AddressFamily,
+            family,
             route.Network,
             route.Cidr,
             route.Gateway,
@@ -410,7 +406,7 @@ public class TUNController : IModeController
 
         if (status == 0)
         {
-            _createdRoutes.Add(route);
+            _createdRoutes.Add((route, family));
             return;
         }
 
@@ -466,8 +462,8 @@ public class TUNController : IModeController
 
     private static bool IsIPv6Route(string value)
     {
-        return RouteUtils.TryParseIPNetwork(value, out var network, out _) &&
-               IPAddress.Parse(network).AddressFamily == AddressFamily.InterNetworkV6;
+        return RouteUtils.TryParseRoute(value, out var address, out _) &&
+               address.AddressFamily == AddressFamily.InterNetworkV6;
     }
 
     #endregion

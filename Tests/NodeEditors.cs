@@ -4,6 +4,7 @@ using System.Linq;
 using System.Reflection;
 using System.Runtime.CompilerServices;
 using System.Text.Json;
+using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch.Enums;
 using Netch.Interfaces;
@@ -34,6 +35,26 @@ public class NodeEditors
     public void RestoreSettings()
     {
         Netch.Global.Settings = _savedSettings;
+    }
+
+    [TestMethod]
+    [DoNotParallelize]
+    public async Task EditingAReplacedNodeDoesNotOverwriteItsReplacement()
+    {
+        var original = new SocksServer("192.0.2.1", 1080);
+        var edited = (Server)original.Clone();
+        var refreshed = (Server)original.Clone();
+        var nodes = Netch.Global.Settings.Server;
+        nodes.Add(original);
+        Task save;
+        await using (await Configuration.BeginChangeAsync())
+        {
+            save = ServerEditorHelper.SaveNodeAsync(edited, original);
+            nodes[0] = refreshed;
+        }
+
+        await Assert.ThrowsExactlyAsync<MessageException>(() => save);
+        Assert.AreSame(refreshed, nodes.Single());
     }
 
     [TestMethod]
@@ -824,9 +845,7 @@ public class NodeEditors
         object config;
         if (core == "mihomo")
         {
-            var builder = typeof(MihomoController).Assembly.GetType("Netch.Servers.MihomoConfig");
-            config = builder.GetMethod("Build", BindingFlags.Static | BindingFlags.NonPublic)
-                .Invoke(null, [profile, "127.0.0.1", "127.0.0.1", (ushort)19081]);
+            config = MihomoConfig.Build(profile, "127.0.0.1", "127.0.0.1", 19081);
         }
         else
         {

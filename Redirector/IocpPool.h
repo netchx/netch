@@ -16,7 +16,6 @@ namespace IocpPool
 	bool Init();
 	void Shutdown();
 	bool Associate(HANDLE handle);
-	bool Post(IocpOperation* op, DWORD bytes = 0);
 }
 
 #endif

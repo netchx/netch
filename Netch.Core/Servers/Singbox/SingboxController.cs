@@ -6,15 +6,19 @@ using System.Text.Json;
 using Netch.Controllers;
 using Netch.Interfaces;
 using Netch.Models;
+using Netch.Services;
 using Netch.Utils;
 
 namespace Netch.Servers;
 
 public sealed class SingboxController : Guard, IServerController
 {
+    private readonly bool _isCustomExecutable;
+
     public SingboxController(string? executablePath = null) : base(ResolveExecutable(executablePath))
     {
-        if (!string.IsNullOrWhiteSpace(executablePath))
+        _isCustomExecutable = !string.IsNullOrWhiteSpace(executablePath);
+        if (_isCustomExecutable)
         {
             var dir = Path.GetDirectoryName(ExecutablePath);
             if (!string.IsNullOrEmpty(dir))
@@ -35,6 +39,11 @@ public sealed class SingboxController : Guard, IServerController
 
     public async Task<SocksServer> StartAsync(Server server)
     {
+        if (!_isCustomExecutable && OptionalCore.InstallPending(ExecutablePath))
+            throw new MessageException(i18N.TranslateFormat("Install or repair the optional core in Downloads. Missing: {0}.", "sing-box"));
+        if (!_isCustomExecutable)
+            await CoreVersion.RequireStableAsync(ExecutablePath, server.ConfigType == Enums.EConfigType.MASQUE);
+
         if (CoreSelector.UsesXhttp(server))
             throw new MessageException(i18N.Translate("XHTTP nodes require Xray."));
 
@@ -56,7 +65,7 @@ public sealed class SingboxController : Guard, IServerController
         {
             var hint = server.ConfigType switch
             {
-                Enums.EConfigType.MASQUE => " " + i18N.Translate("MASQUE requires sing-box 1.15.0-alpha.7 or newer with masque-client support."),
+                Enums.EConfigType.MASQUE => " " + i18N.Translate(CoreVersion.MasqueRequirement),
                 Enums.EConfigType.Naive => " " + i18N.Translate("On Windows, keep libcronet.dll from the official package next to sing-box.exe."),
                 _ => string.Empty
             };
@@ -119,15 +128,6 @@ public sealed class SingboxController : Guard, IServerController
         string secret)
     {
         var built = entries.Select(e => (e.Tag, e.Server, Outbounds: BuildOutbounds(e.Server, e.Tag))).ToList();
-        return BuildBatchProbeConfig(built, listenPort, secret);
-    }
-
-    internal static Dictionary<string, object?> BuildBatchProbeConfig(
-        IReadOnlyList<(string Tag, Server Server, Dictionary<string, object?> Proxy)> entries,
-        ushort listenPort,
-        string secret)
-    {
-        var built = entries.Select(e => (e.Tag, e.Server, (IReadOnlyList<Dictionary<string, object?>>)[e.Proxy])).ToList();
         return BuildBatchProbeConfig(built, listenPort, secret);
     }
 
@@ -227,7 +227,7 @@ public sealed class SingboxController : Guard, IServerController
                 ["server"] = dialAddress,
                 ["server_port"] = server.Port,
                 ["version"] = version,
-                ["tls"] = BuildTls(server, fallbackToAddress: true)
+                ["tls"] = BuildTls(server)
             };
             if (version >= 2 && extra.ShadowTlsPassword.IsNotEmpty())
                 shadowTlsOutbound["password"] = extra.ShadowTlsPassword;
@@ -597,7 +597,7 @@ public sealed class SingboxController : Guard, IServerController
             throw new MessageException(i18N.Translate("This Hysteria2 Realm configuration is missing separate credentials required by sing-box."));
     }
 
-    private static Dictionary<string, object?>? BuildTls(Server server, bool fallbackToAddress = false)
+    private static Dictionary<string, object?>? BuildTls(Server server)
     {
         var security = server.StreamSecurity?.Trim().ToLowerInvariant();
         var reality = security == Constants.StreamSecurityReality;
@@ -624,7 +624,7 @@ public sealed class SingboxController : Guard, IServerController
         var tls = new Dictionary<string, object?>
         {
             ["enabled"] = true,
-            ["server_name"] = server.Sni.IsNotEmpty() ? server.Sni : host ?? (fallbackToAddress ? server.Address : server.Address)
+            ["server_name"] = server.Sni.IsNotEmpty() ? server.Sni : host ?? server.Address
         };
         if (certs.Count > 0) tls["certificate"] = certs;
         if (server.ConfigType == EConfigType.Naive)
