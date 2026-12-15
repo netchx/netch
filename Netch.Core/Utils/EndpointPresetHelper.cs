@@ -69,15 +69,30 @@ public static class EndpointPresetHelper
         return true;
     }
 
+    // DoH paths and query parameters are case-sensitive, unlike the scheme and host.
+    private static (string Host, string Path) Key(string value)
+    {
+        if (value.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+        {
+            var end = value.IndexOfAny(['/', '?', '#'], 8);
+            if (end >= 0)
+                return (value[..end].ToUpperInvariant(), value[end..]);
+        }
+        return (value.ToUpperInvariant(), string.Empty);
+    }
+
+    public static bool SameValue(string? left, string? right) =>
+        left == right || (left != null && right != null && Key(left) == Key(right));
+
     public static List<string> BuildOptions(IEnumerable<string> presets, IEnumerable<string>? customItems, string? currentValue)
     {
         var result = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<(string Host, string Path)>();
 
         void AddIfNew(string? item)
         {
             var value = item?.Trim();
-            if (!string.IsNullOrEmpty(value) && seen.Add(value))
+            if (!string.IsNullOrEmpty(value) && seen.Add(Key(value)))
                 result.Add(value);
         }
 
@@ -100,10 +115,10 @@ public static class EndpointPresetHelper
         var presetSet = presets
             .Select(p => p.Trim())
             .Where(p => p.Length > 0)
-            .ToHashSet(StringComparer.OrdinalIgnoreCase);
+            .Select(Key).ToHashSet();
 
         var result = new List<string>();
-        var seen = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        var seen = new HashSet<(string Host, string Path)>();
         if (customItems == null)
             return result;
 
@@ -117,7 +132,8 @@ public static class EndpointPresetHelper
             if (string.IsNullOrWhiteSpace(normalized))
                 continue;
 
-            if (!presetSet.Contains(normalized) && seen.Add(normalized))
+            var key = Key(normalized);
+            if (!presetSet.Contains(key) && seen.Add(key))
                 result.Add(normalized);
         }
 
@@ -130,10 +146,10 @@ public static class EndpointPresetHelper
         if (string.IsNullOrEmpty(trimmed))
             return false;
 
-        if (presets.Any(p => string.Equals(p.Trim(), trimmed, StringComparison.OrdinalIgnoreCase)))
+        if (presets.Any(p => SameValue(p.Trim(), trimmed)))
             return false;
 
-        if (customItems.Any(c => string.Equals(c.Trim(), trimmed, StringComparison.OrdinalIgnoreCase)))
+        if (customItems.Any(c => SameValue(c.Trim(), trimmed)))
             return false;
 
         customItems.Add(trimmed);
@@ -146,10 +162,10 @@ public static class EndpointPresetHelper
         if (string.IsNullOrEmpty(trimmed))
             return false;
 
-        if (presets.Any(p => string.Equals(p.Trim(), trimmed, StringComparison.OrdinalIgnoreCase)))
+        if (presets.Any(p => SameValue(p.Trim(), trimmed)))
             return false;
 
-        return customItems.RemoveAll(c => string.Equals(c.Trim(), trimmed, StringComparison.OrdinalIgnoreCase)) > 0;
+        return customItems.RemoveAll(c => SameValue(c.Trim(), trimmed)) > 0;
     }
 
     public static bool IsCustomValue(IEnumerable<string>? customItems, IEnumerable<string> presets, string? value)
@@ -158,9 +174,9 @@ public static class EndpointPresetHelper
         if (string.IsNullOrEmpty(trimmed) || customItems == null)
             return false;
 
-        if (presets.Any(p => string.Equals(p.Trim(), trimmed, StringComparison.OrdinalIgnoreCase)))
+        if (presets.Any(p => SameValue(p.Trim(), trimmed)))
             return false;
 
-        return customItems.Any(c => string.Equals(c.Trim(), trimmed, StringComparison.OrdinalIgnoreCase));
+        return customItems.Any(c => SameValue(c.Trim(), trimmed));
     }
 }

@@ -1,10 +1,10 @@
 ﻿using System.Buffers.Binary;
 using System.Collections.Concurrent;
-using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using DnsClient;
+using DnsClient.Protocol;
 using Netch.Services;
 
 namespace Netch.Utils;
@@ -232,7 +232,7 @@ public static class DnsUtils
         }
         catch (Exception e)
         {
-            Log.Verbose(e, "Custom DNS lookup for {Hostname} via {Dns} failed", hostname, endpoint.Normalized);
+            Log.Verbose(e, "Custom DNS lookup for {Hostname} via {Transport} {Host} failed", hostname, endpoint.Transport, endpoint.Host);
             return [];
         }
     }
@@ -249,7 +249,8 @@ public static class DnsUtils
             header[2] = 1;
             header[5] = 1;
             stream.Write(header);
-            var asciiHost = new IdnMapping().GetAscii(hostname.TrimEnd('.'));
+            var name = DnsString.Parse(hostname).Value;
+            var asciiHost = name.TrimEnd('.');
             foreach (var label in asciiHost.Split('.'))
             {
                 stream.WriteByte((byte)label.Length);
@@ -262,6 +263,7 @@ public static class DnsUtils
                 BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(4)) != 1 ||
                 !DnsWireMessage.TryParseQuestion(response, out var question, out var questionType, out var end) ||
                 questionType != (ushort)type ||
+                BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(end - 2)) != (ushort)QueryClass.IN ||
                 !question.Equals(asciiHost, StringComparison.OrdinalIgnoreCase))
             {
                 return [];
@@ -269,24 +271,32 @@ public static class DnsUtils
 
             var reader = new DnsDatagramReader(response, end);
             var count = BinaryPrimitives.ReadUInt16BigEndian(response.AsSpan(6));
-            var addresses = new List<IPAddress>();
+            var answers = new AddressAnswers();
             for (var i = 0; i < count; i++)
             {
-                reader.ReadDnsName();
+                var owner = reader.ReadDnsName().Value;
                 var recordType = reader.ReadUInt16NetworkOrder();
                 var recordClass = reader.ReadUInt16NetworkOrder();
                 reader.ReadUInt32NetworkOrder();
                 var length = reader.ReadUInt16NetworkOrder();
-                if (recordType == (ushort)type && recordClass == 1 && length == (type == QueryType.A ? 4 : 16))
-                    addresses.Add(new IPAddress(reader.ReadBytes(length).AsSpan()));
+                if (recordClass == (ushort)QueryClass.IN && recordType == (ushort)ResourceRecordType.CNAME)
+                {
+                    var start = reader.Index;
+                    var target = reader.ReadDnsName().Value;
+                    if (reader.Index - start != length)
+                        return [];
+                    answers.Aliases[owner] = target;
+                }
+                else if (recordClass == (ushort)QueryClass.IN && recordType == (ushort)type && length == (type == QueryType.A ? 4 : 16))
+                    answers.Addresses.Add((owner, new IPAddress(reader.ReadBytes(length).AsSpan())));
                 else
                     reader.Advance(length);
             }
-            return addresses.ToArray();
+            return answers.Resolve(name);
         }
         catch (Exception e)
         {
-            Log.Verbose(e, "DNS {Type} query for {Hostname} via {Dns} failed", type, hostname, upstream.Endpoint.Normalized);
+            Log.Verbose(e, "DNS {Type} query for {Hostname} via {Host} failed", type, hostname, upstream.Endpoint.Host);
             return [];
         }
     }
@@ -295,14 +305,47 @@ public static class DnsUtils
     {
         try
         {
-            var response = await client.QueryAsync(hostname, type, cancellationToken: ct);
-            return type == QueryType.A
-                ? response.Answers.ARecords().Select(a => a.Address)
-                : response.Answers.AaaaRecords().Select(a => a.Address);
+            var request = new DnsQuestion(hostname, type);
+            var response = await client.QueryAsync(request, ct);
+            if (response.Questions is not [var question] || question.QuestionClass != QueryClass.IN ||
+                question.QuestionType != type ||
+                !string.Equals(question.QueryName.Value, request.QueryName.Value, StringComparison.OrdinalIgnoreCase))
+                return [];
+
+            var answers = new AddressAnswers();
+            foreach (var record in response.Answers)
+            {
+                if (record.RecordClass != QueryClass.IN)
+                    continue;
+                if (record is CNameRecord alias)
+                    answers.Aliases[alias.DomainName.Value] = alias.CanonicalName.Value;
+                else if (record is AddressRecord address && address.RecordType == (ResourceRecordType)type)
+                    answers.Addresses.Add((address.DomainName.Value, address.Address));
+            }
+            return answers.Resolve(request.QueryName.Value);
         }
         catch (Exception)
         {
             return [];
+        }
+    }
+
+    // A response may list addresses before aliases and include unrelated answers.
+    private sealed class AddressAnswers
+    {
+        public readonly Dictionary<string, string> Aliases = new(StringComparer.OrdinalIgnoreCase);
+        public readonly List<(string Owner, IPAddress Address)> Addresses = [];
+
+        public IPAddress[] Resolve(string name)
+        {
+            for (var hops = 0; Aliases.TryGetValue(name, out var target); hops++)
+            {
+                if (hops >= Aliases.Count)
+                    return []; // CNAME loop
+                name = target;
+            }
+            return Addresses.Where(a => string.Equals(a.Owner, name, StringComparison.OrdinalIgnoreCase))
+                .Select(a => a.Address).ToArray();
         }
     }
 

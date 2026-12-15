@@ -54,9 +54,25 @@ public sealed record DnsEndpoint(
     // Bootstrap DNS must be reachable without first resolving another hostname.
     internal static DnsEndpoint? ParseOutbound(string? raw)
     {
-        return TryParse(raw, out var endpoint) && endpoint.IsIpAddress
-            ? endpoint
-            : null;
+        if (string.IsNullOrWhiteSpace(raw))
+            return null;
+
+        var value = raw.Trim();
+        if (value.StartsWith("tls://", StringComparison.OrdinalIgnoreCase) ||
+            value.StartsWith("https://", StringComparison.OrdinalIgnoreCase))
+            return TryParse(value, out var encrypted) && encrypted.IsIpAddress ? encrypted : null;
+
+        // Plain DNS also accepts unbracketed IPv6 and link-local scope IDs.
+        var tcp = value.StartsWith("tcp://", StringComparison.OrdinalIgnoreCase);
+        if (tcp || value.StartsWith("udp://", StringComparison.OrdinalIgnoreCase))
+            value = value[6..];
+
+        if (value.Any(char.IsWhiteSpace) || !TryParseBareIp(value, out var endpoint))
+            return null;
+
+        return tcp
+            ? endpoint with { Transport = DnsTransport.Tcp, Normalized = $"tcp://{FormatHost(endpoint.Host)}:{endpoint.Port}" }
+            : endpoint;
     }
 
     public static string? NormalizeOutbound(string? raw)
@@ -75,7 +91,8 @@ public sealed record DnsEndpoint(
         if (trimmed.Any(char.IsWhiteSpace))
             return false;
 
-        if (!trimmed.Contains("://", StringComparison.Ordinal))
+        var separator = trimmed.IndexOf("://", StringComparison.Ordinal);
+        if (separator < 0)
             return TryParseBareIp(trimmed, out endpoint);
 
         if (!Uri.TryCreate(trimmed, UriKind.Absolute, out var uri) ||
@@ -105,9 +122,20 @@ public sealed record DnsEndpoint(
         if (portValue is < 1 or > ushort.MaxValue)
             return false;
 
-        // Reject explicit :0 which Uri.TryCreate may reject or rewrite on some platforms.
-        if (HasExplicitZeroPort(uri.Authority))
+        // Uri expands abbreviated IPv4 addresses (e.g. https://1.2) and removes empty ports.
+        var authorityText = trimmed.AsSpan(separator + 3);
+        var end = authorityText.IndexOfAny("/?#\\");
+        if (end >= 0)
+            authorityText = authorityText[..end];
+        if (authorityText.IsEmpty || authorityText[^1] == ':' || authorityText.Contains('@'))
             return false;
+        if (uri.HostNameType == UriHostNameType.IPv4)
+        {
+            var colon = authorityText.IndexOf(':');
+            var literal = colon < 0 ? authorityText : authorityText[..colon];
+            if (!literal.Equals(host, StringComparison.Ordinal))
+                return false;
+        }
 
         var port = (ushort)portValue;
         var formattedHost = FormatHost(host);

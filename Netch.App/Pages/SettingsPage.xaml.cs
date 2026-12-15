@@ -1491,7 +1491,7 @@ public sealed partial class SettingsPage : Page
 
     private static ComboBoxItem? FindPresetItem(ComboBox box, string? value) =>
         box.Items.OfType<ComboBoxItem>()
-            .FirstOrDefault(item => item.Tag is string tag && string.Equals(tag, value, StringComparison.OrdinalIgnoreCase));
+            .FirstOrDefault(item => item.Tag is string tag && EndpointPresetHelper.SameValue(tag, value));
 
     private static string RebuildPresetItems(ComboBox box, IReadOnlyList<string> presets, IReadOnlyList<string> customItems, string? selection)
     {
@@ -1546,7 +1546,7 @@ public sealed partial class SettingsPage : Page
         var workingCustom = customItems.ToList();
         var initialTrimmed = (initialValue ?? string.Empty).Trim();
         if (initialTrimmed.Length > 0 &&
-            !presets.Any(p => string.Equals(p.Trim(), initialTrimmed, StringComparison.OrdinalIgnoreCase)))
+            !presets.Any(p => EndpointPresetHelper.SameValue(p.Trim(), initialTrimmed)))
         {
             var (valid, normalized, _) = validate(initialTrimmed);
             if (valid && normalized.Length > 0)
@@ -2016,7 +2016,7 @@ public sealed partial class SettingsPage : Page
                     settings.AioDNS.CustomOtherDns = previous.CustomOther;
                     settings.CustomOutboundDns = previous.CustomOutbound;
                 }) &&
-                !string.Equals(previous.Outbound, settings.OutboundDNS, StringComparison.OrdinalIgnoreCase))
+                !EndpointPresetHelper.SameValue(previous.Outbound, settings.OutboundDNS))
             {
                 DnsUtils.ClearCache();
             }

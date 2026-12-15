@@ -172,6 +172,93 @@ public class AioDnsTests
         CollectionAssert.AreEqual(new[] { IPAddress.Parse("192.0.2.53") }, addresses);
     }
 
+    // Include an unrelated A record first, then the actual address before its CNAME.
+    private static byte[] BuildAliasResponse(byte[] query, bool loop = false)
+    {
+        Assert.IsTrue(DnsWireMessage.TryParseQuestion(query, out _, out _, out var end));
+        var response = query[..end];
+        response[2] = 0x81;
+        response[3] = 0x80;
+        response[7] = 3;
+        response[10] = response[11] = 0;
+        var target = (byte)(end + 21);
+        return [
+            .. response,
+            5, .. "other"u8, 0, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 99,
+            5, .. "alias"u8, 0, 0, 1, 0, 1, 0, 0, 0, 60, 0, 4, 192, 0, 2, 53,
+            0xc0, 12, 0, 5, 0, 1, 0, 0, 0, 60, 0, 2, 0xc0, loop ? (byte)12 : target
+        ];
+    }
+
+    [TestMethod]
+    public async Task OutboundDohFollowsOnlyMatchingAliasesAndRejectsInvalidQuestions()
+    {
+        Assert.IsTrue(DnsEndpoint.TryParse("https://127.0.0.1/dns-query", out var endpoint));
+        Task<IPAddress[]> Resolve(Func<byte[], byte[]> reply) =>
+            DnsUtils.QueryEncryptedDnsAsync("node.test.", AddressFamily.InterNetwork, 3000, endpoint,
+                () => new StubDohHandler(body => new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(reply(body))
+                }));
+
+        CollectionAssert.AreEqual(new[] { IPAddress.Parse("192.0.2.53") }, await Resolve(q => BuildAliasResponse(q)));
+        Assert.IsEmpty(await Resolve(q => BuildAliasResponse(q, loop: true)));
+        Assert.IsEmpty(await Resolve(q =>
+        {
+            q[^1] = 3; // CH instead of IN
+            return BuildSimpleAResponse(q, [192, 0, 2, 99]);
+        }));
+    }
+
+    [TestMethod]
+    public async Task OutboundDohAcceptsCompressedIpv6AnswersForInternationalNames()
+    {
+        Assert.IsTrue(DnsEndpoint.TryParse("https://[::1]:8443/dns-query", out var endpoint));
+        var expected = IPAddress.Parse("2001:db8::53");
+        var addresses = await DnsUtils.QueryEncryptedDnsAsync("例子.测试", AddressFamily.InterNetworkV6, 3000,
+            endpoint, () => new StubDohHandler(query =>
+            {
+                Assert.IsTrue(DnsWireMessage.TryParseQuestion(query, out var name, out var type, out _));
+                Assert.AreEqual("xn--fsqu00a.xn--0zwm56d", name);
+                Assert.AreEqual((ushort)28, type);
+                query[2] = 0x81;
+                query[3] = 0x80;
+                query[7] = 1;
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent([
+                        .. query, 0xc0, 12, 0, 28, 0, 1, 0, 0, 0, 60, 0, 16, .. expected.GetAddressBytes()
+                    ])
+                };
+            }));
+        CollectionAssert.AreEqual(new[] { expected }, addresses);
+    }
+
+    [TestMethod]
+    public async Task OutboundUdpFiltersUnrelatedAnswersAndChecksQuestionClass()
+    {
+        using var server = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(8));
+        async Task<IPAddress[]> Query(bool invalidClass)
+        {
+            var lookup = DnsUtils.LookupAllAsync("localhost", AddressFamily.InterNetwork, 2000,
+                server.Client.LocalEndPoint!.ToString(), useCache: false, ct: timeout.Token);
+            var request = await server.ReceiveAsync(timeout.Token);
+            var reply = BuildAliasResponse(request.Buffer);
+            if (invalidClass)
+            {
+                Assert.IsTrue(DnsWireMessage.TryParseQuestion(reply, out _, out _, out var end));
+                reply[end - 1] = 3;
+            }
+            await server.SendAsync(reply, request.RemoteEndPoint, timeout.Token);
+            return await lookup;
+        }
+
+        CollectionAssert.AreEqual(new[] { IPAddress.Parse("192.0.2.53") }, await Query(false));
+        // Invalid answers fall back to the system resolver for localhost.
+        CollectionAssert.DoesNotContain(await Query(true), IPAddress.Parse("192.0.2.53"));
+    }
+
     [TestMethod]
     public async Task AioDnsServerRoutesChinaUdpWithTcpFallbackAndOtherDohEndToEnd()
     {

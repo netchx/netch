@@ -191,6 +191,38 @@ public class SettingsAndPresetsTests
     }
 
     [TestMethod]
+    public void OutboundDnsPreservesPlainIpv6AndRequiresLiteralEncryptedEndpoints()
+    {
+        Assert.AreEqual("tcp://[::1]:53", DnsEndpoint.NormalizeOutbound("tcp://::1"));
+        Assert.AreEqual("2606:4700:4700::1111", DnsEndpoint.NormalizeOutbound("udp://2606:4700:4700::1111"));
+        Assert.AreEqual("tcp://[fe80::1%12]:5353", DnsEndpoint.NormalizeOutbound("tcp://[fe80::1%12]:5353"));
+        Assert.AreEqual("fe80::1%12", DnsEndpoint.NormalizeOutbound("udp://[fe80::1%12]"));
+        Assert.AreEqual("tls://1.1.1.1:853", DnsEndpoint.NormalizeOutbound("TLS://1.1.1.1"));
+        Assert.AreEqual("https://1.1.1.1:444/DNS?Key=aB", DnsEndpoint.NormalizeOutbound("https://1.1.1.1:444/DNS?Key=aB"));
+        foreach (var invalid in new[] { "tcp://127.0.0.1:", "https://1.1.1.1:/dns-query", "https://1.2/dns-query",
+                     "https://8888/dns-query", "https://127.1:443/path", "tls://8888", "https://dns.example/dns-query" })
+            Assert.IsNull(DnsEndpoint.NormalizeOutbound(invalid), invalid);
+        Assert.IsFalse(DnsEndpoint.TryParse("https://1.2/dns-query", out _));
+    }
+
+    [TestMethod]
+    public void DohPresetsKeepPathAndQueryCaseAcrossReloadAndRemoval()
+    {
+        const string first = "https://192.0.2.1/dns?key=abc";
+        const string second = "https://192.0.2.1/dns?key=ABC";
+        const string third = "https://192.0.2.1/DNS?key=abc";
+        var settings = new Setting { CustomOutboundDns = [first, second, third, first] };
+        Configuration.CheckSetting(settings);
+        var items = settings.CustomOutboundDns;
+        CollectionAssert.AreEqual(new[] { first, second, third }, items);
+        CollectionAssert.AreEqual(new[] { first, second, third }, EndpointPresetHelper.BuildOptions([first], items, second));
+        Assert.IsTrue(EndpointPresetHelper.IsCustomValue(items, [first], third));
+        Assert.IsTrue(EndpointPresetHelper.RemoveCustomValue(items, [first], second));
+        CollectionAssert.AreEqual(new[] { first, third }, items);
+        Assert.IsTrue(EndpointPresetHelper.RecordCustomValue(items, [first], second));
+    }
+
+    [TestMethod]
     public void CheckSettingMigratesAutoUpdateIntervalAndNormalizesCustomLists()
     {
         const string customResolver = "tcp://127.0.0.1:5353";
