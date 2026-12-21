@@ -1,5 +1,9 @@
 name: Dependabot auto-merge
 on:
+  workflow_dispatch:
+  schedule:
+    # Retry after the daily Dependabot run or an unrelated push to v2.
+    - cron: '23 */4 * * *'
   workflow_run:
     workflows: [Netch Build CI]
     types: [completed]
@@ -33,3 +37,45 @@ jobs:
             gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --squash --match-head-commit "$PR_HEAD_SHA" \
               || gh pr merge "$PR_NUMBER" --repo "$GITHUB_REPOSITORY" --auto --squash --match-head-commit "$PR_HEAD_SHA"
           fi
+
+  refresh:
+    needs: auto-merge
+    if: >-
+      !cancelled() && github.ref == 'refs/heads/v2' &&
+      (github.event_name != 'workflow_run' ||
+       needs.auto-merge.result == 'success' ||
+       github.event.workflow_run.event == 'workflow_dispatch' ||
+       github.event.workflow_run.head_branch == 'v2')
+    concurrency: dependabot-refresh-v2
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: read
+      actions: write
+    steps:
+      - name: Refresh one queued Dependabot branch and rerun CI
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          repo="repos/$GITHUB_REPOSITORY"
+          numbers=$(gh api "$repo/pulls?state=open&base=v2&sort=created&direction=asc&per_page=100" --paginate --jq '
+            .[] | select(.user.login == "dependabot[bot]" and .draft == false
+              and .head.repo.id == .base.repo.id and (.head.ref | startswith("dependabot/")))
+            | .number
+          ')
+          for number in $numbers; do
+            branch=$(gh api "$repo/pulls/$number" --jq '
+              select(.state == "open" and .base.ref == "v2" and .auto_merge != null
+                and .mergeable_state == "behind") | .head.ref
+            ')
+            [[ -n "$branch" ]] || continue
+            merged=$(gh api "$repo/merges" -f base="$branch" -f head=v2 --jq .sha)
+            if [[ -n "$merged" ]]; then
+              echo "Updated $branch to $merged"
+              # Pushes made with GITHUB_TOKEN do not start push workflows.
+              gh workflow run codeql.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+              gh workflow run build.yml --repo "$GITHUB_REPOSITORY" --ref "$branch"
+              break
+            fi
+          done
