@@ -1029,11 +1029,9 @@ public class DelayTest
 
     private static ushort AllocateClosedPort()
     {
-        var listener = new TcpListener(IPAddress.Loopback, 0);
-        listener.Start();
-        var port = (ushort)((IPEndPoint)listener.LocalEndpoint).Port;
-        listener.Stop();
-        return port;
+        // Mihomo mixed listeners need the same port on both TCP and UDP.
+        using var lease = MihomoPortAllocator.Reserve(1, 0)[0];
+        return lease.Port;
     }
 
     private static string? FindRepoRoot()

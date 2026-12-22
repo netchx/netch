@@ -398,12 +398,8 @@ public sealed class MihomoRoutesTests
 
     private static ushort AllocateAvailablePort()
     {
-        using var tcp = CreateTcpSocket();
-        tcp.Bind(new IPEndPoint(IPAddress.Loopback, 0));
-        var port = (ushort)((IPEndPoint)tcp.LocalEndPoint!).Port;
-        using var udp = CreateUdpSocket();
-        udp.Bind(new IPEndPoint(IPAddress.Loopback, port));
-        return port;
+        using var lease = MihomoPortAllocator.Reserve(1, 0)[0];
+        return lease.Port;
     }
 
     private static Socket CreateTcpSocket() =>

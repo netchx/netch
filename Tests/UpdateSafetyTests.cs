@@ -194,6 +194,13 @@ public sealed class UpdateSafetyTests
             if (overwriteInPlace)
             {
                 var timestamp = File.GetLastWriteTimeUtc(exe);
+                // Simulate a later reinstall even on runners with a coarse filesystem clock.
+                // The file ID and restored write time stay identical, only change time advances.
+                Assert.IsTrue(SpinWait.SpinUntil(() =>
+                {
+                    File.WriteAllText(replacement, "version");
+                    return File.GetLastWriteTimeUtc(replacement) > timestamp;
+                }, TimeSpan.FromSeconds(2)), "The filesystem clock did not advance.");
                 File.WriteAllText(exe, "version");
                 File.SetLastWriteTimeUtc(exe, timestamp);
             }
