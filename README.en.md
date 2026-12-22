@@ -75,7 +75,7 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 | **TrustTunnel** / **Mieru** / **ShadowQUIC** | ✅ | Mihomo | — |
 | **WireGuard** / **AmneziaWG** | ✅ | Mihomo | sing-box (WireGuard multi-address) |
 | **NaiveProxy** | ❌ | sing-box | Installs `libcronet.dll` with sing-box |
-| **MASQUE** | ✅ | sing-box | Requires stable sing-box `>= 1.15.0` with `masque-client`. Stable 1.14.9 cannot run MASQUE. |
+| **MASQUE** | ✅ | sing-box | Requires stable sing-box `>= 1.15.0` with `masque-client`. Stable 1.14.10 cannot run MASQUE. |
 | **SOCKS5** | ✅ UoT | Direct / Mihomo | sing-box (UoT) |
 | **HTTP / HTTPS** / **SSH** | ❌ | Mihomo | sing-box |
 | **External CLI** (custom command-line node) | Depends on core | Third-party CLI | Direct SOCKS5 output; Web Proxy bridged to HTTP via Mihomo |

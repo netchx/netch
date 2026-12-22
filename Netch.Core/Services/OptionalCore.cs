@@ -10,8 +10,8 @@ public sealed record OptionalCore(string Name, string Version, string Sha256)
 {
     public static readonly OptionalCore Xray = new("Xray-core", "26.11.9",
         "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d");
-    public static readonly OptionalCore Singbox = new("sing-box", "1.14.9",
-        "51fe912f6b357aca1863a747e9e521603c922fdc1557eecbef5f1271186c76f1");
+    public static readonly OptionalCore Singbox = new("sing-box", "1.14.10",
+        "d7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77");
 
     public static OptionalCore? ForServer(Server server)
     {

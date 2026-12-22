@@ -13,6 +13,7 @@ using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch.Enums;
 using Netch.Models;
 using Netch.Servers;
+using Netch.Services;
 using Netch.Utils;
 using CoreKind = Netch.Servers.CoreSelector.CoreKind;
 
@@ -715,6 +716,17 @@ public class CoreConfigAndValidation
         var vless = new VLESSServer { Address = "node.example", Port = 443, Password = Uuid, StreamSecurity = "none", EchConfigList = HysteriaEchConfig, MuxEnabled = false };
         Assert.ThrowsExactly<MessageException>(() => InvokeMihomoBuild(vless));
         Assert.ThrowsExactly<MessageException>(() => InvokeSingboxBuild(vless));
+    }
+
+    [TestMethod]
+    public async Task SingboxTestBinaryMatchesFirstInstallVersionAndHasNaiveRuntime()
+    {
+        var repoRoot = FindRepoRoot();
+        Assert.IsNotNull(repoRoot);
+        var directory = Path.Combine(repoRoot, "Storage", "sing_box");
+        var version = await CoreVersion.ReadAsync(Path.Combine(directory, "sing-box.exe"));
+        Assert.AreEqual(OptionalCore.Singbox.Version, version);
+        Assert.IsTrue(EnvironmentChecker.HasLibcronet(Path.Combine(directory, "libcronet.dll")));
     }
 
     [TestMethod]

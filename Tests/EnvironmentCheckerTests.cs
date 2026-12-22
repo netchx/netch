@@ -354,7 +354,7 @@ public class EnvironmentCheckerTests
         Assert.Contains("libcronet.dll", issue.Detail);
         Assert.Contains("sing-box.exe", issue.Detail);
         Assert.AreEqual(OptionalCore.Singbox, OptionalCore.ForServer(new MASQUEServer()));
-        Assert.IsFalse(CoreVersion.SupportsMasque("1.14.9"));
+        Assert.IsFalse(CoreVersion.SupportsMasque("1.14.10"));
         Assert.IsFalse(CoreVersion.SupportsMasque("1.15.0-alpha.7"));
         Assert.IsTrue(CoreVersion.SupportsMasque("1.15.0"));
         Assert.IsNull(OptionalCore.ForServer(new ExternalCliServer()));

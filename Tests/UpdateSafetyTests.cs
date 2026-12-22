@@ -22,7 +22,7 @@ public sealed class UpdateSafetyTests
     [TestMethod]
     [DataRow("Mihomo Meta v1.19.35 windows amd64 with go1.26.12", "1.19.35", true)]
     [DataRow("Mihomo Meta alpha-1234567 windows amd64 with go1.26.12", "alpha-1234567", false)]
-    [DataRow("sing-box version 1.14.9", "1.14.9", true)]
+    [DataRow("sing-box version 1.14.10", "1.14.10", true)]
     [DataRow("sing-box version 1.15.0-alpha.7", "1.15.0-alpha.7", false)]
     [DataRow("Xray 26.11.9 (Xray, Penetrates Everything.)", "26.11.9", true)]
     [DataRow("Xray 27.1.1-rc.2", "27.1.1-rc.2", false)]
