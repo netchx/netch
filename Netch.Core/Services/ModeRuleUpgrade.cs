@@ -84,7 +84,8 @@ public static class ModeRuleUpgrade
         var originalBranch = settings.ModeBranch;
         var originalScenes = settings.Scenes;
         var originalStartup = settings.StartupSceneId;
-        var sceneReferences = originalScenes?.Select(scene => (Scene: scene, scene.ModeId, scene.ModeIds, scene.HotRuleModeId)).ToArray();
+        var sceneReferences = originalScenes?.Select(scene => (Scene: scene, scene.ModeId, scene.ModeIds, scene.HotRuleModeId,
+            Routes: new Dictionary<string, ModeRouteBinding>(scene.ModeRoutes, StringComparer.OrdinalIgnoreCase))).ToArray();
         UpgradeState? prepared = null;
         UpgradeState committed;
         try
@@ -178,6 +179,7 @@ public static class ModeRuleUpgrade
                     entry.Scene.ModeId = entry.ModeId;
                     entry.Scene.ModeIds = entry.ModeIds;
                     entry.Scene.HotRuleModeId = entry.HotRuleModeId;
+                    entry.Scene.ModeRoutes = entry.Routes;
                 }
             if (prepared != null)
             {

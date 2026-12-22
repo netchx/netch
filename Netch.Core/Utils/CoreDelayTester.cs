@@ -277,69 +277,9 @@ public static class CoreDelayTester
             return built.Count == 0 ? null : buildConfig(built, port, secret);
         }
 
-        var dataDir = Path.Combine(Global.NetchDir, "data");
-        var binDir = Path.Combine(Global.NetchDir, "bin");
-        Directory.CreateDirectory(dataDir);
-        var probeHomeDir = coreKind == CoreSelector.CoreKind.Mihomo
-            ? Path.Combine(dataDir, $"probe-mihomo-{Guid.NewGuid():N}")
-            : null;
-        var configPath = probeHomeDir != null
-            ? Path.Combine(probeHomeDir, "probe.json")
-            : Path.Combine(dataDir, $"probe-{coreKind.ToString().ToLowerInvariant()}-{Guid.NewGuid():N}.json");
-
         var needBisect = false;
-        Process? process = null;
-        try
+        await RunProbeProcessAsync(coreKind, exePath, isCustomCore, configObject, async startResult =>
         {
-            if (probeHomeDir != null)
-                Directory.CreateDirectory(probeHomeDir);
-
-            await using (var fs = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read))
-            {
-                await JsonSerializer.SerializeAsync(fs, configObject, Global.NewCustomJsonSerializerOptions(), ct);
-            }
-
-            var arguments = coreKind switch
-            {
-                CoreSelector.CoreKind.Mihomo => $"-d \"{probeHomeDir}\" -f \"{configPath}\"",
-                CoreSelector.CoreKind.Singbox => $"run --disable-color -c \"{configPath}\"",
-                CoreSelector.CoreKind.Xray => $"run -c \"{configPath}\"",
-                _ => throw new ArgumentOutOfRangeException(nameof(coreKind))
-            };
-
-            var exeDir = Path.GetDirectoryName(exePath);
-            var workingDir = isCustomCore
-                ? (!string.IsNullOrEmpty(exeDir) ? exeDir : (Directory.Exists(binDir) ? binDir : Global.NetchDir))
-                : (Directory.Exists(binDir) ? binDir : (!string.IsNullOrEmpty(exeDir) ? exeDir : Global.NetchDir));
-
-            process = new Process
-            {
-                StartInfo = new ProcessStartInfo
-                {
-                    FileName = exePath,
-                    Arguments = arguments,
-                    WorkingDirectory = workingDir,
-                    CreateNoWindow = true,
-                    UseShellExecute = false,
-                    RedirectStandardOutput = true,
-                    RedirectStandardError = true,
-                    StandardOutputEncoding = Encoding.UTF8,
-                    StandardErrorEncoding = Encoding.UTF8,
-                    WindowStyle = ProcessWindowStyle.Hidden
-                }
-            };
-
-            process.Start();
-            try
-            {
-                Global.Job.AddProcess(process);
-            }
-            catch
-            {
-                // Ignore if the short-lived process already exited.
-            }
-
-            var startResult = await WaitForCoreReadyAsync(coreKind, process, ct);
             if (startResult == CoreStartResult.Failed)
             {
                 needBisect = true;
@@ -376,6 +316,179 @@ public static class CoreDelayTester
 
                 await Task.WhenAll(probeTasks);
             }
+        }, ct);
+
+        if (needBisect)
+        {
+            ct.ThrowIfCancellationRequested();
+            if (validEntries.Count == 1)
+            {
+                onResult(validEntries[0].Server, DelayStatus.Unreachable);
+                return;
+            }
+
+            var mid = validEntries.Count / 2;
+            var left = validEntries.Take(mid).Select(e => (e.Server, e.PrimaryIp)).ToList();
+            var right = validEntries.Skip(mid).Select(e => (e.Server, e.PrimaryIp)).ToList();
+            Log.Information("Bisecting {Core} probe batch ({Count} nodes) after startup failure", coreKind, validEntries.Count);
+            await RunCoreSliceAsync(coreKind, exePath, isCustomCore, left, testUri, timeoutMs, steadySecondRequest, globalConcurrency, onResult, ct);
+            await RunCoreSliceAsync(coreKind, exePath, isCustomCore, right, testUri, timeoutMs, steadySecondRequest, globalConcurrency, onResult, ct);
+        }
+    }
+
+    public sealed record RouteProbeResult(string Summary, int? FrontDelay = null, bool SessionFailed = false,
+        bool CoreFailed = false);
+
+    /// <summary>Only the full route can yield success. A front-only check diagnoses failed chains.</summary>
+    public static async Task<RouteProbeResult> TestRouteAsync(SceneOutbound route, string? corePath, bool udp, CancellationToken ct)
+    {
+        var custom = !string.IsNullOrWhiteSpace(corePath);
+        var executable = custom ? CustomCoreHelper.ResolveExecutablePath(corePath) :
+            GetCoreExecutablePath(CoreSelector.CoreKind.Mihomo);
+        var first = route.Front ?? route.Server;
+        var address = await first.AutoResolveHostnameAsync().WaitAsync(ct);
+        var sessionFailed = false;
+        string? natResult = null;
+
+        void Observe(string line)
+        {
+            if (line.Contains("failed to create session", StringComparison.OrdinalIgnoreCase))
+                Volatile.Write(ref sessionFailed, true);
+        }
+
+        async Task<int> ProbeAsync(SceneOutbound path, bool testUdp)
+        {
+            ct.ThrowIfCancellationRequested();
+            var port = AllocateLoopbackPort();
+            var config = BuildRouteProbe(path, address, port, testUdp);
+            var measured = DelayStatus.Untested;
+            await RunProbeProcessAsync(CoreSelector.CoreKind.Mihomo, executable, custom, config, async status =>
+            {
+                if (status != CoreStartResult.Ready)
+                    return;
+                var proxy = new SocksServer("127.0.0.1", port);
+                if (testUdp)
+                {
+                    var nat = await Socks5ServerTestUtils.DiscoveryNatTypeAsync(proxy, ct);
+                    natResult = $"NAT · {nat.Result}";
+                }
+                else
+                {
+                    measured = await Socks5ServerTestUtils.MeasureHttpAsync(proxy, path.Front == null ? 1 : 2, ct);
+                }
+            }, ct, observe: Observe);
+            return measured;
+        }
+
+        var delay = await ProbeAsync(route, udp);
+        if (natResult != null)
+            return new(natResult);
+        if (DelayStatus.IsValid(delay))
+            return new($"{delay} ms");
+
+        var summary = i18N.Translate(delay == DelayStatus.Timeout ? "Timeout" : "Failed");
+        if (delay == DelayStatus.Untested)
+            return new(summary, CoreFailed: true);
+        var failedSession = Volatile.Read(ref sessionFailed);
+        if (route.Front == null)
+            return new(summary, SessionFailed: failedSession);
+
+        // Never contact the exit directly: it may be reachable only through the front.
+        var frontDelay = await ProbeAsync(new(1, first, null, false), false);
+        return new(summary, frontDelay, failedSession);
+    }
+
+    internal static Dictionary<string, object?> BuildRouteProbe(SceneOutbound route, string firstAddress,
+        ushort port, bool udp)
+    {
+        Dictionary<string, object?>[] proxies = route.Front == null
+            ? [MihomoConfig.BuildProxy(route.Server, firstAddress)]
+            : [MihomoConfig.BuildProxy(route.Front, firstAddress, "front"), MihomoConfig.BuildChainedExit(route.Server, "front")];
+        return new()
+        {
+            ["mode"] = "rule",
+            ["ipv6"] = true,
+            ["listeners"] = new[] { new { name = "probe", type = "socks", listen = "127.0.0.1", port, udp, proxy = "upstream" } },
+            ["proxies"] = proxies,
+            ["rules"] = new[] { "MATCH,REJECT" }
+        };
+    }
+
+    private static async Task RunProbeProcessAsync(CoreSelector.CoreKind coreKind, string exePath, bool isCustomCore,
+        object configObject, Func<CoreStartResult, Task> onStarted, CancellationToken ct, Action<string>? observe = null)
+    {
+        var dataDir = Path.Combine(Global.NetchDir, "data");
+        var binDir = Path.Combine(Global.NetchDir, "bin");
+        Directory.CreateDirectory(dataDir);
+        var probeHomeDir = coreKind == CoreSelector.CoreKind.Mihomo
+            ? Path.Combine(dataDir, $"probe-mihomo-{Guid.NewGuid():N}")
+            : null;
+        var configPath = probeHomeDir != null
+            ? Path.Combine(probeHomeDir, "probe.json")
+            : Path.Combine(dataDir, $"probe-{coreKind.ToString().ToLowerInvariant()}-{Guid.NewGuid():N}.json");
+
+        Process? process = null;
+        try
+        {
+            if (probeHomeDir != null)
+                Directory.CreateDirectory(probeHomeDir);
+
+            var useStdin = coreKind == CoreSelector.CoreKind.Mihomo && !isCustomCore;
+            if (!useStdin)
+            {
+                await using var fs = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read);
+                await JsonSerializer.SerializeAsync(fs, configObject, Global.NewCustomJsonSerializerOptions(), ct);
+            }
+
+            var arguments = coreKind switch
+            {
+                CoreSelector.CoreKind.Mihomo when useStdin => $"-d \"{probeHomeDir}\" -f -",
+                CoreSelector.CoreKind.Mihomo => $"-d \"{probeHomeDir}\" -f \"{configPath}\"",
+                CoreSelector.CoreKind.Singbox => $"run --disable-color -c \"{configPath}\"",
+                CoreSelector.CoreKind.Xray => $"run -c \"{configPath}\"",
+                _ => throw new ArgumentOutOfRangeException(nameof(coreKind))
+            };
+
+            var exeDir = Path.GetDirectoryName(exePath);
+            var workingDir = isCustomCore
+                ? (!string.IsNullOrEmpty(exeDir) ? exeDir : (Directory.Exists(binDir) ? binDir : Global.NetchDir))
+                : (Directory.Exists(binDir) ? binDir : (!string.IsNullOrEmpty(exeDir) ? exeDir : Global.NetchDir));
+
+            process = new Process
+            {
+                StartInfo = new ProcessStartInfo
+                {
+                    FileName = exePath,
+                    Arguments = arguments,
+                    WorkingDirectory = workingDir,
+                    CreateNoWindow = true,
+                    UseShellExecute = false,
+                    RedirectStandardInput = useStdin,
+                    RedirectStandardOutput = true,
+                    RedirectStandardError = true,
+                    StandardOutputEncoding = Encoding.UTF8,
+                    StandardErrorEncoding = Encoding.UTF8,
+                    WindowStyle = ProcessWindowStyle.Hidden
+                }
+            };
+
+            process.Start();
+            try
+            {
+                Global.Job.AddProcess(process);
+            }
+            catch
+            {
+                // Ignore if the short-lived process already exited.
+            }
+
+            if (useStdin)
+            {
+                await using var input = process.StandardInput.BaseStream;
+                await JsonSerializer.SerializeAsync(input, configObject, Global.NewCustomJsonSerializerOptions(), ct);
+            }
+            var startResult = await WaitForCoreReadyAsync(coreKind, process, ct, observe);
+            await onStarted(startResult);
         }
         finally
         {
@@ -415,25 +528,9 @@ public static class CoreDelayTester
             }
         }
 
-        if (needBisect)
-        {
-            ct.ThrowIfCancellationRequested();
-            if (validEntries.Count == 1)
-            {
-                onResult(validEntries[0].Server, DelayStatus.Unreachable);
-                return;
-            }
-
-            var mid = validEntries.Count / 2;
-            var left = validEntries.Take(mid).Select(e => (e.Server, e.PrimaryIp)).ToList();
-            var right = validEntries.Skip(mid).Select(e => (e.Server, e.PrimaryIp)).ToList();
-            Log.Information("Bisecting {Core} probe batch ({Count} nodes) after startup failure", coreKind, validEntries.Count);
-            await RunCoreSliceAsync(coreKind, exePath, isCustomCore, left, testUri, timeoutMs, steadySecondRequest, globalConcurrency, onResult, ct);
-            await RunCoreSliceAsync(coreKind, exePath, isCustomCore, right, testUri, timeoutMs, steadySecondRequest, globalConcurrency, onResult, ct);
-        }
     }
 
-    internal static async Task<CoreStartResult> WaitForCoreReadyAsync(CoreSelector.CoreKind coreKind, Process process, CancellationToken ct)
+    internal static async Task<CoreStartResult> WaitForCoreReadyAsync(CoreSelector.CoreKind coreKind, Process process, CancellationToken ct, Action<string>? observe = null)
     {
         var readyKeyword = coreKind switch
         {
@@ -463,6 +560,7 @@ public static class CoreDelayTester
                 string? line;
                 while ((line = await reader.ReadLineAsync()) != null)
                 {
+                    observe?.Invoke(line);
                     lock (ringLock)
                     {
                         if (ring.Count >= 32)

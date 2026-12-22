@@ -114,22 +114,41 @@ public static class SceneService
         return missing;
     }
 
+    public static IReadOnlyList<SceneRouteGroup> RouteGroups(Scene scene, IReadOnlyList<Mode> modes) =>
+        SceneRouteGroups.Build(scene, modes.Where(m => m.Type == ModeType.ProcessMode)
+            .Select(GetModeId));
+
     public static bool HasValidModes(Scene scene)
     {
         var modes = FindModes(scene, out var requestedCount);
         return requestedCount > 0 && modes.Count == requestedCount;
     }
 
-    public static IReadOnlyDictionary<string, int> CountModeReferences()
+    public static IReadOnlyDictionary<string, int> CountNodeReferences()
     {
-        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        var counts = new Dictionary<string, int>(StringComparer.Ordinal);
         foreach (var scene in Scenes)
-            foreach (var id in scene.GetEffectiveModeIds())
+            foreach (var id in scene.GetReferencedServerIds())
                 counts[id] = counts.GetValueOrDefault(id) + 1;
         return counts;
     }
 
-    public static Server? FindServer(Scene scene) => scene.ServerId.Length == 0
+    public static IReadOnlyDictionary<string, int> CountModeReferences()
+    {
+        var counts = new Dictionary<string, int>(StringComparer.OrdinalIgnoreCase);
+        foreach (var scene in Scenes)
+        {
+            foreach (var id in scene.GetEffectiveModeIds().Union(scene.ModeRoutes.Keys, StringComparer.OrdinalIgnoreCase))
+                counts[id] = counts.GetValueOrDefault(id) + 1;
+        }
+        return counts;
+    }
+
+    public static bool ReferencesMode(Scene scene, string? modeId) =>
+        scene.UsesMode(modeId) ||
+        (!string.IsNullOrWhiteSpace(modeId) && scene.ModeRoutes.ContainsKey(modeId.Trim()));
+
+    public static Server? FindServer(Scene scene) => string.IsNullOrEmpty(scene.ServerId)
         ? null
         : Global.Settings.Server.FirstOrDefault(s => s.Id == scene.ServerId);
 }

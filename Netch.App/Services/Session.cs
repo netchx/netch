@@ -30,6 +30,7 @@ public sealed partial class Session : ObservableObject
     private ulong _lastUploadedBytes;
     private DateTime _startedAt;
     private Scene? _resumeScene;
+    private Task _suspending = Task.CompletedTask;
 
     private Session()
     {
@@ -304,15 +305,17 @@ public sealed partial class Session : ObservableObject
             return;
         }
 
+        bool UsesRoutes() => scene.HasSceneRoutes || SceneService.RouteGroups(scene, modes).Count > 1;
+
         if (prepareOptional)
         {
             var previous = (ActiveScene, State);
-            var originalServer = target.ServerId;
+            var originalRoutes = target.Duplicate(target.Name);
             var originalModes = target.GetEffectiveModeIds();
             var stoppedForInstall = false;
 
             bool SelectionCurrent() =>
-                SceneService.Scenes.Contains(target) && target.ServerId == originalServer &&
+                SceneService.Scenes.Contains(target) && target.HasSameRoutes(originalRoutes) &&
                 ReferenceEquals(SceneService.FindServer(scene), server) &&
                 SceneService.FindModes(scene, out var count).SequenceEqual(modes) && count == requestedCount;
 
@@ -348,7 +351,7 @@ public sealed partial class Session : ObservableObject
                 return stoppedForInstall;
             }
 
-            if (!await PrepareOptionalCoreAsync(server, modes, BeforeDisconnectAsync) || App.IsExiting || IsBusy)
+            if ((!UsesRoutes() && !await PrepareOptionalCoreAsync(server, modes, BeforeDisconnectAsync)) || App.IsExiting || IsBusy)
                 return;
             if (!SelectionCurrent())
             {
@@ -364,6 +367,17 @@ public sealed partial class Session : ObservableObject
                 return;
         }
 
+        SceneRoutePlan? plan = null;
+        if (UsesRoutes())
+        {
+            try { plan = SceneRoutePlan.Build(scene, modes, Global.Settings.Server); }
+            catch (Exception e)
+            {
+                SceneToEdit = target;
+                ErrorMessage = $"{scene.Name} · {e.Message}";
+                return;
+            }
+        }
         if (IsRunning)
             await StopCoreAsync();
 
@@ -372,7 +386,7 @@ public sealed partial class Session : ObservableObject
         State = State.Starting;
         try
         {
-            await MainController.StartAsync(server, modes);
+            await MainController.StartAsync(server, modes, plan);
         }
         catch (Exception e) when (e is not DependencyException)
         {
@@ -410,7 +424,24 @@ public sealed partial class Session : ObservableObject
         TestLatencyAsync(_probeCts.Token).Forget();
         if (modes.Any(mode => mode is not Models.Modes.WebProxyMode.WebProxyMode))
             TestNatAsync(_probeCts.Token).Forget();
-        PingNodeAsync(server, _probeCts.Token).Forget();
+        if (plan == null)
+            PingNodeAsync(server, _probeCts.Token).Forget();
+        else if (MainController.ServerController is Guard core)
+            WatchRoutedCoreAsync(core, _probeCts.Token).Forget();
+    }
+
+    private async Task WatchRoutedCoreAsync(Guard controller, CancellationToken token)
+    {
+        try
+        {
+            await controller.Instance.WaitForExitAsync(token);
+            if (token.IsCancellationRequested || !IsRunning || MainController.ServerController != controller)
+                return;
+            await StopCoreAsync();
+            ErrorMessage = T("Mihomo exited. The scene has stopped.", "Mihomo 已退出，场景已停止。");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+        catch (InvalidOperationException) when (token.IsCancellationRequested) { }
     }
 
     public async Task StopAsync()
@@ -506,7 +537,8 @@ public sealed partial class Session : ObservableObject
         if (_coreReplacement != null)
             throw new InvalidOperationException(Helpers.Ui.T("Wait for the core update to finish.", "请等待核心更新完成。"));
 
-        if (IsRunning && SceneService.FindServer(ActiveScene!)?.Id == server.Id)
+        if (IsRunning && ActiveScene is { } active && active.ResolveRoute(null, true) is { } udp &&
+            udp.ServerId == server.Id && string.IsNullOrEmpty(udp.PreProxyServerId))
         {
             if (_probeCts is { } probes && await TestNatAsync(probes.Token) is { } result)
                 return result;
@@ -689,13 +721,16 @@ public sealed partial class Session : ObservableObject
             case PowerModes.Suspend when IsRunning:
                 Log.Information("OS Suspend, Stop");
                 _resumeScene = ActiveScene;
-                await StopCoreAsync();
+                _suspending = StopCoreAsync();
+                await _suspending;
                 break;
             case PowerModes.Resume when _resumeScene != null:
                 Log.Information("OS Resume, Restart");
                 var scene = _resumeScene;
                 _resumeScene = null;
-                await StartCoreAsync(scene, prepareOptional: true);
+                await _suspending;
+                if (IsIdle && !App.IsExiting && ActiveScene == scene)
+                    await StartCoreAsync(scene, prepareOptional: true);
                 break;
         }
     }

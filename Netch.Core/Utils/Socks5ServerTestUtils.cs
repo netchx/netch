@@ -165,13 +165,19 @@ public static class Socks5ServerTestUtils
 
     public static async Task<int?> HttpConnectAsync(SocksServer socks5, CancellationToken ctx)
     {
+        var delay = await MeasureHttpAsync(socks5, 1, ctx);
+        return DelayStatus.IsValid(delay) ? delay : null;
+    }
+
+    internal static async Task<int> MeasureHttpAsync(SocksServer socks5, int hops, CancellationToken ctx)
+    {
         if (socks5.Port is <= 0 or > ushort.MaxValue)
-            return null;
+            return DelayStatus.Unreachable;
 
         var timeoutMs = Math.Clamp(Global.Settings.DelayTestTimeout, Constants.MinDelayTestTimeout, Constants.MaxDelayTestTimeout);
         var address = await DnsUtils.LookupAsync(socks5.Address, dns: Global.Settings.OutboundDNS).WaitAsync(ctx);
         if (address == null)
-            return null;
+            return DelayStatus.DnsFailed;
 
         if (address.Equals(IPAddress.Any))
             address = IPAddress.Loopback;
@@ -183,16 +189,14 @@ public static class Socks5ServerTestUtils
             ? parsed
             : new Uri(Constants.DefaultDelayTestUrl);
 
-        var delay = await CoreDelayTester.ProbeOverSocks5Async(
+        return await CoreDelayTester.ProbeOverSocks5Async(
             address.ToString(),
             (ushort)socks5.Port,
             socks5.Username,
             socks5.Password,
             testUri,
-            timeoutMs,
+            timeoutMs * hops,
             Global.Settings.DelayTestSteadySecondRequest,
             ctx);
-
-        return DelayStatus.IsValid(delay) ? delay : null;
     }
 }

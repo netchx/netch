@@ -87,7 +87,8 @@ typedef enum _AIO_TYPE {
 	AIO_TRACKUNMATCHED,
 
 	AIO_BEGINRULES,
-	AIO_COMMITRULES
+	AIO_COMMITRULES,
+	AIO_ROUTE
 } AIO_TYPE;
 
 extern atomic<bool> filterLoopback;
@@ -113,10 +114,41 @@ extern shared_mutex configLock;
 
 #include "IpFilter.h"
 
+struct ProcessRoute
+{
+	unsigned int modeId = 0;
+	unsigned short tcpPort = 0;
+	unsigned short udpPort = 0;
+	std::vector<IpCidrRule> bypassIpList;
+	std::vector<IpCidrRule> handleIpList;
+};
+
 struct ProcessRuleEntry
 {
 	wregex regex;
 	string patternUtf8;
+	std::shared_ptr<const ProcessRoute> route{};
+};
+
+struct ProcessRouteMatch
+{
+	std::shared_ptr<const ProcessRoute> route;
+	std::string pattern;
+	bool operator==(const ProcessRouteMatch&) const = default;
+};
+using ProcessRouteMatches = std::vector<ProcessRouteMatch>;
+
+struct NativeRouteDecision
+{
+	unsigned int modeId = 0;
+	unsigned short port = 0;
+	IpFilterDecision ip{};
+	size_t matchIndex = 0;
+
+	const std::string& ProcessRule(const ProcessRouteMatches& matches, const std::string& fallback) const
+	{
+		return modeId ? matches[matchIndex].pattern : fallback;
+	}
 };
 
 enum class RuleOpResult
@@ -127,14 +159,19 @@ enum class RuleOpResult
 };
 
 bool RuleBeginTransaction();
-bool RuleCommitTransaction();
+bool RuleCommitTransaction(bool& changed);
 void RuleResetTransaction();
+void RuleMarkTransactionFailed();
 RuleOpResult RuleClearNames();
 RuleOpResult RuleAddBypassName(const wchar_t* value);
 RuleOpResult RuleAddHandleName(const wchar_t* value);
 RuleOpResult RuleClearIps();
 RuleOpResult RuleAddBypassIp(const wchar_t* value);
 RuleOpResult RuleAddHandleIp(const wchar_t* value);
+RuleOpResult RuleStartRoute(unsigned int modeId, unsigned short tcpPort, unsigned short udpPort);
+
+NativeRouteDecision SelectProcessRoute(const ProcessRouteMatches& routes,
+	const sockaddr* target, bool udp);
 
 extern atomic<bool> trackConnections;
 extern atomic<bool> trackUnmatched;

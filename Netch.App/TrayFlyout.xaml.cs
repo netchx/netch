@@ -193,7 +193,9 @@ public sealed partial class TrayFlyout : Window, INotifyPropertyChanged
             return progress ?? scene.Name;
 
         var server = SceneService.FindServer(scene);
-        return server == null ? scene.Name : $"{scene.Name} · {Format.NodeName(server)}";
+        if (server == null) return scene.Name;
+        var groups = SceneService.RouteGroups(scene, SceneService.FindModes(scene));
+        return $"{scene.Name} · {SceneCard.FormatNodeSummary(scene, Format.NodeName(server), groups.Count)}";
     }
 
     public string DisconnectLabel() => Ui.T("Disconnect", "断开");

@@ -162,9 +162,10 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
         var modes = SceneService.FindModes(scene);
         var server = SceneService.FindServer(scene);
+        var nodeName = server == null ? "—" : Format.NodeName(server);
         return string.Join(" · ",
             modes.Count == 0 ? "—" : Format.ModeTypesSummary(modes, longName: modes.Count == 1),
-            server == null ? "—" : Format.NodeName(server),
+            SceneCard.FormatNodeSummary(scene, nodeName, SceneService.RouteGroups(scene, modes).Count),
             i18N.TranslateFormat("Running for {0}", Format.Elapsed(elapsed)));
     }
 
@@ -359,6 +360,11 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
         var dialog = new SceneEditorDialog(scene, changeNode);
         dialog.PrimaryButtonClick += async (_, args) =>
         {
+            if (dialog.AcceptSubpage())
+            {
+                args.Cancel = true;
+                return;
+            }
             var deferral = args.GetDeferral();
             try
             {
@@ -372,8 +378,21 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
                 var apply = dialog.ViewModel.CaptureEdits();
                 var draft = scene == null ? new Scene() : new Scene { Id = scene.Id, LastUsed = scene.LastUsed, HotRuleModeId = scene.HotRuleModeId };
                 apply(draft);
+                if (draft.HasSceneRoutes || dialog.ViewModel.Groups.Count > 1)
+                {
+                    try
+                    {
+                        SceneRoutePlan.Build(draft, dialog.ViewModel.SelectedModes.Select(o => o.Mode).ToArray(), Global.Settings.Server);
+                    }
+                    catch (MessageException problem)
+                    {
+                        args.Cancel = true;
+                        dialog.ShowSaveError(problem.Message);
+                        return;
+                    }
+                }
                 if (scene != null && Session.IsRunning && Session.ActiveScene == scene &&
-                    (scene.ServerId != draft.ServerId ||
+                    (!scene.HasSameRoutes(draft) ||
                      !scene.GetEffectiveModeIds().SequenceEqual(draft.GetEffectiveModeIds(), StringComparer.OrdinalIgnoreCase)))
                 {
                     // Close the editor before opening an installation or unsaved-rules dialog.

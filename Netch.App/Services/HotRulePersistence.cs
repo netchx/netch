@@ -125,6 +125,9 @@ internal static class HotRulePersistence
         var shouldSwitchScene = activeScene != null && activeScene.UsesMode(oldId);
         var previousModeIds = activeScene?.GetEffectiveModeIds().ToArray();
         var previousOverlayId = activeScene?.HotRuleModeId;
+        var previousModeRoutes = activeScene == null
+            ? null
+            : new Dictionary<string, ModeRouteBinding>(activeScene.ModeRoutes, StringComparer.OrdinalIgnoreCase);
 
         Directory.CreateDirectory(Path.GetDirectoryName(copy.FullName)!);
         copy.WriteFile();
@@ -142,6 +145,8 @@ internal static class HotRulePersistence
                 {
                     activeScene.SetModeIds(previousModeIds);
                     activeScene.HotRuleModeId = previousOverlayId;
+                    if (previousModeRoutes != null)
+                        activeScene.ModeRoutes = previousModeRoutes;
                 }
                 File.Delete(copy.FullName);
                 throw;
@@ -168,10 +173,14 @@ internal static class HotRulePersistence
         var oldId = SceneService.GetModeId(source);
         var newId = SceneService.GetModeId(upgraded);
         var affectedScenes = SceneService.Scenes
-            .Where(s => s.UsesMode(oldId))
+            .Where(s => SceneService.ReferencesMode(s, oldId))
             .ToArray();
         var snapshots = affectedScenes
-            .Select(s => (Scene: s, ModeIds: s.GetEffectiveModeIds().ToArray(), HotRuleModeId: s.HotRuleModeId))
+            .Select(s => (
+                Scene: s,
+                ModeIds: s.GetEffectiveModeIds().ToArray(),
+                HotRuleModeId: s.HotRuleModeId,
+                ModeRoutes: new Dictionary<string, ModeRouteBinding>(s.ModeRoutes, StringComparer.OrdinalIgnoreCase)))
             .ToArray();
 
         Directory.CreateDirectory(Path.GetDirectoryName(upgraded.FullName)!);
@@ -191,6 +200,7 @@ internal static class HotRulePersistence
                 {
                     snapshot.Scene.SetModeIds(snapshot.ModeIds);
                     snapshot.Scene.HotRuleModeId = snapshot.HotRuleModeId;
+                    snapshot.Scene.ModeRoutes = snapshot.ModeRoutes;
                 }
                 File.Delete(upgraded.FullName);
                 throw;

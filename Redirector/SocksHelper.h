@@ -14,6 +14,7 @@ namespace SocksHelper
 	typedef class TCP
 	{
 	public:
+		explicit TCP(unsigned short port = 0);
 		~TCP();
 
 		bool Connect(PSOCKADDR_IN6 target);
@@ -22,6 +23,7 @@ namespace SocksHelper
 		std::atomic<SOCKET> tcpSocket{ INVALID_SOCKET };
 
 	private:
+		unsigned short routePort_ = 0;
 		std::mutex ioLock_;
 	} *PTCP;
 
@@ -31,6 +33,7 @@ namespace SocksHelper
 		using PacketCallback = std::function<void(const SOCKADDR_IN6& remote, const char* payload, int length)>;
 		using CloseCallback = std::function<void()>;
 
+		explicit UDP(unsigned short port = 0);
 		~UDP();
 
 		void Stop();
@@ -83,6 +86,7 @@ namespace SocksHelper
 		std::atomic<bool> closeNotified_{ false };
 		std::unique_ptr<CtrlRecvOp> ctrlOp_;
 		std::unique_ptr<UdpRecvOp> recvOp_;
+		unsigned short routePort_ = 0;
 	} *PUDP;
 };
 

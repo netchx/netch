@@ -30,6 +30,15 @@ public static class MainController
     public static IReadOnlyList<IModeController> ModeControllers { get; private set; } = Array.Empty<IModeController>();
 
     private static readonly AsyncSemaphore Lock = new(1);
+    private static IReadOnlyDictionary<int, string> _routeLabels = new Dictionary<int, string>();
+    private static IReadOnlyDictionary<int, string> _modeLabels = new Dictionary<int, string>();
+
+    public static (string Mode, string Route) GetRouteLabels(int modeId, int routePort) =>
+        (modeId == int.MaxValue ? i18N.Translate("Scene rules") : _modeLabels.GetValueOrDefault(modeId, string.Empty),
+            routePort == 0 && modeId > 0 ? i18N.Translate("Direct") : _routeLabels.GetValueOrDefault(routePort, string.Empty));
+
+    private static string NodeLabel(Server node) =>
+        string.IsNullOrWhiteSpace(node.Remarks) ? node.Address : node.Remarks;
 
     [OverloadResolutionPriority(1)]
     public static void EnsureUdpCompatibility(Server server, Mode? mode) =>
@@ -45,7 +54,7 @@ public static class MainController
             ServerHelper.GetDisplayName(server.ConfigType)));
     }
 
-    private static bool ServerSupportsUdp(Server server) => server.ProtoExtra.Udp != false &&
+    internal static bool ServerSupportsUdp(Server server) => server.ProtoExtra.Udp != false &&
         server.ConfigType switch
         {
             EConfigType.HTTP or EConfigType.SSH or EConfigType.Naive => false,
@@ -69,7 +78,9 @@ public static class MainController
     public static Task StartAsync(Server server, Mode? mode = null) =>
         StartAsync(server, mode == null ? Array.Empty<Mode>() : [mode]);
 
-    public static async Task StartAsync(Server server, IReadOnlyList<Mode> modes)
+    public static Task StartAsync(Server server, IReadOnlyList<Mode> modes) => StartAsync(server, modes, null);
+
+    public static async Task StartAsync(Server server, IReadOnlyList<Mode> modes, SceneRoutePlan? plan)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(modes);
@@ -79,7 +90,7 @@ public static class MainController
         ModeComposition? composition = null;
         if (modes.Count > 0)
         {
-            composition = ModeComposer.Compose(modes);
+            composition = ModeComposer.Compose(modes, independentProcessRoutes: plan != null);
             foreach (var warning in composition.Warnings)
                 Log.Warning("Mode composition warning: {Warning}", warning);
         }
@@ -94,10 +105,11 @@ public static class MainController
                 ? "Null"
                 : string.Join(" + ", effectiveModes.Select(m => $"[{(int)m.Type}]{m.i18NRemark}")));
 
-        EnsureUdpCompatibility(server, effectiveModes);
-        EnvironmentChecker.EnsureReady(server, effectiveModes);
+        if (plan == null)
+            EnsureUdpCompatibility(server, effectiveModes);
+        EnvironmentChecker.EnsureReady(plan?.Outbounds.FirstOrDefault()?.Server ?? server, effectiveModes);
 
-        if (await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS) == null)
+        if (plan == null && await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS) == null)
             throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
 
         // TODO Disable NAT Type Test setting
@@ -122,7 +134,20 @@ public static class MainController
 
             //如果是 Socks5 服务器且没有密码
             //或者如果是 Socks5 服务器，且模式控制器支持 Socks5（且不需要本地 HTTP 混合端口）则直接使用该服务器
-            if (!requireLocalHttp && Server is SocksServer socks5 && socks5.ProtoExtra.Uot != true &&
+            MihomoController? routedCore = null;
+            if (plan != null)
+            {
+                routedCore = new MihomoController(plan.CorePath);
+                ServerController = routedCore;
+                AppEvents.ReportStatus(i18N.TranslateFormat("Starting {0}", routedCore.Name));
+                Socks5Server = await routedCore.StartRoutesAsync(plan);
+                _modeLabels = plan.Processes.ToDictionary(p => p.ModeId, p => p.Mode.i18NRemark);
+                _routeLabels = plan.Outbounds.ToDictionary(o => (int)routedCore.RoutePorts[o.Id],
+                    o => o.Front == null ? NodeLabel(o.Server) : $"{NodeLabel(o.Front)} → {NodeLabel(o.Server)}");
+                StatusPortInfoText.Socks5Port = (ushort)Socks5Server.Port;
+                StatusPortInfoText.UpdateShareLan();
+            }
+            else if (!requireLocalHttp && Server is SocksServer socks5 && socks5.ProtoExtra.Uot != true &&
                 socks5.ProtoExtra.TcpFastOpen != true && socks5.ProtoExtra.MultiPathTcp != true &&
                 CustomCoreHelper.ResolveForServer(Server) == null &&
                 (!socks5.Auth() || allSupportSocks5Auth))
@@ -153,6 +178,13 @@ public static class MainController
                 foreach (var effectiveMode in effectiveModes)
                 {
                     var controller = ModeService.GetModeControllerByType(effectiveMode.Type, out var modePort, out var portName);
+                    if (plan != null && routedCore != null)
+                    {
+                        if (controller is NFController nf)
+                            nf.ConfigureRoutes(plan, routedCore.RoutePorts);
+                        if (controller is TUNController tun)
+                            tun.FirstHops = routedCore.FirstHops;
+                    }
                     startedControllers.Add(controller);
                     ModeControllers = startedControllers.ToArray();
                     ModeController ??= controller;
@@ -261,6 +293,8 @@ public static class MainController
         SourceModes = Array.Empty<Mode>();
         Mode = null;
         ServerController = null;
+        _routeLabels = new Dictionary<int, string>();
+        _modeLabels = new Dictionary<int, string>();
         Socks5Server = null;
         Server = null;
 

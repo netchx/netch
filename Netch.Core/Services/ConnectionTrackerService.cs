@@ -57,6 +57,7 @@ public sealed class ConnectionTrackerService
     private readonly object _stateLock = new();
     private readonly object _pollExecLock = new();
     private readonly Dictionary<ulong, (ulong Up, ulong Down)> _prevBytesByConnId = new();
+    private readonly Dictionary<ulong, RouteLabelCacheEntry> _routeLabelCache = new();
     private readonly Dictionary<(uint Pid, string Protocol, string RemoteIp, ushort RemotePort, ushort LocalPort), DateTimeOffset> _recentNativeClosed = new();
     private readonly Dictionary<(uint Pid, string Protocol, string RemoteIp, ushort RemotePort, ushort LocalPort), DateTimeOffset> _recentNativeEvents = new();
     private readonly List<ProcessConnectionEvent> _events = new();
@@ -438,6 +439,12 @@ public sealed class ConnectionTrackerService
                 return false;
             }
 
+            if (kind == HotRuleKind.HandleProcess && _nfController?.CanHandleNewProcess(normalizedPattern) == false)
+            {
+                errorMessage = i18N.Translate("The default route cannot relay UDP for new processes. Choose a UDP route first.");
+                return false;
+            }
+
             if (!NFController.CheckRules([normalizedPattern], out _))
             {
                 errorMessage = NFController.GenerateInvalidRulesMessage([normalizedPattern]);
@@ -482,8 +489,8 @@ public sealed class ConnectionTrackerService
 
     public void CommitSavedBaseMode(Redirector updatedBaseMode)
     {
+        _nfController?.CommitBaseModeUpdate(updatedBaseMode, PendingHotRules.Entries);
         PendingHotRules.Clear();
-        _nfController?.CommitBaseModeUpdate(updatedBaseMode);
         HotReloadActiveController();
         StateChanged?.Invoke();
     }
@@ -497,7 +504,7 @@ public sealed class ConnectionTrackerService
         {
             _nativeActiveConnections = active.ToArray();
             _nativeClosedConnections = closed.ToArray();
-            MergeAndComputeSpeedsLocked(elapsedSeconds, DateTimeOffset.UtcNow);
+            MergeAndComputeSpeedsLocked(elapsedSeconds, DateTimeOffset.UtcNow, pruneRouteLabelCache: true);
         }
     }
 
@@ -534,6 +541,7 @@ public sealed class ConnectionTrackerService
                 else
                     _lastAssignedSeq = ev.Seq;
 
+                ApplyRouteLabelsLocked(ev);
                 _recentNativeEvents[NormalizeFlowTuple(ev.Pid, ev.Protocol, ev.RemoteIp, ev.RemotePort, ev.LocalPort)] = nowUtc;
             }
 
@@ -922,7 +930,7 @@ public sealed class ConnectionTrackerService
             if (shouldNotifyConnections)
             {
                 lock (_stateLock)
-                    MergeAndComputeSpeedsLocked(dt, now);
+                    MergeAndComputeSpeedsLocked(dt, now, pruneRouteLabelCache: pollNative);
             }
         }
 
@@ -933,8 +941,9 @@ public sealed class ConnectionTrackerService
             EventsAppended?.Invoke(appended);
     }
 
-    private void MergeAndComputeSpeedsLocked(double elapsedSeconds, DateTimeOffset nowUtc)
+    private void MergeAndComputeSpeedsLocked(double elapsedSeconds, DateTimeOffset nowUtc, bool pruneRouteLabelCache = false)
     {
+        ApplyNativeSnapshotRouteLabelsLocked(pruneRouteLabelCache);
         PruneRecentNativeClosedLocked(nowUtc);
         // Native closed rows arrive newest first; apply recent transitions in chronological order.
         for (var i = _nativeClosedConnections.Length - 1; i >= 0; i--)
@@ -1016,6 +1025,82 @@ public sealed class ConnectionTrackerService
         foreach (var conn in _nativeActiveConnections)
             keys.Add(NormalizeFlowTuple(conn.Pid, conn.Protocol, conn.RemoteIp, conn.RemotePort, conn.LocalPort));
         return keys;
+    }
+
+    private void ApplyNativeSnapshotRouteLabelsLocked(bool pruneRouteLabelCache)
+    {
+        var seenIds = new HashSet<ulong>(_nativeActiveConnections.Length + _nativeClosedConnections.Length);
+        foreach (var conn in _nativeActiveConnections)
+            ApplyNativeSnapshotRouteLabelsLocked(conn, seenIds);
+
+        foreach (var conn in _nativeClosedConnections)
+            ApplyNativeSnapshotRouteLabelsLocked(conn, seenIds);
+
+        if (pruneRouteLabelCache)
+        {
+            foreach (var id in _routeLabelCache.Keys.Where(id => !seenIds.Contains(id)).ToArray())
+                _routeLabelCache.Remove(id);
+        }
+    }
+
+    private void ApplyNativeSnapshotRouteLabelsLocked(ProcessConnectionSnapshot conn, HashSet<ulong> seenIds)
+    {
+        seenIds.Add(conn.Id);
+        if (conn.ModeId == 0)
+        {
+            conn.ModeLabel = string.Empty;
+            conn.RouteLabel = string.Empty;
+            return;
+        }
+
+        if (conn.Id != 0 &&
+            _routeLabelCache.TryGetValue(conn.Id, out var cached) &&
+            cached.ModeId == conn.ModeId &&
+            cached.RoutePort == conn.RoutePort)
+        {
+            conn.ModeLabel = cached.ModeLabel;
+            conn.RouteLabel = cached.RouteLabel;
+            return;
+        }
+
+        var labels = ResolveRouteLabels(conn.ModeId, conn.RoutePort);
+        conn.ModeLabel = labels.ModeLabel;
+        conn.RouteLabel = labels.RouteLabel;
+        if (conn.Id != 0)
+            _routeLabelCache[conn.Id] = new RouteLabelCacheEntry(conn.ModeId, conn.RoutePort, labels.ModeLabel, labels.RouteLabel);
+    }
+
+    private void ApplyRouteLabelsLocked(ProcessConnectionEvent ev)
+    {
+        if (ev.ModeId == 0)
+        {
+            ev.ModeLabel = string.Empty;
+            ev.RouteLabel = string.Empty;
+            return;
+        }
+
+        if (ev.ConnectionId != 0 &&
+            _routeLabelCache.TryGetValue(ev.ConnectionId, out var cached) &&
+            cached.ModeId == ev.ModeId &&
+            cached.RoutePort == ev.RoutePort)
+        {
+            ev.ModeLabel = cached.ModeLabel;
+            ev.RouteLabel = cached.RouteLabel;
+            return;
+        }
+
+        var labels = ResolveRouteLabels(ev.ModeId, ev.RoutePort);
+        ev.ModeLabel = labels.ModeLabel;
+        ev.RouteLabel = labels.RouteLabel;
+    }
+
+    private static (string ModeLabel, string RouteLabel) ResolveRouteLabels(uint modeId, ushort routePort)
+    {
+        if (modeId == 0)
+            return (string.Empty, string.Empty);
+
+        var (mode, route) = MainController.GetRouteLabels(unchecked((int)modeId), routePort);
+        return (mode, route);
     }
 
     private void PruneRecentNativeClosedLocked(DateTimeOffset nowUtc)
@@ -1128,6 +1213,8 @@ public sealed class ConnectionTrackerService
         conn.Endpoint.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         conn.MatchedRule.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         conn.RuleSource.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        conn.ModeLabel.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        conn.RouteLabel.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         conn.Pid.ToString().Contains(term, StringComparison.OrdinalIgnoreCase);
 
     private static bool MatchesRouteGroup(ProcessConnectionSnapshot conn, string? routeFilter) =>
@@ -1162,6 +1249,8 @@ public sealed class ConnectionTrackerService
         ev.Endpoint.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         ev.MatchedRule.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         ev.RuleSource.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        ev.ModeLabel.Contains(term, StringComparison.OrdinalIgnoreCase) ||
+        ev.RouteLabel.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         ev.Detail.Contains(term, StringComparison.OrdinalIgnoreCase) ||
         ev.Pid.ToString().Contains(term, StringComparison.OrdinalIgnoreCase);
 
@@ -1172,14 +1261,22 @@ public sealed class ConnectionTrackerService
         regex.IsMatch(ev.ProcessPath) ||
         regex.IsMatch(ev.Endpoint) ||
         regex.IsMatch(ev.MatchedRule) ||
+        regex.IsMatch(ev.ModeLabel) ||
+        regex.IsMatch(ev.RouteLabel) ||
         regex.IsMatch(ev.Detail);
 
     private static bool IsSameConsecutiveEvent(ProcessConnectionEvent a, ProcessConnectionEvent b) =>
         a.Pid == b.Pid &&
         a.RemotePort == b.RemotePort &&
+        a.ModeId == b.ModeId &&
+        a.RoutePort == b.RoutePort &&
         string.Equals(a.Action, b.Action, StringComparison.Ordinal) &&
         string.Equals(a.Protocol, b.Protocol, StringComparison.Ordinal) &&
         string.Equals(a.RemoteIp, b.RemoteIp, StringComparison.Ordinal) &&
         string.Equals(a.MatchedRule, b.MatchedRule, StringComparison.Ordinal) &&
+        string.Equals(a.ModeLabel, b.ModeLabel, StringComparison.Ordinal) &&
+        string.Equals(a.RouteLabel, b.RouteLabel, StringComparison.Ordinal) &&
         string.Equals(a.ProcessName, b.ProcessName, StringComparison.Ordinal);
+
+    private readonly record struct RouteLabelCacheEntry(uint ModeId, ushort RoutePort, string ModeLabel, string RouteLabel);
 }

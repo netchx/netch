@@ -28,6 +28,8 @@ public sealed class ConnectionRowVm : INotifyPropertyChanged
     private string _pidSubtitle = string.Empty;
     private string _protocol = string.Empty;
     private string _endpoint = string.Empty;
+    private string _routeDisplay = string.Empty;
+    private Visibility _routeVisibility = Visibility.Collapsed;
     private string _ruleDisplay = string.Empty;
     private string _uploadRateDisplay = string.Empty;
     private string _downloadRateDisplay = string.Empty;
@@ -69,6 +71,18 @@ public sealed class ConnectionRowVm : INotifyPropertyChanged
         private set => SetField(ref _endpoint, value);
     }
 
+    public string RouteDisplay
+    {
+        get => _routeDisplay;
+        private set => SetField(ref _routeDisplay, value);
+    }
+
+    public Visibility RouteVisibility
+    {
+        get => _routeVisibility;
+        private set => SetField(ref _routeVisibility, value);
+    }
+
     public string RuleDisplay
     {
         get => _ruleDisplay;
@@ -107,6 +121,8 @@ public sealed class ConnectionRowVm : INotifyPropertyChanged
         PidSubtitle = snapshot.Pid == 0 ? string.Empty : $"PID {snapshot.Pid}";
         Protocol = snapshot.Protocol;
         Endpoint = snapshot.Endpoint;
+        RouteDisplay = FormatRouteSummary(snapshot);
+        RouteVisibility = string.IsNullOrEmpty(RouteDisplay) ? Visibility.Collapsed : Visibility.Visible;
         RuleDisplay = FormatRuleDisplay(snapshot);
         UploadRateDisplay = snapshot.IsActive ? FormatSingleSpeed(snapshot.UpSpeedBps) : "-";
         DownloadRateDisplay = snapshot.IsActive ? FormatSingleSpeed(snapshot.DownSpeedBps) : "-";
@@ -114,13 +130,76 @@ public sealed class ConnectionRowVm : INotifyPropertyChanged
         DurationDisplay = snapshot.IsActive ? Format.Elapsed(snapshot.Duration) : snapshot.State;
     }
 
-    internal static string FormatRuleDisplay(ProcessConnectionSnapshot snapshot) => snapshot.IsDirect
+    internal static string FormatModeDisplay(ProcessConnectionSnapshot snapshot) =>
+        FormatModeDisplay(snapshot.ModeId, snapshot.ModeLabel);
+
+    internal static string FormatModeDisplay(ProcessConnectionEvent ev) =>
+        FormatModeDisplay(ev.ModeId, ev.ModeLabel);
+
+    internal static string FormatRouteDisplay(ProcessConnectionSnapshot snapshot) =>
+        FormatRouteDisplay(snapshot.ModeId, snapshot.RoutePort, snapshot.RouteLabel);
+
+    internal static string FormatRouteDisplay(ProcessConnectionEvent ev) =>
+        FormatRouteDisplay(ev.ModeId, ev.RoutePort, ev.RouteLabel);
+
+    internal static string FormatRouteSummary(ProcessConnectionSnapshot snapshot) =>
+        FormatRouteSummary(snapshot.ModeId, snapshot.RoutePort, snapshot.ModeLabel, snapshot.RouteLabel);
+
+    internal static string FormatRouteSummary(ProcessConnectionEvent ev) =>
+        FormatRouteSummary(ev.ModeId, ev.RoutePort, ev.ModeLabel, ev.RouteLabel);
+
+    internal static string FormatRuleDisplay(ProcessConnectionSnapshot snapshot) => snapshot.IsEtwDirect
         ? T("Direct", "直连")
         : string.IsNullOrEmpty(snapshot.MatchedRule)
             ? snapshot.RuleSource
             : string.IsNullOrEmpty(snapshot.RuleSource)
                 ? snapshot.MatchedRule
                 : $"{snapshot.MatchedRule} · {snapshot.RuleSource}";
+
+    internal static string FormatRuleDisplay(ProcessConnectionEvent ev) =>
+        string.IsNullOrEmpty(ev.MatchedRule)
+            ? ev.RuleSource
+            : string.IsNullOrEmpty(ev.RuleSource)
+                ? ev.MatchedRule
+                : $"{ev.MatchedRule} · {ev.RuleSource}";
+
+    internal static string FormatRouteRuleSortKey(ProcessConnectionSnapshot snapshot)
+    {
+        var route = FormatRouteSummary(snapshot);
+        var rule = FormatRuleDisplay(snapshot);
+        if (string.IsNullOrEmpty(route))
+            return rule;
+        if (string.IsNullOrEmpty(rule))
+            return route;
+        return $"{route} · {rule}";
+    }
+
+    private static string FormatModeDisplay(uint modeId, string modeLabel) =>
+        modeId == 0
+            ? string.Empty
+            : string.IsNullOrWhiteSpace(modeLabel) ? $"#{modeId}" : modeLabel;
+
+    private static string FormatRouteDisplay(uint modeId, ushort routePort, string routeLabel)
+    {
+        if (modeId == 0)
+            return string.Empty;
+
+        if (routePort == 0)
+            return string.IsNullOrWhiteSpace(routeLabel) ? T("Direct", "直连") : routeLabel;
+
+        return string.IsNullOrWhiteSpace(routeLabel) ? $":{routePort}" : routeLabel;
+    }
+
+    private static string FormatRouteSummary(uint modeId, ushort routePort, string modeLabel, string routeLabel)
+    {
+        var mode = FormatModeDisplay(modeId, modeLabel);
+        var route = FormatRouteDisplay(modeId, routePort, routeLabel);
+        if (string.IsNullOrEmpty(mode))
+            return route;
+        if (string.IsNullOrEmpty(route) || string.Equals(mode, route, StringComparison.Ordinal))
+            return mode;
+        return $"{mode} · {route}";
+    }
 
     private void SetField<T>(ref T field, T value, [CallerMemberName] string? propertyName = null)
     {
@@ -179,11 +258,9 @@ public sealed class ConnectionLogRowVm : INotifyPropertyChanged
     public string Protocol { get; }
     public string ProcessDisplay { get; }
     public string Endpoint { get; }
-    public string RuleDisplay => string.IsNullOrEmpty(Event.MatchedRule)
-        ? Event.RuleSource
-        : string.IsNullOrEmpty(Event.RuleSource)
-            ? Event.MatchedRule
-            : $"{Event.MatchedRule} · {Event.RuleSource}";
+    public string RouteDisplay => ConnectionRowVm.FormatRouteSummary(Event);
+    public Visibility RouteVisibility => string.IsNullOrEmpty(RouteDisplay) ? Visibility.Collapsed : Visibility.Visible;
+    public string RuleDisplay => ConnectionRowVm.FormatRuleDisplay(Event);
 
     public string RepeatText
     {
@@ -199,10 +276,19 @@ public sealed class ConnectionLogRowVm : INotifyPropertyChanged
 
     public void MergeRepeat(ProcessConnectionEvent latest)
     {
-        var sourceChanged = Event.RuleSource != latest.RuleSource;
+        var displayChanged = Event.RuleSource != latest.RuleSource ||
+                             Event.MatchedRule != latest.MatchedRule ||
+                             Event.ModeId != latest.ModeId ||
+                             Event.RoutePort != latest.RoutePort ||
+                             Event.ModeLabel != latest.ModeLabel ||
+                             Event.RouteLabel != latest.RouteLabel;
         Event = latest;
-        if (sourceChanged)
+        if (displayChanged)
+        {
             PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RuleDisplay)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RouteDisplay)));
+            PropertyChanged?.Invoke(this, new PropertyChangedEventArgs(nameof(RouteVisibility)));
+        }
         Count++;
         SeqText = $"#{latest.Seq}";
         TimeText = latest.TimestampLocal.ToString("HH:mm:ss.fff");
@@ -441,7 +527,7 @@ public sealed partial class ConnectionsPage : Page
                 RefreshConnections();
         };
 
-        _connSearchBox = Input(T("Filter process, IP, rule, PID", "筛选进程、IP、规则、PID"), search: true);
+        _connSearchBox = Input(T("Filter process, IP, mode, route, rule, PID", "筛选进程、IP、模式、线路、规则、PID"), search: true);
         _connSearchBox.TextChanged += (_, _) => RefreshConnections();
 
         _pauseBtn = Button(T("Pause", "暂停"), TogglePause, glyph: Icons.Pause);
@@ -550,7 +636,7 @@ public sealed partial class ConnectionsPage : Page
         _logActionCloseBtn = MakeCompactTabButton(T("Close", "关闭"), () => SetLogActionFilter("CLOSE"));
         _logActionErrorBtn = MakeCompactTabButton(T("Error", "错误"), () => SetLogActionFilter("ERROR"));
 
-        _logSearchBox = Input(T("Filter IP, process, rule, detail", "筛选 IP、进程、规则、详情"), search: true);
+        _logSearchBox = Input(T("Filter IP, process, mode, route, rule, detail", "筛选 IP、进程、模式、线路、规则、详情"), search: true);
         _logSearchBox.TextChanged += (_, _) => UpdateLogFilter();
 
         _logRegexToggle = new ToggleButton
@@ -849,9 +935,9 @@ public sealed partial class ConnectionsPage : Page
             var tip =
                 $"↑ {Format.Bytes(_tracker.TotalUpBytes)} ({Format.Rate(_tracker.TotalUpSpeedBps)})\n" +
                 $"↓ {Format.Bytes(_tracker.TotalDownBytes)} ({Format.Rate(_tracker.TotalDownSpeedBps)})";
-            if (_tracker.TrackUnmatched)
+            if (_tracker.TrackUnmatched || _tracker.DirectUpSpeedBps != 0 || _tracker.DirectDownSpeedBps != 0)
             {
-                tip += "\n" + TF("Direct (ETW): ↑ {0} · ↓ {1}", "直连 (ETW)：↑ {0} · ↓ {1}",
+                tip += "\n" + TF("Direct: ↑ {0} · ↓ {1}", "直连：↑ {0} · ↓ {1}",
                     Format.Rate(_tracker.DirectUpSpeedBps), Format.Rate(_tracker.DirectDownSpeedBps));
             }
             ToolTipService.SetToolTip(_telemetryText, tip);
@@ -1303,11 +1389,15 @@ public sealed partial class ConnectionsPage : Page
             AddInspectorField(T("Destination", "目标"), conn.Endpoint);
             if (conn.LocalPort != 0)
                 AddInspectorField(T("Local port", "本地端口"), conn.LocalPort.ToString());
-            AddInspectorField(T("Rule", "命中规则"), conn.IsDirect
+            AddInspectorField(T("Mode", "模式"), ConnectionRowVm.FormatModeDisplay(conn));
+            AddInspectorField(T("Forwarding route", "转发线路"), ConnectionRowVm.FormatRouteDisplay(conn));
+            AddInspectorField(T("Rule", "命中规则"), conn.IsEtwDirect
                 ? T("Direct (ETW)", "直连 (ETW)")
                 : string.IsNullOrEmpty(conn.MatchedRule)
                     ? conn.RuleSource
-                    : $"{conn.MatchedRule} ({conn.RuleSource})");
+                    : string.IsNullOrEmpty(conn.RuleSource)
+                        ? conn.MatchedRule
+                        : $"{conn.MatchedRule} ({conn.RuleSource})");
             _inspectorTrafficVal = AddInspectorField(T("Traffic", "流量"), $"↑ {Format.Bytes(conn.UpBytes)} · ↓ {Format.Bytes(conn.DownBytes)}");
             _inspectorDurationVal = AddInspectorField(T("Duration", "持续时长"), Format.Elapsed(conn.Duration));
 
@@ -1317,7 +1407,7 @@ public sealed partial class ConnectionsPage : Page
             _inspectorFields.Children.Add(_inspectorCloseReasonContainer);
 
             _inspectorCloseBtn = PopulateQuickRuleButtons(conn.RemoteIp, conn.ProcessName, conn.Id, conn.CanClose, conn.Protocol,
-                $"{conn.ProcessName}({conn.Pid}) {conn.Protocol} {conn.Endpoint} [{(conn.IsDirect ? T("Direct", "直连") : conn.MatchedRule)}]");
+                $"{conn.ProcessName}({conn.Pid}) {conn.Protocol} {conn.Endpoint} [{(conn.IsEtwDirect ? T("Direct", "直连") : conn.MatchedRule)}]");
             _inspectorCard.Visibility = Visibility.Visible;
             _inspectorScroll.ChangeView(null, 0, null, disableAnimation: true);
             return;
@@ -1335,6 +1425,8 @@ public sealed partial class ConnectionsPage : Page
             AddInspectorField(T("Destination", "目标"), ev.Endpoint);
             if (ev.LocalPort != 0)
                 AddInspectorField(T("Local port", "本地端口"), ev.LocalPort.ToString());
+            AddInspectorField(T("Mode", "模式"), ConnectionRowVm.FormatModeDisplay(ev));
+            AddInspectorField(T("Forwarding route", "转发线路"), ConnectionRowVm.FormatRouteDisplay(ev));
             AddInspectorField(T("Matched rule", "命中规则"), string.IsNullOrEmpty(ev.MatchedRule) ? ev.RuleSource : $"{ev.MatchedRule} ({ev.RuleSource})");
             if (ev.UpBytes > 0 || ev.DownBytes > 0)
                 AddInspectorField(T("Traffic", "流量"), $"↑ {Format.Bytes(ev.UpBytes)} · ↓ {Format.Bytes(ev.DownBytes)}");
@@ -1571,7 +1663,7 @@ public sealed partial class ConnectionsPage : Page
             SortableHeaderCol(T("Process", "进程"), 0, ConnectionSortColumn.Process),
             SortableHeaderCol(T("Proto", "协议"), 1, ConnectionSortColumn.Protocol),
             SortableHeaderCol(T("Target", "目标"), 2, ConnectionSortColumn.Target),
-            SortableHeaderCol(T("Rule", "规则"), 3, ConnectionSortColumn.Rule),
+            SortableHeaderCol(T("Route / Rule", "线路 / 规则"), 3, ConnectionSortColumn.Rule),
             SortableHeaderCol(T("Upload", "上传"), 4, ConnectionSortColumn.Upload, HorizontalAlignment.Right),
             SortableHeaderCol(T("Download", "下载"), 5, ConnectionSortColumn.Download, HorizontalAlignment.Right),
             SortableHeaderCol(T("Traffic", "流量"), 6, ConnectionSortColumn.Traffic, HorizontalAlignment.Right),
@@ -1686,10 +1778,10 @@ public sealed partial class ConnectionsPage : Page
                 .OrderBy(c => c.Endpoint, StringComparer.OrdinalIgnoreCase)
                 .ThenByDescending(c => c.Id),
             (ConnectionSortColumn.Rule, true) => items
-                .OrderByDescending(ConnectionRowVm.FormatRuleDisplay, StringComparer.OrdinalIgnoreCase)
+                .OrderByDescending(ConnectionRowVm.FormatRouteRuleSortKey, StringComparer.OrdinalIgnoreCase)
                 .ThenByDescending(c => c.Id),
             (ConnectionSortColumn.Rule, false) => items
-                .OrderBy(ConnectionRowVm.FormatRuleDisplay, StringComparer.OrdinalIgnoreCase)
+                .OrderBy(ConnectionRowVm.FormatRouteRuleSortKey, StringComparer.OrdinalIgnoreCase)
                 .ThenByDescending(c => c.Id),
             (ConnectionSortColumn.Upload, true) => items
                 .OrderByDescending(GetUploadSpeedSortKey)
@@ -1758,7 +1850,7 @@ public sealed partial class ConnectionsPage : Page
             HeaderCol(T("Proto", "协议"), 3),
             HeaderCol(T("Process (PID)", "进程 (PID)"), 4),
             HeaderCol(T("Target", "目标地址"), 5),
-            HeaderCol(T("Rule", "规则"), 6)
+            HeaderCol(T("Route / Rule", "线路 / 规则"), 6)
         }
     };
 
@@ -1795,7 +1887,10 @@ public sealed partial class ConnectionsPage : Page
                 </Grid>
                 <TextBlock Grid.Column="1" FontFamily="Consolas" FontSize="12" Text="{Binding Protocol}" />
                 <TextBlock Grid.Column="2" FontFamily="Consolas" FontSize="12" Text="{Binding Endpoint}" TextTrimming="CharacterEllipsis" />
-                <TextBlock Grid.Column="3" FontFamily="Consolas" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding RuleDisplay}" TextTrimming="CharacterEllipsis" />
+                <StackPanel Grid.Column="3" VerticalAlignment="Center" Spacing="1">
+                    <TextBlock FontFamily="Consolas" FontSize="11.5" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Text="{Binding RouteDisplay}" TextTrimming="CharacterEllipsis" Visibility="{Binding RouteVisibility}" />
+                    <TextBlock FontFamily="Consolas" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding RuleDisplay}" TextTrimming="CharacterEllipsis" />
+                </StackPanel>
                 <TextBlock Grid.Column="4" FontFamily="Consolas" FontSize="11.5" HorizontalAlignment="Right" Text="{Binding UploadRateDisplay}" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="5" FontFamily="Consolas" FontSize="11.5" HorizontalAlignment="Right" Text="{Binding DownloadRateDisplay}" TextTrimming="CharacterEllipsis" />
                 <TextBlock Grid.Column="6" FontFamily="Consolas" FontSize="11.5" HorizontalAlignment="Right" Text="{Binding TrafficDisplay}" />
@@ -1828,7 +1923,10 @@ public sealed partial class ConnectionsPage : Page
                         <ColumnDefinition Width="*" />
                         <ColumnDefinition Width="Auto" />
                     </Grid.ColumnDefinitions>
-                    <TextBlock FontFamily="Consolas" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding RuleDisplay}" TextTrimming="CharacterEllipsis" />
+                    <StackPanel VerticalAlignment="Center" Spacing="1">
+                        <TextBlock FontFamily="Consolas" FontSize="11.5" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Text="{Binding RouteDisplay}" TextTrimming="CharacterEllipsis" Visibility="{Binding RouteVisibility}" />
+                        <TextBlock FontFamily="Consolas" FontSize="11.5" Foreground="{ThemeResource TextFillColorSecondaryBrush}" Text="{Binding RuleDisplay}" TextTrimming="CharacterEllipsis" />
+                    </StackPanel>
                     <Border Grid.Column="1" Visibility="{Binding RepeatVisibility}" Background="{ThemeResource SubtleFillColorSecondaryBrush}" Padding="5,0" CornerRadius="4" VerticalAlignment="Center">
                         <TextBlock FontFamily="Consolas" FontSize="11" Text="{Binding RepeatText}" />
                     </Border>

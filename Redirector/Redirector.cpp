@@ -3,6 +3,8 @@
 #include "IPEventHandler.h"
 #include "Utils.h"
 
+#include <limits>
+
 extern atomic_ullong UP;
 extern atomic_ullong DL;
 
@@ -51,6 +53,52 @@ namespace
 		if (!ParseBoundedDecimal(value, 1, 65535, parsed))
 			return false;
 		parsedOut = static_cast<USHORT>(parsed);
+		return true;
+	}
+
+	bool ParseRouteSpec(LPWSTR value, unsigned int& modeId, USHORT& tcpPort, USHORT& udpPort)
+	{
+		if (value == nullptr)
+			return false;
+
+		const wchar_t* cursor = value;
+		auto parseField = [&](unsigned long long maxValue, unsigned long long& parsedOut)
+		{
+			unsigned long long parsed = 0;
+			size_t digits = 0;
+			while (*cursor >= L'0' && *cursor <= L'9')
+			{
+				const unsigned long long digit = static_cast<unsigned long long>(*cursor - L'0');
+				if (parsed > (maxValue - digit) / 10)
+					return false;
+				parsed = parsed * 10 + digit;
+				++digits;
+				++cursor;
+			}
+			if (digits == 0)
+				return false;
+			parsedOut = parsed;
+			return true;
+		};
+
+		unsigned long long parsedMode = 0;
+		unsigned long long parsedTcp = 0;
+		unsigned long long parsedUdp = 0;
+		if (!parseField((std::numeric_limits<unsigned int>::max)(), parsedMode) ||
+			parsedMode == 0 || *cursor != L' ')
+			return false;
+		while (*cursor == L' ')
+			++cursor;
+		if (!parseField((std::numeric_limits<USHORT>::max)(), parsedTcp) || *cursor != L' ')
+			return false;
+		while (*cursor == L' ')
+			++cursor;
+		if (!parseField((std::numeric_limits<USHORT>::max)(), parsedUdp) || *cursor != L'\0')
+			return false;
+
+		modeId = static_cast<unsigned int>(parsedMode);
+		tcpPort = static_cast<USHORT>(parsedTcp);
+		udpPort = static_cast<USHORT>(parsedUdp);
 		return true;
 	}
 }
@@ -289,11 +337,30 @@ extern "C" {
 			RuleBeginTransaction();
 			break;
 		case AIO_COMMITRULES:
-			if (!RuleCommitTransaction())
+		{
+			bool changed = false;
+			if (!RuleCommitTransaction(changed))
 				return FALSE;
-			eh_clearProcessCache();
-			ConnectionTracker::ReconcileUdpIpRules();
+			if (changed)
+			{
+				eh_clearProcessCache();
+				ConnectionTracker::ReconcileUdpIpRules();
+			}
 			break;
+		}
+		case AIO_ROUTE:
+		{
+			unsigned int modeId = 0;
+			USHORT tcpPort = 0;
+			USHORT udpPort = 0;
+			if (!ParseRouteSpec(value, modeId, tcpPort, udpPort) ||
+				RuleStartRoute(modeId, tcpPort, udpPort) == RuleOpResult::Invalid)
+			{
+				RuleMarkTransactionFailed();
+				return FALSE;
+			}
+			break;
+		}
 		default:
 			return FALSE;
 		}

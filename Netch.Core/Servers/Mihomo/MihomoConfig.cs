@@ -1,13 +1,19 @@
 using System.Net;
 using System.Net.Sockets;
+using System.Runtime.CompilerServices;
 using Netch.Enums;
 using Netch.Models;
+using Netch.Services;
 using Netch.Utils;
 
 namespace Netch.Servers;
 
 internal static class MihomoConfig
 {
+    internal const string MainListenerName = "netch";
+
+    internal static IEqualityComparer<Server> ServerComparer { get; } = new ServerNodeComparer();
+
     internal static Dictionary<string, object?> Build(Server server, string upstream, string listen, ushort port)
     {
         return new()
@@ -58,6 +64,148 @@ internal static class MihomoConfig
             ["rules"] = entries.Select(e => $"IN-USER,{e.Tag},{e.Tag}").Append("MATCH,REJECT").ToArray()
         };
     }
+
+    internal static IReadOnlyList<SceneOutbound> ValidateRoutePlan(SceneRoutePlan plan)
+    {
+        ArgumentNullException.ThrowIfNull(plan);
+        if (plan.Outbounds is null)
+            throw new ArgumentException("Route outbounds are required.", nameof(plan));
+
+        var outbounds = plan.Outbounds.ToArray();
+        var ids = new HashSet<int>();
+        foreach (var outbound in outbounds)
+        {
+            if (outbound.Id <= 0)
+                throw new ArgumentOutOfRangeException(nameof(plan), $"Route id {outbound.Id} must be positive.");
+            if (!ids.Add(outbound.Id))
+                throw new ArgumentException($"Route id {outbound.Id} is duplicated.", nameof(plan));
+            if (outbound.Server is null)
+                throw new ArgumentException($"Route {outbound.Id} is missing a server.", nameof(plan));
+            if (outbound.Front is not null && ServerComparer.Equals(outbound.Front, outbound.Server))
+                throw new ArgumentException($"Route {outbound.Id} cannot use the same node as its front proxy.", nameof(plan));
+        }
+
+        CheckRoute(plan.TcpRoute, nameof(plan.TcpRoute));
+        CheckRoute(plan.UdpRoute, nameof(plan.UdpRoute));
+        CheckRoute(plan.DnsRoute, nameof(plan.DnsRoute));
+        foreach (var process in plan.Processes)
+        {
+            CheckRoute(process.TcpRoute, nameof(process.TcpRoute));
+            CheckRoute(process.UdpRoute, nameof(process.UdpRoute));
+        }
+        return outbounds;
+
+        void CheckRoute(int routeId, string paramName)
+        {
+            if (routeId < 0)
+                throw new ArgumentOutOfRangeException(paramName, "Route id cannot be negative.");
+            if (routeId > 0 && !ids.Contains(routeId))
+                throw new ArgumentException($"Route {routeId} is not present in the outbound list.", paramName);
+        }
+    }
+
+    internal static IReadOnlyList<Server> GetFirstHopServers(IReadOnlyList<SceneOutbound> outbounds) =>
+        outbounds.Select(o => o.Front ?? o.Server).Distinct(ServerComparer).ToArray();
+
+    internal static Dictionary<string, object?> BuildChainedExit(Server exit, string frontName, string name = "upstream")
+    {
+        // Preserve the exit hostname so the first hop can resolve it.
+        var proxy = BuildProxy(exit, exit.Address, name);
+        proxy["dialer-proxy"] = frontName;
+        return proxy;
+    }
+
+    internal static Dictionary<string, object?> BuildRoutes(
+        SceneRoutePlan plan,
+        IReadOnlyDictionary<int, string> firstHopAddresses,
+        string listen,
+        ushort port,
+        IReadOnlyDictionary<int, ushort> routePorts)
+    {
+        // StartRoutesAsync validates and snapshots the plan before resolving the first hops.
+        var outbounds = plan.Outbounds;
+        ArgumentNullException.ThrowIfNull(firstHopAddresses);
+        ArgumentNullException.ThrowIfNull(routePorts);
+
+        var usedPorts = new HashSet<ushort> { port };
+        foreach (var outbound in outbounds)
+        {
+            if (!firstHopAddresses.TryGetValue(outbound.Id, out var firstHop) || string.IsNullOrWhiteSpace(firstHop))
+                throw new ArgumentException($"Missing resolved first hop for route {outbound.Id}.", nameof(firstHopAddresses));
+            if (!routePorts.TryGetValue(outbound.Id, out var routePort) || routePort == 0)
+                throw new ArgumentException($"Missing local port for route {outbound.Id}.", nameof(routePorts));
+            if (!usedPorts.Add(routePort))
+                throw new ArgumentException($"Local port {routePort} is duplicated.", nameof(routePorts));
+        }
+
+        var firstHopNames = new Dictionary<Server, string>(ServerComparer);
+        var proxies = new List<Dictionary<string, object?>>();
+        var outboundNames = new Dictionary<int, string>();
+        foreach (var outbound in outbounds)
+        {
+            var first = outbound.Front ?? outbound.Server;
+            if (!firstHopNames.TryGetValue(first, out var firstName))
+            {
+                firstName = $"hop-{outbound.Id}";
+                firstHopNames.Add(first, firstName);
+                proxies.Add(BuildProxy(first, firstHopAddresses[outbound.Id], firstName));
+            }
+
+            var name = firstName;
+            if (outbound.Front != null)
+            {
+                name = $"out-{outbound.Id}";
+                proxies.Add(BuildChainedExit(outbound.Server, firstName, name));
+            }
+            outboundNames.Add(outbound.Id, name);
+        }
+
+        var listeners = new List<Dictionary<string, object?>>
+        {
+            new()
+            {
+                ["name"] = MainListenerName,
+                ["type"] = "mixed",
+                ["listen"] = listen,
+                ["port"] = port,
+                ["udp"] = true
+            }
+        };
+        foreach (var outbound in outbounds)
+        {
+            listeners.Add(new()
+            {
+                ["name"] = RouteListenerName(outbound.Id),
+                ["type"] = "socks",
+                ["listen"] = "127.0.0.1",
+                ["port"] = routePorts[outbound.Id],
+                ["udp"] = outbound.RequiresUdp,
+                ["proxy"] = outboundNames[outbound.Id]
+            });
+        }
+
+        var rules = new[]
+        {
+            $"AND,((IN-NAME,{MainListenerName}),(NETWORK,TCP)),{RouteTarget(plan.TcpRoute)}",
+            $"AND,((IN-NAME,{MainListenerName}),(NETWORK,UDP)),{RouteTarget(plan.UdpRoute)}",
+            "MATCH,REJECT"
+        };
+
+        return new Dictionary<string, object?>
+        {
+            ["log-level"] = "info",
+            ["mode"] = "rule",
+            ["ipv6"] = true,
+            ["profile"] = BuildProfile(),
+            ["listeners"] = listeners.ToArray(),
+            ["proxies"] = proxies.ToArray(),
+            ["rules"] = rules
+        };
+
+        string RouteTarget(int routeId) => routeId == 0 ? "DIRECT" : outboundNames[routeId];
+    }
+
+    internal static string RouteListenerName(int id) => $"route-{id}";
 
     private static Dictionary<string, object?> BuildProfile() => new()
     {
@@ -717,4 +865,18 @@ internal static class MihomoConfig
         if (extra.ShadowQuicDisableMtuDiscovery == true)
             proxy["disable-mtu-discovery"] = true;
     }
+}
+
+internal sealed class ServerNodeComparer : IEqualityComparer<Server>
+{
+    public bool Equals(Server? x, Server? y) =>
+        ReferenceEquals(x, y) ||
+        x is not null && y is not null &&
+        !string.IsNullOrEmpty(x.Id) &&
+        string.Equals(x.Id, y.Id, StringComparison.Ordinal);
+
+    public int GetHashCode(Server obj) =>
+        string.IsNullOrEmpty(obj.Id)
+            ? RuntimeHelpers.GetHashCode(obj)
+            : StringComparer.Ordinal.GetHashCode(obj.Id);
 }

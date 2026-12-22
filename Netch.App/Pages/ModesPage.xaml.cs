@@ -59,7 +59,7 @@ public sealed partial class ModesPage : Page
         _batchBar.Margin = new Thickness(0, 10, 0, 0);
         _batchBar.Visibility = Visibility.Collapsed;
 
-        _modes.ItemContainerStyle = Resource<Style>("NetchSelectableRow");
+        _modes.ItemContainerStyle = Resource<Style>("NetchModeChoiceRow");
         _modes.SelectionChanged += (_, _) =>
         {
             if (!_suppressSelectionChanged)
@@ -296,7 +296,9 @@ public sealed partial class ModesPage : Page
             return;
 
         var modeIds = targets.Select(mode => SceneService.GetModeId(mode).Trim()).ToHashSet(StringComparer.OrdinalIgnoreCase);
-        var refCount = SceneService.Scenes.Count(s => modeIds.Overlaps(s.GetEffectiveModeIds()));
+        var refCount = SceneService.Scenes.Count(s =>
+            modeIds.Overlaps(s.GetEffectiveModeIds()) ||
+            s.ModeRoutes.Keys.Any(key => modeIds.Contains(key.Trim())));
         string body;
         if (targets.Count == 1)
         {
@@ -402,7 +404,7 @@ public sealed partial class ModesPage : Page
                 var item = new ListViewItem
                 {
                     Tag = mode, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    Content = Split(Text(mode.i18NRemark), Row(Pill(Format.ModeTypeName(mode.Type)), status, referenceColumn))
+                    Content = Split(Text(mode.i18NRemark), Row(Pill(Format.ModeTypeName(mode.Type)), status, referenceColumn), 14)
                 };
                 item.ContextFlyout = BuildModeMenu(item, mode);
                 Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item, mode.i18NRemark);

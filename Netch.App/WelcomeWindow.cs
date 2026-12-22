@@ -870,21 +870,14 @@ internal sealed class WelcomeWindow : Window
             subtitle: T("Virtual network adapter", "虚拟网卡接管"),
             onClick: () => SelectMode(AccelerateTarget.Tun));
 
-        var modeSelector = new Grid { ColumnSpacing = 10 };
-        for (var i = 0; i < 3; i++)
-            modeSelector.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        modeSelector.Children.Add(procCard);
-        Grid.SetColumn(webCard, 1);
-        modeSelector.Children.Add(webCard);
-        Grid.SetColumn(tunCard, 2);
-        modeSelector.Children.Add(tunCard);
+        var modeSelector = Stack(procCard, webCard, tunCard);
+        modeSelector.Spacing = 10;
 
         _programsBody = new Grid();
         PopulateProgramsBody();
 
-        var layout = Body(WizardTitle(T("Choose what to accelerate", "选择加速对象")), modeSelector, _programsBody);
-        layout.RowSpacing = 11;
-        return layout;
+        return Body(WizardTitle(T("Choose what to accelerate", "选择加速对象")),
+            TwoColumns(modeSelector, _programsBody, new GridLength(208), 16));
     }
 
     private Button BuildModeCard(bool active, string glyph, string title, string subtitle, Action onClick)
@@ -897,7 +890,7 @@ internal sealed class WelcomeWindow : Window
         subtitleBlock.TextTrimming = TextTrimming.CharacterEllipsis;
         var textStack = Stack(titleBlock, subtitleBlock);
         textStack.Spacing = 2;
-        var content = TwoColumns(icon, textStack, GridLength.Auto, 10);
+        var content = TwoColumns(icon, textStack, GridLength.Auto, 14);
 
         var button = new Button
         {

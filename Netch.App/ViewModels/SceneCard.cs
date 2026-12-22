@@ -79,6 +79,10 @@ public sealed partial class SceneCard : ObservableObject
         var server = SceneService.FindServer(Scene);
         var modes = SceneService.FindModes(Scene, out var requestedCount);
         var modeUnavailable = requestedCount == 0 || modes.Count != requestedCount;
+        var groups = SceneService.RouteGroups(Scene, modes);
+        var missingRouteNode = Scene.GetReferencedServerIds(groups.Select(g => g.Binding)).Any(id =>
+            Global.Settings.Server.All(node => !string.Equals(node.Id, id, StringComparison.Ordinal)));
+        var nodeUnavailable = server == null || missingRouteNode;
 
         Name = Scene.Name;
         Icon = SceneIcon.NormalizeKey(Scene.Icon);
@@ -86,16 +90,17 @@ public sealed partial class SceneCard : ObservableObject
         Hotkey = Scene.Hotkey ?? string.Empty;
         IsPinned = Scene.PinnedToTray;
         var nodeName = server == null ? "—" : Format.NodeName(server);
-        Summary = $"{(modes.Count == 0 ? "—" : Format.ModeTypesSummary(modes))} · {nodeName}";
-        NodeNameText = nodeName;
+        var nodeSummary = FormatNodeSummary(Scene, nodeName, groups.Count);
+        Summary = $"{(modes.Count == 0 ? "—" : Format.ModeTypesSummary(modes))} · {nodeSummary}";
+        NodeNameText = nodeSummary;
         var badges = Format.GetModeTypeBadges(modes).Select(b => new SceneModeBadge(b.Type, b.Label)).ToArray();
         if (!ModeBadges.SequenceEqual(badges))
             ModeBadges = badges;
         IsActive = session.ActiveScene == Scene && !session.IsIdle;
-        IsUnavailable = !IsActive && (server == null || modeUnavailable);
+        IsUnavailable = !IsActive && (nodeUnavailable || modeUnavailable);
         Status = session.State switch
         {
-            _ when IsUnavailable => i18N.Translate(server == null ? "Node unavailable" : "Mode unavailable"),
+            _ when IsUnavailable => i18N.Translate(nodeUnavailable ? "Node unavailable" : "Mode unavailable"),
             _ when !IsActive => Format.LastUsed(Scene.LastUsed),
             State.Started => i18N.Translate("Running"),
             var state => i18N.Translate(state.ToString())
@@ -104,8 +109,14 @@ public sealed partial class SceneCard : ObservableObject
         TileState = IsActive ? "Active" : IsUnavailable ? "Unavailable" : "Normal";
         TileDetail = IsActive
             ? session.IsRunning && session.Latency is { } latency ? $"{latency} ms" : Status
-            : IsUnavailable ? Status : nodeName;
+            : IsUnavailable ? Status : nodeSummary;
     }
+
+    internal static string FormatNodeSummary(Scene scene, string nodeName, int groupCount) =>
+        !scene.HasSceneRoutes && groupCount == 1
+            ? nodeName
+            : $"{nodeName} · " + Ui.TF("{0} routes", "{0} 条线路", groupCount);
+
 }
 
 public sealed record SceneModeBadge(ModeType Type, string Label)

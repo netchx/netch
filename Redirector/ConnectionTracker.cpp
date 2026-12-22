@@ -47,6 +47,8 @@ namespace ConnectionTracker
 			std::string matchedRule;
 			std::string ruleSource;
 			std::string closeReason;
+			uint32_t modeId = 0;
+			uint16_t routePort = 0;
 		};
 
 		struct ConnectionEventRecord
@@ -69,6 +71,8 @@ namespace ConnectionTracker
 			uint64_t downBytes = 0;
 			uint64_t durationMs = 0;
 			std::string detail;
+			uint32_t modeId = 0;
+			uint16_t routePort = 0;
 		};
 
 		struct UdpFlowKey
@@ -101,12 +105,15 @@ namespace ConnectionTracker
 			uint8_t action = 0;
 			uint16_t remotePort = 0;
 			uint16_t localPort = 0;
+			uint32_t modeId = 0;
+			uint16_t routePort = 0;
 			std::string remoteIp;
 
 			bool operator==(const DedupKey& other) const noexcept
 			{
 				return pid == other.pid && protocol == other.protocol && action == other.action &&
-					remotePort == other.remotePort && localPort == other.localPort && remoteIp == other.remoteIp;
+					remotePort == other.remotePort && localPort == other.localPort &&
+					modeId == other.modeId && routePort == other.routePort && remoteIp == other.remoteIp;
 			}
 		};
 
@@ -116,6 +123,8 @@ namespace ConnectionTracker
 			{
 				size_t h = std::hash<uint32_t>{}(k.pid);
 				h ^= (static_cast<size_t>(k.protocol) << 16) ^ (static_cast<size_t>(k.action) << 8) ^ k.remotePort ^ (static_cast<size_t>(k.localPort) << 24);
+				h ^= std::hash<uint32_t>{}(k.modeId) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
+				h ^= std::hash<uint16_t>{}(k.routePort) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
 				h ^= std::hash<std::string>{}(k.remoteIp) + 0x9e3779b97f4a7c15ULL + (h << 6) + (h >> 2);
 				return h;
 			}
@@ -273,6 +282,8 @@ namespace ConnectionTracker
 			ev.localPort = rec.localPort;
 			ev.matchedRule = rec.matchedRule;
 			ev.ruleSource = rec.ruleSource;
+			ev.modeId = rec.modeId;
+			ev.routePort = rec.routePort;
 			ev.upBytes = rec.upBytes;
 			ev.downBytes = rec.downBytes;
 			ev.durationMs = duration;
@@ -378,6 +389,10 @@ namespace ConnectionTracker
 			AppendJsonString(out, rec.matchedRule);
 			out.append(",\"ruleSource\":");
 			AppendJsonString(out, rec.ruleSource);
+			out.append(",\"modeId\":");
+			out.append(std::to_string(rec.modeId));
+			out.append(",\"routePort\":");
+			out.append(std::to_string(rec.routePort));
 			out.append(",\"closeReason\":");
 			AppendJsonString(out, rec.closeReason);
 			out.push_back('}');
@@ -413,6 +428,10 @@ namespace ConnectionTracker
 			AppendJsonString(out, ev.matchedRule);
 			out.append(",\"ruleSource\":");
 			AppendJsonString(out, ev.ruleSource);
+			out.append(",\"modeId\":");
+			out.append(std::to_string(ev.modeId));
+			out.append(",\"routePort\":");
+			out.append(std::to_string(ev.routePort));
 			out.append(",\"upBytes\":");
 			out.append(std::to_string(ev.upBytes));
 			out.append(",\"downBytes\":");
@@ -516,6 +535,8 @@ namespace ConnectionTracker
 		rec.lastActivitySteadyMs = nowSteady;
 		rec.matchedRule = info.matchedRule;
 		rec.ruleSource = info.ruleSource;
+		rec.modeId = info.modeId;
+		rec.routePort = info.routePort;
 
 		ConnectionEventRecord ev{};
 		ev.timestampMs = nowUnix;
@@ -531,6 +552,8 @@ namespace ConnectionTracker
 		ev.localPort = rec.localPort;
 		ev.matchedRule = rec.matchedRule;
 		ev.ruleSource = rec.ruleSource;
+		ev.modeId = rec.modeId;
+		ev.routePort = rec.routePort;
 
 		g_active.emplace(connId, std::move(rec));
 		PushEventLocked(std::move(ev));
@@ -556,6 +579,8 @@ namespace ConnectionTracker
 				actIt->second.localPort = info.localPort;
 				actIt->second.matchedRule = info.matchedRule;
 				actIt->second.ruleSource = info.ruleSource;
+				actIt->second.modeId = info.modeId;
+				actIt->second.routePort = info.routePort;
 				actIt->second.lastActivitySteadyMs = nowSteady;
 				return actIt->second.id;
 			}
@@ -582,6 +607,8 @@ namespace ConnectionTracker
 		rec.lastActivitySteadyMs = nowSteady;
 		rec.matchedRule = info.matchedRule;
 		rec.ruleSource = info.ruleSource;
+		rec.modeId = info.modeId;
+		rec.routePort = info.routePort;
 
 		ConnectionEventRecord ev{};
 		ev.timestampMs = nowUnix;
@@ -597,6 +624,8 @@ namespace ConnectionTracker
 		ev.localPort = rec.localPort;
 		ev.matchedRule = rec.matchedRule;
 		ev.ruleSource = rec.ruleSource;
+		ev.modeId = rec.modeId;
+		ev.routePort = rec.routePort;
 		ev.upBytes = upDeltaBytes;
 
 		g_active.emplace(connId, std::move(rec));
@@ -679,7 +708,7 @@ namespace ConnectionTracker
 		{
 			const auto current = it++;
 			const auto& rec = current->second;
-			if (rec.protocol != Protocol::Udp)
+			if (rec.protocol != Protocol::Udp || rec.modeId != 0)
 				continue;
 			SOCKADDR_IN6 target{};
 			auto* v4 = reinterpret_cast<SOCKADDR_IN*>(&target);
@@ -694,24 +723,17 @@ namespace ConnectionTracker
 		}
 	}
 
-	void CloseUdpEndpoint(uint64_t endpointId, std::string_view reason)
+	void CloseUdpEndpoint(uint64_t endpointId, std::string_view reason, std::optional<uint32_t> modeId)
 	{
-		const uint64_t nowUnix = NowUnixMs();
-		const uint64_t nowSteady = NowSteadyMs();
-
+		const auto nowUnix = NowUnixMs();
+		const auto nowSteady = NowSteadyMs();
 		std::lock_guard<std::mutex> lg(g_mutex);
-		std::vector<uint64_t> ids;
-		for (const auto& [key, connId] : g_udpFlowIndex)
+		for (auto it = g_active.begin(); it != g_active.end();)
 		{
-			if (key.endpointId == endpointId)
-				ids.push_back(connId);
-		}
-
-		for (uint64_t connId : ids)
-		{
-			auto it = g_active.find(connId);
-			if (it != g_active.end())
-				MoveActiveToClosedLocked(it, nowUnix, nowSteady, reason, false, {});
+			const auto current = it++;
+			const auto& rec = current->second;
+			if (rec.protocol == Protocol::Udp && rec.endpointId == endpointId && (!modeId || rec.modeId == *modeId))
+				MoveActiveToClosedLocked(current, nowUnix, nowSteady, reason, false, {});
 		}
 	}
 
@@ -729,6 +751,8 @@ namespace ConnectionTracker
 				static_cast<uint8_t>(input.action),
 				input.remotePort,
 				input.localPort,
+				input.modeId,
+				input.routePort,
 				input.remoteIp
 			};
 
@@ -765,6 +789,8 @@ namespace ConnectionTracker
 		ev.localPort = input.localPort;
 		ev.matchedRule = input.matchedRule;
 		ev.ruleSource = input.ruleSource;
+		ev.modeId = input.modeId;
+		ev.routePort = input.routePort;
 		ev.upBytes = input.upBytes;
 		ev.downBytes = input.downBytes;
 		ev.durationMs = input.durationMs;
@@ -856,6 +882,7 @@ namespace ConnectionTracker
 	{
 		Protocol protocol = Protocol::Tcp;
 		uint64_t endpointId = 0;
+		uint32_t modeId = 0;
 		{
 			std::lock_guard<std::mutex> lg(g_mutex);
 			auto it = g_active.find(connId);
@@ -863,6 +890,7 @@ namespace ConnectionTracker
 				return false;
 			protocol = it->second.protocol;
 			endpointId = it->second.endpointId;
+			modeId = it->second.modeId;
 		}
 
 		if (protocol == Protocol::Tcp)
@@ -872,8 +900,8 @@ namespace ConnectionTracker
 		}
 		else
 		{
-			eh_closeUdpFlow(static_cast<ENDPOINT_ID>(endpointId), connId);
-			CloseUdpEndpoint(endpointId, "UDP relay closed by user");
+			eh_closeUdpFlow(static_cast<ENDPOINT_ID>(endpointId), modeId);
+			CloseUdpEndpoint(endpointId, "UDP relay closed by user", modeId);
 		}
 
 		return true;

@@ -37,16 +37,25 @@ namespace
 	struct StagedRuleBatch
 	{
 		bool active = false;
+		bool failed = false;
 		bool clearNames = false;
 		bool clearIps = false;
 		vector<ProcessRuleEntry> bypassNames;
 		vector<ProcessRuleEntry> handleNames;
 		vector<IpCidrRule> bypassIps;
 		vector<IpCidrRule> handleIps;
+		shared_ptr<ProcessRoute> currentRoute;
+		vector<shared_ptr<ProcessRoute>> routeGroups;
 	};
 
 	mutex g_ruleStagingMutex;
 	StagedRuleBatch g_stagedRules;
+
+	void MarkStagingFailedIfActiveLocked()
+	{
+		if (g_stagedRules.active)
+			g_stagedRules.failed = true;
+	}
 
 	string WidePatternToUtf8(const wchar_t* value)
 	{
@@ -65,7 +74,11 @@ namespace
 	RuleOpResult AddProcessRule(const wchar_t* value, bool isBypass)
 	{
 		if (value == nullptr)
+		{
+			lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
+			MarkStagingFailedIfActiveLocked();
 			return RuleOpResult::Invalid;
+		}
 
 		ProcessRuleEntry entry{};
 		try
@@ -76,12 +89,16 @@ namespace
 		}
 		catch (const regex_error&)
 		{
+			lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
+			MarkStagingFailedIfActiveLocked();
 			return RuleOpResult::Invalid;
 		}
 
 		lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
 		if (g_stagedRules.active)
 		{
+			if (!isBypass && g_stagedRules.currentRoute)
+				entry.route = g_stagedRules.currentRoute;
 			auto& target = isBypass ? g_stagedRules.bypassNames : g_stagedRules.handleNames;
 			target.emplace_back(std::move(entry));
 			return RuleOpResult::Staged;
@@ -96,17 +113,33 @@ namespace
 	RuleOpResult AddIpRule(const wchar_t* value, bool isBypass)
 	{
 		if (value == nullptr)
+		{
+			lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
+			MarkStagingFailedIfActiveLocked();
 			return RuleOpResult::Invalid;
+		}
 
 		IpCidrRule rule{};
 		if (!ParseIpCidrRule(value, rule))
+		{
+			lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
+			MarkStagingFailedIfActiveLocked();
 			return RuleOpResult::Invalid;
+		}
 
 		lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
 		if (g_stagedRules.active)
 		{
-			auto& target = isBypass ? g_stagedRules.bypassIps : g_stagedRules.handleIps;
-			target.emplace_back(std::move(rule));
+			if (g_stagedRules.currentRoute)
+			{
+				auto& target = isBypass ? g_stagedRules.currentRoute->bypassIpList : g_stagedRules.currentRoute->handleIpList;
+				target.emplace_back(std::move(rule));
+			}
+			else
+			{
+				auto& target = isBypass ? g_stagedRules.bypassIps : g_stagedRules.handleIps;
+				target.emplace_back(std::move(rule));
+			}
 			return RuleOpResult::Staged;
 		}
 
@@ -125,40 +158,81 @@ bool RuleBeginTransaction()
 	return true;
 }
 
-bool RuleCommitTransaction()
+bool RuleCommitTransaction(bool& changed)
 {
 	lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
-	if (!g_stagedRules.active)
-		return false;
-
+	changed = false;
+	if (!g_stagedRules.active || g_stagedRules.failed)
 	{
-		unique_lock<shared_mutex> ul(ruleLock);
+		g_stagedRules = {};
+		return false;
+	}
 
-		if (g_stagedRules.clearNames)
-		{
-			bypassList = std::move(g_stagedRules.bypassNames);
-			handleList = std::move(g_stagedRules.handleNames);
-		}
-		else
-		{
-			for (auto& entry : g_stagedRules.bypassNames)
-				bypassList.emplace_back(std::move(entry));
-			for (auto& entry : g_stagedRules.handleNames)
-				handleList.emplace_back(std::move(entry));
-		}
+	// Managed regex validation discards its batch with a fresh, empty commit.
+	// Do not replace live rules or invalidate active UDP associations for it.
+	if (!g_stagedRules.clearNames && !g_stagedRules.clearIps &&
+		g_stagedRules.handleNames.empty() && g_stagedRules.bypassNames.empty() &&
+		g_stagedRules.handleIps.empty() && g_stagedRules.bypassIps.empty())
+	{
+		g_stagedRules = {};
+		return true;
+	}
 
-		if (g_stagedRules.clearIps)
+	try
+	{
+		vector<ProcessRuleEntry> nextBypassNames;
+		vector<ProcessRuleEntry> nextHandleNames;
+		vector<IpCidrRule> nextBypassIps;
+		vector<IpCidrRule> nextHandleIps;
+
 		{
-			bypassIpList = std::move(g_stagedRules.bypassIps);
-			handleIpList = std::move(g_stagedRules.handleIps);
+			unique_lock<shared_mutex> ul(ruleLock);
+
+			if (g_stagedRules.clearNames)
+			{
+				nextBypassNames = std::move(g_stagedRules.bypassNames);
+				nextHandleNames = std::move(g_stagedRules.handleNames);
+			}
+			else
+			{
+				nextBypassNames = bypassList;
+				nextHandleNames = handleList;
+				nextBypassNames.reserve(nextBypassNames.size() + g_stagedRules.bypassNames.size());
+				nextHandleNames.reserve(nextHandleNames.size() + g_stagedRules.handleNames.size());
+				for (auto& entry : g_stagedRules.bypassNames)
+					nextBypassNames.emplace_back(std::move(entry));
+				for (auto& entry : g_stagedRules.handleNames)
+					nextHandleNames.emplace_back(std::move(entry));
+			}
+
+			if (g_stagedRules.clearIps)
+			{
+				nextBypassIps = std::move(g_stagedRules.bypassIps);
+				nextHandleIps = std::move(g_stagedRules.handleIps);
+			}
+			else
+			{
+				nextBypassIps = bypassIpList;
+				nextHandleIps = handleIpList;
+				nextBypassIps.reserve(nextBypassIps.size() + g_stagedRules.bypassIps.size());
+				nextHandleIps.reserve(nextHandleIps.size() + g_stagedRules.handleIps.size());
+				for (auto& rule : g_stagedRules.bypassIps)
+					nextBypassIps.emplace_back(std::move(rule));
+				for (auto& rule : g_stagedRules.handleIps)
+					nextHandleIps.emplace_back(std::move(rule));
+			}
+
+			bypassList.swap(nextBypassNames);
+			handleList.swap(nextHandleNames);
+			bypassIpList.swap(nextBypassIps);
+			handleIpList.swap(nextHandleIps);
+			changed = true;
 		}
-		else
-		{
-			for (auto& rule : g_stagedRules.bypassIps)
-				bypassIpList.emplace_back(std::move(rule));
-			for (auto& rule : g_stagedRules.handleIps)
-				handleIpList.emplace_back(std::move(rule));
-		}
+	}
+	catch (...)
+	{
+		g_stagedRules = {};
+		return false;
 	}
 
 	g_stagedRules = {};
@@ -169,6 +243,12 @@ void RuleResetTransaction()
 {
 	lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
 	g_stagedRules = {};
+}
+
+void RuleMarkTransactionFailed()
+{
+	lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
+	MarkStagingFailedIfActiveLocked();
 }
 
 RuleOpResult RuleClearNames()
@@ -206,6 +286,11 @@ RuleOpResult RuleClearIps()
 		g_stagedRules.clearIps = true;
 		g_stagedRules.bypassIps.clear();
 		g_stagedRules.handleIps.clear();
+		for (auto& route : g_stagedRules.routeGroups)
+		{
+			route->bypassIpList.clear();
+			route->handleIpList.clear();
+		}
 		return RuleOpResult::Staged;
 	}
 
@@ -223,4 +308,68 @@ RuleOpResult RuleAddBypassIp(const wchar_t* value)
 RuleOpResult RuleAddHandleIp(const wchar_t* value)
 {
 	return AddIpRule(value, false);
+}
+
+RuleOpResult RuleStartRoute(unsigned int modeId, unsigned short tcpPort, unsigned short udpPort)
+{
+	lock_guard<mutex> stagingGuard(g_ruleStagingMutex);
+	if (!g_stagedRules.active)
+		return RuleOpResult::Invalid;
+	if (modeId == 0)
+	{
+		g_stagedRules.failed = true;
+		return RuleOpResult::Invalid;
+	}
+
+	try
+	{
+		auto route = make_shared<ProcessRoute>();
+		route->modeId = modeId;
+		route->tcpPort = tcpPort;
+		route->udpPort = udpPort;
+		g_stagedRules.routeGroups.push_back(route);
+		g_stagedRules.currentRoute = std::move(route);
+	}
+	catch (...)
+	{
+		g_stagedRules.failed = true;
+		g_stagedRules.currentRoute.reset();
+		return RuleOpResult::Invalid;
+	}
+
+	return RuleOpResult::Staged;
+}
+
+NativeRouteDecision SelectProcessRoute(const ProcessRouteMatches& routes,
+	const sockaddr* target, bool udp)
+{
+	NativeRouteDecision decision{};
+	if (target == nullptr || routes.empty())
+		return decision;
+
+	for (size_t i = 0; i < routes.size(); ++i)
+	{
+		const auto& route = routes[i].route;
+		if (!route)
+			continue;
+
+		IpFilterDecision ip = EvaluateIpFilter(target, route->bypassIpList, route->handleIpList);
+		if (ip.action == IpFilterAction::BypassByRule)
+		{
+			decision.ip = std::move(ip);
+			return decision;
+		}
+
+		if (ip.action == IpFilterAction::Proxy)
+		{
+			decision.matchIndex = i;
+			decision.modeId = route->modeId;
+			decision.port = udp ? route->udpPort : route->tcpPort;
+			decision.ip = std::move(ip);
+			return decision;
+		}
+	}
+
+	decision.ip.action = IpFilterAction::BypassNotInHandleList;
+	return decision;
 }

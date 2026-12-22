@@ -18,12 +18,24 @@ public class NFController : IModeController
     private Redirector _mode = null!;
     private RedirectorConfig _rdrConfig = null!;
     private static readonly object RuleSync = new();
+    private SceneRoutePlan? _plan;
+    private IReadOnlyDictionary<int, ushort> _ports = new Dictionary<int, ushort>();
+    private readonly HotRuleOverlay _savedRouteRules = new();
+
+    internal void ConfigureRoutes(SceneRoutePlan plan, IReadOnlyDictionary<int, ushort> ports)
+    {
+        _plan = plan;
+        _ports = ports;
+    }
+
+    private ushort Port(int route) => route == 0 ? (ushort)0 : _ports[route];
 
     private static readonly string SystemDriver = $"{Environment.SystemDirectory}\\drivers\\netfilter2.sys";
 
     public string Name => "Redirector";
 
     public Redirector CurrentMode => _mode;
+    internal bool CanHandleNewProcess(string pattern) => _plan?.CanHandleNewProcess(pattern) ?? true;
 
     public ModeFeature Features => ModeFeature.SupportIPv6 | ModeFeature.SupportSocks5Auth;
 
@@ -50,7 +62,7 @@ public class NFController : IModeController
         // DNS
         Dial(NameList.AIO_FILTERDNS, _mode.FilterDNS ?? _rdrConfig.FilterDNS);
         Dial(NameList.AIO_DNSONLY, _mode.HandleOnlyDNS ?? _rdrConfig.HandleOnlyDNS);
-        Dial(NameList.AIO_DNSPROX, _mode.DNSProxy ?? _rdrConfig.DNSProxy);
+        Dial(NameList.AIO_DNSPROX, (_mode.DNSProxy ?? _rdrConfig.DNSProxy) && _plan is not { DnsRoute: 0 });
         if (_mode.FilterDNS ?? _rdrConfig.FilterDNS)
         {
             var dnsStr = _mode.FilterDNS != null ? _mode.DNSHost : _rdrConfig.DNSHost;
@@ -65,9 +77,11 @@ public class NFController : IModeController
             Dial(NameList.AIO_DNSPORT, dns.Port.ToString());
         }
 
-        // Server
-        Dial(NameList.AIO_TGTHOST, await server.AutoResolveHostnameAsync());
-        Dial(NameList.AIO_TGTPORT, server.Port.ToString());
+        // The main listener can use IPv6 or a LAN address. Private route listeners
+        // (including the shared DNS route) always bind to IPv4 loopback.
+        var dnsRoute = _plan?.DnsRoute ?? 0;
+        Dial(NameList.AIO_TGTHOST, dnsRoute > 0 ? IPAddress.Loopback.ToString() : await server.AutoResolveHostnameAsync());
+        Dial(NameList.AIO_TGTPORT, (dnsRoute > 0 ? Port(dnsRoute) : server.Port).ToString());
         Dial(NameList.AIO_TGTUSER, server.Username ?? string.Empty);
         Dial(NameList.AIO_TGTPASS, server.Password ?? string.Empty);
 
@@ -93,14 +107,68 @@ public class NFController : IModeController
 
     public void HotReloadRules(HotRuleOverlay overlay)
     {
-        var (handle, bypass, handleIps, bypassIps) = overlay.BuildEffectiveRules(_mode);
-        DialRuleSnapshot(handle, bypass, handleIps, bypassIps);
+        lock (RuleSync)
+        {
+            var (handle, bypass, handleIps, bypassIps) = overlay.BuildEffectiveRules(_mode);
+            var groups = _plan == null ? null :
+                BuildGroups(_plan, handle, _savedRouteRules.Entries.Concat(overlay.Entries));
+            DialRuleSnapshot(handle, bypass, handleIps, bypassIps, groups);
+        }
     }
 
-    public void CommitBaseModeUpdate(Redirector updatedBase)
+    internal sealed record Group(int ModeId, int Tcp, int Udp, List<string> Names,
+        List<string> HandleIps, List<string> BypassIps);
+
+    internal static List<Group> BuildGroups(SceneRoutePlan plan, List<string> names,
+        IEnumerable<HotRuleEntry> edits)
+    {
+        var groups = new List<Group>();
+        var comparer = StringComparer.OrdinalIgnoreCase;
+        var handled = new HashSet<string>(names, comparer);
+        var remaining = new HashSet<string>(names, comparer);
+        var common = new HotRuleOverlay();
+        foreach (var source in plan.Processes.Where(p => p.IsOverlay || p.Mode.Handle.Count == 0))
+        {
+            foreach (var ip in source.Mode.HandleIPs)
+                common.Add(HotRuleKind.HandleIp, ip);
+            foreach (var ip in source.Mode.BypassIPs)
+                common.Add(HotRuleKind.BypassIp, ip);
+        }
+        // A merged allowlist can be empty even though one of the source modes
+        // restricts IPs. Replay edits on each source instead of diffing merged lists.
+        foreach (var edit in edits)
+            if (edit.Kind is HotRuleKind.HandleIp or HotRuleKind.BypassIp)
+                common.Add(edit.Kind, edit.Pattern);
+        foreach (var route in plan.Processes)
+        {
+            var rules = route.Mode.Handle.Select(n => n.Trim()).Where(handled.Contains).ToList();
+            if (rules.Count == 0)
+                continue;
+            remaining.ExceptWith(rules);
+            var effective = common.BuildEffectiveRules(route.Mode);
+            groups.Add(new(route.ModeId, route.TcpRoute, route.UdpRoute, rules, effective.HandleIPs, effective.BypassIPs));
+        }
+        if (remaining.Count > 0)
+        {
+            var only = plan.Processes.Count == 1 ? plan.Processes[0] : null;
+            var effective = common.BuildEffectiveRules(only?.Mode ?? new Redirector());
+            groups.Add(new(only?.ModeId ?? int.MaxValue, only?.TcpRoute ?? plan.TcpRoute,
+                only?.UdpRoute ?? plan.UdpRoute, names.Where(remaining.Contains).ToList(),
+                effective.HandleIPs, effective.BypassIPs));
+        }
+        return groups;
+    }
+
+    public void CommitBaseModeUpdate(Redirector updatedBase, IReadOnlyList<HotRuleEntry> saved)
     {
         lock (RuleSync)
+        {
+            if (_plan != null)
+                foreach (var edit in saved)
+                    if (edit.Kind is HotRuleKind.HandleIp or HotRuleKind.BypassIp)
+                        _savedRouteRules.Add(edit.Kind, edit.Pattern);
             _mode = updatedBase;
+        }
     }
 
     public static void ApplyTrackingOptions(bool trackConnections, bool trackUnmatched)
@@ -196,66 +264,71 @@ public class NFController : IModeController
         IReadOnlyList<string> handle,
         IReadOnlyList<string> bypass,
         IReadOnlyList<string> handleIps,
-        IReadOnlyList<string> bypassIps)
+        IReadOnlyList<string> bypassIps,
+        IReadOnlyList<Group>? groups)
     {
-        lock (RuleSync)
+        var invalidProcess = new List<string>();
+        var invalidIps = new List<string>();
+
+        Dial(NameList.AIO_BEGINRULES, string.Empty);
+        try
         {
-            var invalidProcess = new List<string>();
-            var invalidIps = new List<string>();
+            Dial(NameList.AIO_CLRNAME, string.Empty);
+            Dial(NameList.AIO_CLRIP, string.Empty);
 
-            Dial(NameList.AIO_BEGINRULES, string.Empty);
-            try
+            foreach (var s in bypass)
             {
-                Dial(NameList.AIO_CLRNAME, string.Empty);
-                Dial(NameList.AIO_CLRIP, string.Empty);
+                if (!Dial(NameList.AIO_BYPNAME, s))
+                    invalidProcess.Add(s);
+            }
 
-                foreach (var s in bypass)
-                {
-                    if (!Dial(NameList.AIO_BYPNAME, s))
-                        invalidProcess.Add(s);
-                }
+            // Bypass only Netch itself, bundled helper programs and the selected external core.
+            var coreExecutable = (MainController.ServerController as Guard)?.ExecutablePath;
+            foreach (var rule in BuildSelfBypassRules(Global.NetchDir, Global.NetchExecutable, coreExecutable))
+            {
+                if (!Dial(NameList.AIO_BYPNAME, rule))
+                    invalidProcess.Add(rule);
+            }
 
-                foreach (var s in handle)
-                {
-                    if (!Dial(NameList.AIO_ADDNAME, s))
-                        invalidProcess.Add(s);
-                }
-
-                // Bypass only Netch itself, bundled helper programs and the selected external core.
-                var coreExecutable = (MainController.ServerController as Guard)?.ExecutablePath;
-                foreach (var rule in BuildSelfBypassRules(Global.NetchDir, Global.NetchExecutable, coreExecutable))
-                {
-                    if (!Dial(NameList.AIO_BYPNAME, rule))
-                        invalidProcess.Add(rule);
-                }
-
-                foreach (var ip in bypassIps)
-                {
+            void SendRules(IReadOnlyList<string> names, IReadOnlyList<string> include, IReadOnlyList<string> exclude)
+            {
+                foreach (var name in names)
+                    if (!Dial(NameList.AIO_ADDNAME, name))
+                        invalidProcess.Add(name);
+                foreach (var ip in exclude)
                     if (!RouteUtils.TryNormalizeIpOrCidr(ip, out var normalized) || !Dial(NameList.AIO_BYPIP, normalized))
                         invalidIps.Add(ip);
-                }
-
-                foreach (var ip in handleIps)
-                {
+                foreach (var ip in include)
                     if (!RouteUtils.TryNormalizeIpOrCidr(ip, out var normalized) || !Dial(NameList.AIO_ADDIP, normalized))
                         invalidIps.Add(ip);
-                }
-
-                if (invalidProcess.Any())
-                    throw new MessageException(GenerateInvalidRulesMessage(invalidProcess));
-
-                if (invalidIps.Any())
-                    throw new MessageException(GenerateInvalidIpRulesMessage(invalidIps));
-
-                if (!Dial(NameList.AIO_COMMITRULES, string.Empty))
-                    throw new MessageException("Failed to apply Redirector rules.");
             }
-            catch
+
+            if (groups == null)
+                SendRules(handle, handleIps, bypassIps);
+            else
             {
-                Dial(NameList.AIO_BEGINRULES, string.Empty);
-                Dial(NameList.AIO_COMMITRULES, string.Empty);
-                throw;
+                foreach (var group in groups)
+                {
+                    if (!Dial(NameList.AIO_ROUTE, $"{group.ModeId} {Port(group.Tcp)} {Port(group.Udp)}"))
+                        throw new MessageException(i18N.Translate("Could not configure process routes. Update Redirector.dll."));
+                    SendRules(group.Names, group.HandleIps, group.BypassIps);
+                }
             }
+
+            if (invalidProcess.Any())
+                throw new MessageException(GenerateInvalidRulesMessage(invalidProcess));
+
+            if (invalidIps.Any())
+                throw new MessageException(GenerateInvalidIpRulesMessage(invalidIps));
+
+            if (!Dial(NameList.AIO_COMMITRULES, string.Empty))
+                throw new MessageException("Failed to apply Redirector rules.");
+        }
+        catch
+        {
+            Dial(NameList.AIO_BEGINRULES, string.Empty);
+            Dial(NameList.AIO_COMMITRULES, string.Empty);
+            throw;
         }
     }
 

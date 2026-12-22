@@ -61,7 +61,7 @@ static bool ReceiveExactly(SOCKET socket, char* buffer, int length)
 	return true;
 }
 
-SOCKET SocksHelper::Connect()
+static SOCKET ConnectProxy(unsigned short routePort)
 {
 	auto client = WSASocketW(AF_INET6, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
 	if (client == INVALID_SOCKET)
@@ -86,10 +86,16 @@ SOCKET SocksHelper::Connect()
 
 	wstring hostCopy;
 	wstring portCopy;
+	if (routePort == 0)
 	{
 		shared_lock<shared_mutex> sl(configLock);
 		hostCopy = tgtHost;
 		portCopy = tgtPort;
+	}
+	else
+	{
+		hostCopy = L"127.0.0.1";
+		portCopy = to_wstring(routePort);
 	}
 
 	if (!WSAConnectByNameW(client, const_cast<LPWSTR>(hostCopy.c_str()), const_cast<LPWSTR>(portCopy.c_str()), NULL, NULL, NULL, NULL, &timeout, NULL))
@@ -126,10 +132,16 @@ SOCKET SocksHelper::Connect()
 	return client;
 }
 
-bool SocksHelper::Handshake(SOCKET client)
+SOCKET SocksHelper::Connect()
+{
+	return ConnectProxy(0);
+}
+
+static bool HandshakeProxy(SOCKET client, unsigned short routePort)
 {
 	string userCopy;
 	string passCopy;
+	if (routePort == 0)
 	{
 		shared_lock<shared_mutex> sl(configLock);
 		userCopy = tgtUsername;
@@ -221,6 +233,11 @@ bool SocksHelper::Handshake(SOCKET client)
 	}
 
 	return true;
+}
+
+bool SocksHelper::Handshake(SOCKET client)
+{
+	return HandshakeProxy(client, 0);
 }
 
 bool SocksHelper::SplitAddr(SOCKET client, PSOCKADDR_IN6 addr, bool resolveDomain)
@@ -372,6 +389,27 @@ static bool IsWildcardAddress(PSOCKADDR_IN6 address)
 	return address->sin6_family == AF_INET6 && IN6_IS_ADDR_UNSPECIFIED(&address->sin6_addr);
 }
 
+static IN_ADDR MakeRouteLoopbackAddress(unsigned short routePort)
+{
+	IN_ADDR address{};
+	address.S_un.S_addr = htonl(0x7F010000u | static_cast<uint32_t>(routePort));
+	return address;
+}
+
+static void NormalizeMappedRelayAddress(PSOCKADDR_IN6 address)
+{
+	if (address->sin6_family != AF_INET6 || !IN6_IS_ADDR_V4MAPPED(&address->sin6_addr))
+		return;
+
+	SOCKADDR_IN ipv4{};
+	ipv4.sin_family = AF_INET;
+	ipv4.sin_port = address->sin6_port;
+	memcpy(&ipv4.sin_addr, address->sin6_addr.u.Byte + 12, sizeof(IN_ADDR));
+
+	memset(address, 0, sizeof(SOCKADDR_IN6));
+	memcpy(address, &ipv4, sizeof(ipv4));
+}
+
 static bool ReplaceWildcardAddressFromPeer(SOCKET client, PSOCKADDR_IN6 address)
 {
 	SOCKADDR_STORAGE peer{};
@@ -422,6 +460,11 @@ static bool ReplaceWildcardAddressFromPeer(SOCKET client, PSOCKADDR_IN6 address)
 	return false;
 }
 
+SocksHelper::TCP::TCP(unsigned short port)
+	: routePort_(port)
+{
+}
+
 SocksHelper::TCP::~TCP()
 {
 	Close();
@@ -440,13 +483,13 @@ void SocksHelper::TCP::Close()
 
 bool SocksHelper::TCP::Connect(PSOCKADDR_IN6 target)
 {
-	const SOCKET s = SocksHelper::Connect();
+	const SOCKET s = ConnectProxy(routePort_);
 	if (s == INVALID_SOCKET)
 		return false;
 
 	tcpSocket.store(s);
 
-	if (!SocksHelper::Handshake(s))
+	if (!HandshakeProxy(s, routePort_))
 	{
 		Close();
 		return false;
@@ -514,6 +557,11 @@ bool SocksHelper::TCP::Connect(PSOCKADDR_IN6 target)
 	else
 		Close();
 	return connected;
+}
+
+SocksHelper::UDP::UDP(unsigned short port)
+	: routePort_(port)
+{
 }
 
 SocksHelper::UDP::~UDP()
@@ -585,12 +633,12 @@ static bool IsSameUdpEndpoint(const SOCKADDR_IN6& from, const SOCKADDR_IN6& expe
 
 bool SocksHelper::UDP::Associate()
 {
-	const SOCKET s = SocksHelper::Connect();
+	const SOCKET s = ConnectProxy(routePort_);
 	if (s == INVALID_SOCKET)
 		return false;
 	tcpSocket.store(s);
 
-	if (!SocksHelper::Handshake(s))
+	if (!HandshakeProxy(s, routePort_))
 		return false;
 
 	char buffer[10]{};
@@ -631,6 +679,16 @@ bool SocksHelper::UDP::Associate()
 
 bool SocksHelper::UDP::CreateUDP()
 {
+	if (routePort_ != 0)
+	{
+		NormalizeMappedRelayAddress(&this->address);
+		if (this->address.sin6_family != AF_INET)
+		{
+			printf("[Redirector][SocksHelper::UDP::CreateUDP] Non-default route requires an IPv4 UDP relay\n");
+			return false;
+		}
+	}
+
 	SOCKET u = INVALID_SOCKET;
 	if (this->address.sin6_family == AF_INET)
 	{
@@ -644,6 +702,8 @@ bool SocksHelper::UDP::CreateUDP()
 		SOCKADDR_IN bindaddr;
 		memset(&bindaddr, 0, sizeof(SOCKADDR_IN));
 		bindaddr.sin_family = AF_INET;
+		if (routePort_ != 0)
+			bindaddr.sin_addr = MakeRouteLoopbackAddress(routePort_);
 
 		if (::bind(u, (PSOCKADDR)&bindaddr, sizeof(SOCKADDR_IN)) == SOCKET_ERROR)
 		{

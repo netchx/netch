@@ -168,7 +168,7 @@ public static class NodeGroupHelper
             return 0;
 
         var sceneList = scenes ?? Global.Settings.Scenes;
-        return sceneList == null ? 0 : sceneList.Count(scene => ids.Contains(scene.ServerId));
+        return sceneList == null ? 0 : sceneList.Count(scene => scene.GetReferencedServerIds().Any(ids.Contains));
     }
 
     private static HashSet<string> CollectExistingGroupNames(

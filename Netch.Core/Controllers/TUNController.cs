@@ -21,7 +21,8 @@ public class TUNController : IModeController
     private TunMode _mode = new();
     private SocksServer? _socksServer;
     private string? _resolvedProxyAddress;
-    private IPAddress? _serverRemoteAddress;
+    internal IReadOnlyList<IPAddress>? FirstHops { get; set; }
+    private IPAddress[] _serverRemoteAddresses = [];
     private TUNConfig _tunConfig = new();
 
     private NetRoute _tun;
@@ -51,12 +52,17 @@ public class TUNController : IModeController
         _tunConfig = tunMode.Network ?? Global.Settings.TUNTAP;
         ValidateConfiguration(_mode, _tunConfig);
 
-        (_resolvedProxyAddress, _serverRemoteAddress) = await ResolveProxyAsync(server);
-        if (IPAddress.IsLoopback(_serverRemoteAddress) ||
-            (!_tunConfig.EnableIPv6 && _serverRemoteAddress.AddressFamily == AddressFamily.InterNetworkV6))
-            _serverRemoteAddress = null;
-        if (_serverRemoteAddress != null)
-            Log.Information("Resolved proxy server route exclusion: {Address}", _serverRemoteAddress);
+        var hops = FirstHops;
+        if (hops == null)
+        {
+            var resolved = await ResolveProxyAsync(server);
+            _resolvedProxyAddress = resolved.ProxyAddress;
+            hops = [resolved.BypassAddress];
+        }
+        else
+            _resolvedProxyAddress = server.Address;
+        _serverRemoteAddresses = hops.Where(ip => !IPAddress.IsLoopback(ip) &&
+            (_tunConfig.EnableIPv6 || ip.AddressFamily == AddressFamily.InterNetwork)).Distinct().ToArray();
 
         _outbound = NetRoute.GetBestRouteTemplate();
         if (_tunConfig.EnableIPv6 && NeedsIPv6Outbound())
@@ -167,7 +173,7 @@ public class TUNController : IModeController
             _ipv6Configured = false;
             _socksServer = null;
             _resolvedProxyAddress = null;
-            _serverRemoteAddress = null;
+            _serverRemoteAddresses = [];
             _outbound6 = null;
         }
 
@@ -264,8 +270,8 @@ public class TUNController : IModeController
                 otherBootstrapIps = await ResolveEndpointIpsAsync(otherEndpoint, _ipv6Configured, "AioDNS international");
         }
 
-        if (_serverRemoteAddress != null)
-            EnsureAddressHostRoute(_outbound, _outbound6, _serverRemoteAddress);
+        foreach (var hop in _serverRemoteAddresses)
+            EnsureAddressHostRoute(_outbound, _outbound6, hop);
 
         EnsureTrackedRoutes(_outbound, _outbound6, _tunConfig.BypassIPs);
         EnsureTrackedRoutes(_tun, _ipv6Configured ? _tun6 : null, _mode.Handle);
@@ -425,7 +431,7 @@ public class TUNController : IModeController
 
     private bool NeedsIPv6Outbound()
     {
-        if (_serverRemoteAddress?.AddressFamily == AddressFamily.InterNetworkV6)
+        if (_serverRemoteAddresses.Any(ip => ip.AddressFamily == AddressFamily.InterNetworkV6))
             return true;
 
         if (_tunConfig.BypassIPs.Concat(_mode.Bypass).Any(IsIPv6Route))

@@ -140,12 +140,16 @@ public class ModeRuleUpgradeTests
         fixture.PutMode(@"Game\Steam.txt", "# Steam,0\nsteam\n");
         fixture.PutLegacyBaseline();
         var scene = new Scene { ModeId = @"Game\Steam.txt", HotRuleModeId = @"Game\Steam.txt" };
+        var binding = new ModeRouteBinding(Udp: new RouteTarget("exit", "front"));
+        scene.ModeRoutes[scene.ModeId] = binding;
         var settings = fixture.LegacySettings(scene);
         var before = File.ReadAllText(fixture.Mode(ModeService.ManifestFileName));
 
         Assert.IsNull(await fixture.Upgrade(settings, () => throw new IOException("Simulated settings write failure")));
         Assert.AreEqual(@"Game\Steam.txt", scene.ModeId);
         Assert.AreEqual(@"Game\Steam.txt", scene.HotRuleModeId);
+        Assert.AreEqual(binding, scene.ModeRoutes.Single().Value);
+        Assert.AreEqual(scene.ModeId, scene.ModeRoutes.Single().Key);
         Assert.AreEqual(ModeRuleSource.LegacyDirectory, settings.ModeRepositoryPath);
         Assert.AreEqual(before, File.ReadAllText(fixture.Mode(ModeService.ManifestFileName)));
         Assert.IsTrue(File.Exists(fixture.Mode(@"Game\Steam.txt")));
@@ -153,6 +157,7 @@ public class ModeRuleUpgradeTests
 
         Assert.IsNotNull(await fixture.Upgrade(settings));
         Assert.AreEqual(@"Game\Steam.json", scene.ModeId);
+        Assert.AreEqual(binding, scene.ModeRoutes[scene.ModeId]);
         var manifest = JsonSerializer.Deserialize<ModeRuleManifest>(File.ReadAllText(fixture.Mode(ModeService.ManifestFileName)));
         Assert.IsNotNull(manifest);
         Assert.AreEqual(ModeRuleSource.Key, manifest.Source);

@@ -33,6 +33,8 @@ public abstract class Guard
 
     protected virtual IEnumerable<string> FailedKeywords { get; } = new List<string>();
 
+    protected virtual bool IsReadyLine(string line) => StartedKeywords.Any(s => line.Contains(s));
+
     public abstract string Name { get; }
 
     private State State { get; set; } = State.Waiting;
@@ -101,8 +103,8 @@ public abstract class Guard
 
         if (RedirectOutput)
         {
-            ReadOutputAsync(Instance.StandardOutput).Forget();
-            ReadOutputAsync(Instance.StandardError).Forget();
+            ReadOutputAsync(Instance.StandardOutput, _startResult).Forget();
+            ReadOutputAsync(Instance.StandardError, _startResult).Forget();
 
             if (!StartedKeywords.Any())
             {
@@ -134,30 +136,32 @@ public abstract class Guard
         }
     }
 
-    private async Task ReadOutputAsync(TextReader reader)
+    private async Task ReadOutputAsync(TextReader reader, TaskCompletionSource<bool> attempt)
     {
         try
         {
             string? line;
             while ((line = await reader.ReadLineAsync()) != null)
             {
+                if (attempt != _startResult)
+                    return;
                 var writer = _logStreamWriter;
                 if (writer != null)
                     await writer.WriteLineAsync(line);
 
                 OnReadNewLine(line);
 
-                if (State == State.Starting)
+                if (State == State.Starting && attempt == _startResult)
                 {
-                    if (StartedKeywords.Any(s => line.Contains(s)))
+                    if (IsReadyLine(line))
                     {
                         State = State.Started;
-                        _startResult?.TrySetResult(true);
+                        attempt.TrySetResult(true);
                     }
                     else if (FailedKeywords.Any(s => line.Contains(s)))
                     {
                         State = State.Stopped;
-                        _startResult?.TrySetResult(false);
+                        attempt.TrySetResult(false);
                     }
                 }
             }

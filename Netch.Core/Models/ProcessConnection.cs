@@ -55,6 +55,18 @@ public sealed class ProcessConnectionSnapshot
     [JsonPropertyName("ruleSource")]
     public string RuleSource { get; set; } = string.Empty;
 
+    [JsonPropertyName("modeId")]
+    public uint ModeId { get; set; }
+
+    [JsonPropertyName("routePort")]
+    public ushort RoutePort { get; set; }
+
+    [JsonIgnore]
+    public string ModeLabel { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public string RouteLabel { get; set; } = string.Empty;
+
     [JsonPropertyName("closeReason")]
     public string CloseReason { get; set; } = string.Empty;
 
@@ -68,7 +80,14 @@ public sealed class ProcessConnectionSnapshot
     public bool IsActive => string.Equals(State, "Active", StringComparison.OrdinalIgnoreCase);
 
     [JsonIgnore]
-    public bool IsDirect => string.Equals(Action, "DIRECT", StringComparison.OrdinalIgnoreCase);
+    public bool IsEtwDirect => ModeId == 0 &&
+        string.Equals(Action, "DIRECT", StringComparison.OrdinalIgnoreCase);
+
+    [JsonIgnore]
+    public bool IsRoutedDirect => ModeId != 0 && RoutePort == 0;
+
+    [JsonIgnore]
+    public bool IsDirect => IsEtwDirect || IsRoutedDirect;
 
     [JsonIgnore]
     public bool CanClose => IsActive && !IsDirect;
@@ -160,6 +179,22 @@ public sealed class ProcessConnectionEvent
 
     [JsonPropertyName("ruleSource")]
     public string RuleSource { get; set; } = string.Empty;
+
+    [JsonPropertyName("modeId")]
+    public uint ModeId { get; set; }
+
+    [JsonPropertyName("routePort")]
+    public ushort RoutePort { get; set; }
+
+    [JsonIgnore]
+    public string ModeLabel { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public string RouteLabel { get; set; } = string.Empty;
+
+    [JsonIgnore]
+    public bool IsDirect => (ModeId != 0 && RoutePort == 0) ||
+        string.Equals(Action, "DIRECT", StringComparison.OrdinalIgnoreCase);
 
     [JsonPropertyName("upBytes")]
     public ulong UpBytes { get; set; }

@@ -20,6 +20,7 @@ namespace
 		ENDPOINT_ID endpointId = 0;
 		SOCKADDR_IN6 remote{};
 		uint64_t connId = 0;
+		unsigned short routePort = 0;
 		chrono::steady_clock::time_point createdAt;
 	};
 
@@ -333,6 +334,7 @@ namespace
 
 		SOCKADDR_IN6 target{};
 		uint64_t connId = 0;
+		unsigned short routePort = 0;
 		vector<uint64_t> expiredConnIds;
 		bool found = false;
 		{
@@ -345,6 +347,7 @@ namespace
 			{
 				target = it->second.remote;
 				connId = it->second.connId;
+				routePort = it->second.routePort;
 				g_tcpContext.erase(it);
 				found = true;
 			}
@@ -359,7 +362,7 @@ namespace
 			return;
 		}
 
-		auto remote = make_shared<SocksHelper::TCP>();
+		auto remote = make_shared<SocksHelper::TCP>(routePort);
 		if (!remote->Connect(&target))
 		{
 			closesocket(client);
@@ -630,7 +633,7 @@ void TCPHandler::FREE()
 		ConnectionTracker::MarkClosed(pendingId, "Redirector stopped");
 }
 
-void TCPHandler::CreateHandler(ENDPOINT_ID id, SOCKADDR_IN6 client, SOCKADDR_IN6 remote, uint64_t connId)
+void TCPHandler::CreateHandler(ENDPOINT_ID id, SOCKADDR_IN6 client, SOCKADDR_IN6 remote, uint64_t connId, unsigned short port)
 {
 	vector<uint64_t> expiredConnIds;
 	{
@@ -644,7 +647,7 @@ void TCPHandler::CreateHandler(ENDPOINT_ID id, SOCKADDR_IN6 client, SOCKADDR_IN6
 		if (existingIt != g_tcpContext.end() && existingIt->second.connId != 0)
 			expiredConnIds.push_back(existingIt->second.connId);
 
-		g_tcpContext[key] = { id, remote, connId, now };
+		g_tcpContext[key] = { id, remote, connId, port, now };
 	}
 
 	for (uint64_t expiredId : expiredConnIds)

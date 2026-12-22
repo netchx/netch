@@ -7,15 +7,77 @@
     xmlns:vm="using:Netch.App.ViewModels"
     CloseButtonText="{h:Tr Text=Cancel}"
     DefaultButton="Primary"
-    IsPrimaryButtonEnabled="{x:Bind ViewModel.CanSave, Mode=OneWay}"
     PrimaryButtonText="{h:Tr Text=Save}"
     Style="{StaticResource DefaultContentDialogStyle}">
 
     <ContentDialog.Resources>
-        <Style x:Key="SceneFieldLabel" TargetType="TextBlock" BasedOn="{StaticResource CaptionTextBlockStyle}">
+        <Style x:Key="ScenePickerFrame" TargetType="Border" BasedOn="{StaticResource NetchCard}">
+            <Setter Property="Height" Value="270" />
+            <Setter Property="Padding" Value="2" />
+            <Setter Property="CornerRadius" Value="6" />
+        </Style>
+        <Style x:Key="SceneSearchIcon" TargetType="FontIcon" BasedOn="{StaticResource NetchSecondaryIcon}">
+            <Setter Property="Glyph" Value="&#xE721;" />
             <Setter Property="FontSize" Value="13" />
-            <Setter Property="Height" Value="17" />
+            <Setter Property="IsHitTestVisible" Value="False" />
+            <Setter Property="HorizontalAlignment" Value="Left" />
+            <Setter Property="Margin" Value="11,0,0,0" />
+        </Style>
+        <Style x:Key="AccentLink" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            <Setter Property="FontSize" Value="12" />
+            <Setter Property="Padding" Value="5,3" />
+            <Setter Property="MinHeight" Value="26" />
+        </Style>
+        <Style x:Key="RouteModeRow" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="CornerRadius" Value="5"/>
+            <Setter Property="Padding" Value="12,6"/>
+            <Setter Property="MinHeight" Value="40"/>
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}"/>
+        </Style>
+        <Style x:Key="RouteAddMode" TargetType="Button" BasedOn="{StaticResource AccentLink}">
+            <Setter Property="Width" Value="36" />
+            <Setter Property="Height" Value="30" />
+            <Setter Property="BorderThickness" Value="1" />
+            <Setter Property="BorderBrush" Value="{ThemeResource ControlStrokeColorSecondaryBrush}" />
+            <Setter Property="Margin" Value="0,0,12,0" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="RouteChoiceButton" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+            <Setter Property="Background" Value="Transparent" />
+            <Setter Property="BorderBrush" Value="Transparent" />
+            <Setter Property="BorderThickness" Value="0" />
+            <Setter Property="CornerRadius" Value="5" />
+            <Setter Property="HorizontalAlignment" Value="Stretch" />
+            <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            <Setter Property="VerticalContentAlignment" Value="Center" />
+            <Setter Property="Padding" Value="9,7,8,7" />
+            <Setter Property="MinHeight" Value="34" />
+        </Style>
+        <Style x:Key="RouteChoiceButtonSelected" TargetType="Button" BasedOn="{StaticResource RouteChoiceButton}">
+            <Setter Property="Background" Value="{ThemeResource SubtleFillColorSecondaryBrush}" />
+        </Style>
+        <Style x:Key="RoutePrimaryText" TargetType="TextBlock">
+            <Setter Property="Foreground" Value="{ThemeResource TextFillColorPrimaryBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="RouteSecondaryText" TargetType="TextBlock">
             <Setter Property="Foreground" Value="{ThemeResource TextFillColorSecondaryBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+            <Setter Property="TextTrimming" Value="CharacterEllipsis" />
+        </Style>
+        <Style x:Key="RouteAccentIcon" TargetType="FontIcon">
+            <Setter Property="Foreground" Value="{ThemeResource AccentTextFillColorPrimaryBrush}" />
+            <Setter Property="VerticalAlignment" Value="Center" />
+        </Style>
+        <Style x:Key="RouteDivider" TargetType="Border">
+            <Setter Property="Height" Value="1" />
+            <Setter Property="Background" Value="{ThemeResource DividerStrokeColorDefaultBrush}" />
         </Style>
         <Style x:Key="PickerFlyoutPresenterStyle" TargetType="FlyoutPresenter">
             <Setter Property="Padding" Value="8" />
@@ -54,6 +116,56 @@
                 </Grid>
             </Border>
         </DataTemplate>
+        <DataTemplate x:Key="NodePickerItemTemplate" x:DataType="vm:NodeOption">
+            <Grid ColumnSpacing="8" ToolTipService.ToolTip="{x:Bind Label}">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock
+                    VerticalAlignment="Center"
+                    Text="{x:Bind Name}"
+                    TextTrimming="CharacterEllipsis" />
+                <Border
+                    Grid.Column="1"
+                    Padding="6,1"
+                    VerticalAlignment="Center"
+                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
+                    CornerRadius="4">
+                    <TextBlock
+                        FontSize="11.5"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{x:Bind Protocol}" />
+                </Border>
+                <Grid Grid.Column="2" VerticalAlignment="Center">
+                    <TextBlock
+                        FontFamily="Consolas"
+                        FontSize="12"
+                        Foreground="{ThemeResource SystemFillColorSuccessBrush}"
+                        Text="{x:Bind DelayText}"
+                        Visibility="{x:Bind FastDelay}" />
+                    <TextBlock
+                        FontFamily="Consolas"
+                        FontSize="12"
+                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
+                        Text="{x:Bind DelayText}"
+                        Visibility="{x:Bind SlowDelay}" />
+                    <TextBlock
+                        FontFamily="Consolas"
+                        FontSize="12"
+                        Foreground="{ThemeResource SystemFillColorCriticalBrush}"
+                        Text="{x:Bind DelayText}"
+                        Visibility="{x:Bind Timeout}" />
+                    <TextBlock
+                        FontFamily="Consolas"
+                        FontSize="12"
+                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
+                        Text="{x:Bind PendingDelayText}"
+                        Visibility="{x:Bind PendingDelay}" />
+                </Grid>
+            </Grid>
+        </DataTemplate>
     </ContentDialog.Resources>
     <ContentDialog.CloseButtonStyle>
         <Style TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
@@ -61,658 +173,184 @@
         </Style>
     </ContentDialog.CloseButtonStyle>
 
-    <StackPanel Width="422" Spacing="12">
-        <InfoBar x:Name="SaveError" IsClosable="False" Severity="Error" Visibility="Collapsed" />
-        <Grid ColumnSpacing="12">
+    <StackPanel x:Name="DialogBody" Width="422" Spacing="12">
+        <Grid ColumnSpacing="6">
             <Grid.ColumnDefinitions>
                 <ColumnDefinition Width="Auto" />
                 <ColumnDefinition Width="*" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
             </Grid.ColumnDefinitions>
-            <Button
-                x:Name="IconButton"
-                Width="47" Height="40" Padding="0"
-                VerticalAlignment="Bottom"
-                AutomationProperties.Name="{h:Tr Text=Icon}">
-                <FontIcon FontSize="18" Glyph="{x:Bind ViewModel.IconGlyph, Mode=OneWay}" />
-                <Button.Flyout>
-                    <Flyout x:Name="IconFlyout" Opening="Flyout_Opening">
-                        <GridView
-                            MaxWidth="248"
-                            IsItemClickEnabled="True"
-                            ItemClick="IconGrid_ItemClick"
-                            ItemsSource="{x:Bind ViewModel.Icons}"
-                            SelectionMode="None">
-                            <GridView.ItemTemplate>
-                                <DataTemplate x:DataType="vm:SceneIconOption">
-                                    <FontIcon
-                                        AutomationProperties.Name="{x:Bind Label}"
-                                        FontSize="18"
-                                        Glyph="{x:Bind Glyph}"
-                                        ToolTipService.ToolTip="{x:Bind Label}" />
-                                </DataTemplate>
-                            </GridView.ItemTemplate>
-                        </GridView>
-                    </Flyout>
-                </Button.Flyout>
+            <Button x:Name="BackButton" Style="{StaticResource NetchInlineButton}" Visibility="Collapsed"
+                    Click="Back_Click" AutomationProperties.Name="{h:Tr Text=Back}">
+                <FontIcon Glyph="&#xE72B;" FontSize="16"/>
             </Button>
-            <StackPanel Grid.Column="1" Spacing="4">
-                <TextBlock Style="{StaticResource SceneFieldLabel}" Text="{h:Tr Text=Name}" />
-                <TextBox
-                    x:Name="SceneNameInput" Height="35"
-                    AutomationProperties.Name="{h:Tr Text=Name}"
-                    PlaceholderText="{x:Bind ViewModel.NamePlaceholder, Mode=OneWay}"
-                    Text="{x:Bind ViewModel.SceneName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
-            </StackPanel>
+            <TextBlock x:Name="PageTitle" Grid.Column="1" FontSize="20" FontWeight="SemiBold" VerticalAlignment="Center" TextTrimming="CharacterEllipsis" />
+            <Button x:Name="TestButton" Grid.Column="2" Style="{StaticResource AccentLink}" Click="ShowRouteTests" />
+            <Button x:Name="SettingsButton" Grid.Column="3" Style="{StaticResource NetchInlineButton}" Click="Options_Click">
+                <FontIcon Glyph="&#xE9E9;" FontSize="16" />
+            </Button>
         </Grid>
-
-        <StackPanel Spacing="4">
-            <Grid ColumnSpacing="8">
+        <InfoBar x:Name="SaveError" IsClosable="False" Severity="Error" Visibility="Collapsed" />
+        <StackPanel x:Name="Home" Spacing="11">
+            <Grid x:Name="Pickers" ColumnSpacing="16" Visibility="Collapsed">
                 <Grid.ColumnDefinitions>
                     <ColumnDefinition Width="*" />
-                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
                 </Grid.ColumnDefinitions>
-                <Grid VerticalAlignment="Center" ColumnSpacing="6">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="Auto" />
-                        <ColumnDefinition Width="*" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock
-                        VerticalAlignment="Center"
-                        Style="{StaticResource SceneFieldLabel}"
-                        Text="{h:Tr Text=Mode}" />
-                    <TextBlock
-                        Grid.Column="1"
-                        VerticalAlignment="Center"
-                        FontSize="12"
-                        Foreground="{ThemeResource TextFillColorTertiaryBrush}"
-                        Text="{x:Bind ViewModel.ModeSummarySuffix, Mode=OneWay}"
-                        TextTrimming="CharacterEllipsis"
-                        Visibility="{x:Bind ViewModel.IsMultiMode, Mode=OneWay}" />
-                </Grid>
-                <Button
-                    x:Name="ModeSelector"
-                    Grid.Column="1"
-                    Height="26"
-                    MinHeight="0"
-                    Padding="8,0"
-                    HorizontalAlignment="Right"
-                    Background="Transparent"
-                    BorderThickness="0"
-                    CornerRadius="5"
-                    AutomationProperties.Name="{x:Bind ViewModel.ModeButtonAutomationName, Mode=OneWay}">
-                    <StackPanel Orientation="Horizontal" Spacing="5">
-                        <FontIcon
-                            FontSize="11"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            Glyph="&#xE710;" />
-                        <TextBlock
-                            FontSize="12.5"
-                            FontWeight="SemiBold"
-                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                            Text="{h:Tr Text='Select modes'}" />
-                    </StackPanel>
-                    <Button.Flyout>
-                        <Flyout
-                            x:Name="ModeFlyout"
-                            FlyoutPresenterStyle="{StaticResource PickerFlyoutPresenterStyle}"
-                            Opened="ModeFlyout_Opened"
-                            Opening="ModeFlyout_Opening"
-                            Placement="BottomEdgeAlignedRight">
-                            <Grid x:Name="ModeFlyoutRoot" Width="404" RowSpacing="6">
-                                <Grid.RowDefinitions>
-                                    <RowDefinition Height="Auto" />
-                                    <RowDefinition Height="*" />
-                                    <RowDefinition Height="Auto" />
-                                </Grid.RowDefinitions>
-                                <TextBox
-                                    x:Name="ModeSearchBox"
-                                    AutomationProperties.Name="{h:Tr Text='Search modes, groups, or programs…'}"
-                                    PlaceholderText="{h:Tr Text='Search modes, groups, or programs…'}"
-                                    PreviewKeyDown="ModeSearchBox_PreviewKeyDown"
-                                    TextChanged="ModeSearchBox_TextChanged" />
-                                <ListView
-                                    x:Name="ModeListView"
-                                    Grid.Row="1"
-                                    MaxHeight="228"
-                                    Padding="0,0,16,0"
-                                    IsItemClickEnabled="True"
-                                    ItemClick="ModeListView_ItemClick"
-                                    ItemContainerStyle="{StaticResource NetchCompactRow}"
-                                    SelectionMode="None">
-                                    <ListView.GroupStyle>
-                                        <GroupStyle
-                                            HeaderContainerStyle="{StaticResource PickerGroupHeaderContainerStyle}"
-                                            HeaderTemplate="{StaticResource PickerGroupHeaderTemplate}"
-                                            HidesIfEmpty="True" />
-                                    </ListView.GroupStyle>
-                                    <ListView.ItemTemplate>
-                                        <DataTemplate x:DataType="vm:ModeOption">
-                                            <Grid
-                                                AutomationProperties.Name="{x:Bind AutomationLabel, Mode=OneWay}"
-                                                ColumnSpacing="8"
-                                                Opacity="{x:Bind RowOpacity, Mode=OneWay}"
-                                                ToolTipService.ToolTip="{x:Bind DisabledReason, Mode=OneWay}">
-                                                <Grid.ColumnDefinitions>
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="*" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                    <ColumnDefinition Width="Auto" />
-                                                </Grid.ColumnDefinitions>
-                                                <Border
-                                                    Width="16"
-                                                    Height="16"
-                                                    VerticalAlignment="Center"
-                                                    Background="{ThemeResource ControlFillColorDefaultBrush}"
-                                                    BorderBrush="{ThemeResource ControlStrongStrokeColorDefaultBrush}"
-                                                    BorderThickness="1"
-                                                    CornerRadius="3">
-                                                    <Border
-                                                        Background="{ThemeResource AccentFillColorDefaultBrush}"
-                                                        CornerRadius="2"
-                                                        Visibility="{x:Bind CheckVisibility, Mode=OneWay}">
-                                                        <FontIcon
-                                                            HorizontalAlignment="Center"
-                                                            VerticalAlignment="Center"
-                                                            FontSize="10"
-                                                            Foreground="{ThemeResource TextOnAccentFillColorPrimaryBrush}"
-                                                            Glyph="&#xE73E;" />
-                                                    </Border>
-                                                </Border>
-                                                <TextBlock
-                                                    Grid.Column="1"
-                                                    VerticalAlignment="Center"
-                                                    Text="{x:Bind Name}"
-                                                    TextTrimming="CharacterEllipsis" />
-                                                <TextBlock
-                                                    Grid.Column="2"
-                                                    VerticalAlignment="Center"
-                                                    FontSize="11"
-                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                    Text="{x:Bind ConflictHint, Mode=OneWay}"
-                                                    Visibility="{x:Bind HasConflictHint, Mode=OneWay}" />
-                                                <Grid Grid.Column="3" VerticalAlignment="Center">
-                                                    <Border
-                                                        Padding="6,1"
-                                                        Background="{ThemeResource NetchUpdateFill}"
-                                                        CornerRadius="4"
-                                                        Visibility="{x:Bind IsProcess}">
-                                                        <TextBlock
-                                                            FontSize="11.5"
-                                                            Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                                            Text="{x:Bind TypeName}" />
-                                                    </Border>
-                                                    <Border
-                                                        Padding="6,1"
-                                                        Background="{ThemeResource NetchSuccessFill}"
-                                                        CornerRadius="4"
-                                                        Visibility="{x:Bind IsWebProxy}">
-                                                        <TextBlock
-                                                            FontSize="11.5"
-                                                            Foreground="{ThemeResource SystemFillColorSuccessBrush}"
-                                                            Text="{x:Bind TypeName}" />
-                                                    </Border>
-                                                    <Border
-                                                        Padding="6,1"
-                                                        Background="{ThemeResource NetchWarningFill}"
-                                                        CornerRadius="4"
-                                                        Visibility="{x:Bind IsTun}">
-                                                        <TextBlock
-                                                            FontSize="11.5"
-                                                            Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                                            Text="{x:Bind TypeName}" />
-                                                    </Border>
-                                                    <Border
-                                                        Padding="6,1"
-                                                        Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                                        CornerRadius="4"
-                                                        Visibility="{x:Bind IsShare}">
-                                                        <TextBlock
-                                                            FontSize="11.5"
-                                                            Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                            Text="{x:Bind TypeName}" />
-                                                    </Border>
-                                                </Grid>
-                                            </Grid>
-                                        </DataTemplate>
-                                    </ListView.ItemTemplate>
-                                </ListView>
-                                <TextBlock
-                                    x:Name="ModeEmptyText"
-                                    Grid.Row="1"
-                                    Margin="0,24"
-                                    HorizontalAlignment="Center"
-                                    VerticalAlignment="Center"
-                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                    Text="{h:Tr Text='No matching modes'}"
-                                    Visibility="Collapsed" />
-                                <Grid
-                                    Grid.Row="2"
-                                    Padding="4,6,4,0"
-                                    BorderBrush="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                    BorderThickness="0,1,0,0"
-                                    ColumnSpacing="8">
-                                    <Grid.ColumnDefinitions>
-                                        <ColumnDefinition Width="*" />
-                                        <ColumnDefinition Width="Auto" />
-                                        <ColumnDefinition Width="Auto" />
-                                    </Grid.ColumnDefinitions>
-                                    <TextBlock
-                                        VerticalAlignment="Center"
-                                        FontSize="12"
-                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                        Text="{x:Bind ViewModel.SelectedModesCountText, Mode=OneWay}" />
-                                    <Button
-                                        Grid.Column="1"
-                                        Height="28"
-                                        MinHeight="0"
-                                        Padding="10,0"
-                                        Click="ClearModes_Click"
-                                        Content="{h:Tr Text=Clear}"
-                                        IsEnabled="{x:Bind ViewModel.HasMode, Mode=OneWay}" />
-                                    <Button
-                                        Grid.Column="2"
-                                        Height="28"
-                                        MinHeight="0"
-                                        Padding="12,0"
-                                        Click="DoneModes_Click"
-                                        Content="{h:Tr Text=Done}"
-                                        Style="{StaticResource AccentButtonStyle}" />
-                                </Grid>
-                            </Grid>
-                        </Flyout>
-                    </Button.Flyout>
-                </Button>
-            </Grid>
-            <Border
-                x:Name="ModeCard"
-                Background="{ThemeResource ControlFillColorDefaultBrush}"
-                BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
-                BorderThickness="1"
-                CornerRadius="7">
-                <StackPanel>
-                    <Button
-                        x:Name="EmptyModeButton"
-                        MinHeight="38"
-                        Padding="11,0"
-                        HorizontalAlignment="Stretch"
-                        HorizontalContentAlignment="Stretch"
-                        Background="Transparent"
-                        BorderThickness="0"
-                        CornerRadius="6"
-                        AutomationProperties.Name="{x:Bind ViewModel.ModePlaceholder}"
-                        Click="EmptyModeButton_Click"
-                        Visibility="{x:Bind ViewModel.NoMode, Mode=OneWay}">
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="*" />
-                                <ColumnDefinition Width="Auto" />
-                            </Grid.ColumnDefinitions>
-                            <TextBlock
-                                VerticalAlignment="Center"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Text="{x:Bind ViewModel.ModePlaceholder}"
-                                TextTrimming="CharacterEllipsis" />
-                            <FontIcon
-                                Grid.Column="1"
-                                VerticalAlignment="Center"
-                                FontSize="12"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Glyph="&#xE70D;" />
-                        </Grid>
-                    </Button>
-                    <ScrollViewer
-                        MaxHeight="152"
-                        HorizontalScrollMode="Disabled"
-                        HorizontalScrollBarVisibility="Disabled"
-                        VerticalScrollBarVisibility="Auto"
-                        Visibility="{x:Bind ViewModel.HasMode, Mode=OneWay}">
-                        <ItemsControl ItemsSource="{x:Bind ViewModel.SelectedModes}">
-                            <ItemsControl.ItemTemplate>
-                                <DataTemplate x:DataType="vm:ModeOption">
-                                    <StackPanel>
-                                        <Border
-                                            Height="1"
-                                            Background="{ThemeResource DividerStrokeColorDefaultBrush}"
-                                            Visibility="{x:Bind TopDividerVisibility, Mode=OneWay}" />
-                                        <Grid MinHeight="38" Padding="11,5,8,5" ColumnSpacing="8">
-                                            <Grid.ColumnDefinitions>
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="*" />
-                                                <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="Auto" />
-                                            </Grid.ColumnDefinitions>
-                                            <Grid Width="6" Height="6" VerticalAlignment="Center">
-                                                <Ellipse Fill="{ThemeResource AccentFillColorDefaultBrush}" Visibility="{x:Bind IsProcess}" />
-                                                <Ellipse Fill="{ThemeResource SystemFillColorSuccessBrush}" Visibility="{x:Bind IsWebProxy}" />
-                                                <Ellipse Fill="{ThemeResource SystemFillColorCautionBrush}" Visibility="{x:Bind IsTun}" />
-                                                <Ellipse Fill="{ThemeResource TextFillColorSecondaryBrush}" Visibility="{x:Bind IsShare}" />
-                                            </Grid>
-                                            <TextBlock
-                                                Grid.Column="1"
-                                                VerticalAlignment="Center"
-                                                FontSize="13"
-                                                Text="{x:Bind Name}"
-                                                TextTrimming="CharacterEllipsis"
-                                                ToolTipService.ToolTip="{x:Bind FullTooltip}" />
-                                            <Grid Grid.Column="2" VerticalAlignment="Center">
-                                                <Border
-                                                    Padding="6,1"
-                                                    Background="{ThemeResource NetchUpdateFill}"
-                                                    CornerRadius="4"
-                                                    Visibility="{x:Bind IsProcess}">
-                                                    <TextBlock
-                                                        FontSize="11"
-                                                        Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}"
-                                                        Text="{x:Bind TypeName}" />
-                                                </Border>
-                                                <Border
-                                                    Padding="6,1"
-                                                    Background="{ThemeResource NetchSuccessFill}"
-                                                    CornerRadius="4"
-                                                    Visibility="{x:Bind IsWebProxy}">
-                                                    <TextBlock
-                                                        FontSize="11"
-                                                        Foreground="{ThemeResource SystemFillColorSuccessBrush}"
-                                                        Text="{x:Bind TypeName}" />
-                                                </Border>
-                                                <Border
-                                                    Padding="6,1"
-                                                    Background="{ThemeResource NetchWarningFill}"
-                                                    CornerRadius="4"
-                                                    Visibility="{x:Bind IsTun}">
-                                                    <TextBlock
-                                                        FontSize="11"
-                                                        Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                                        Text="{x:Bind TypeName}" />
-                                                </Border>
-                                                <Border
-                                                    Padding="6,1"
-                                                    Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                                    CornerRadius="4"
-                                                    Visibility="{x:Bind IsShare}">
-                                                    <TextBlock
-                                                        FontSize="11"
-                                                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                        Text="{x:Bind TypeName}" />
-                                                </Border>
-                                            </Grid>
-                                            <StackPanel
-                                                Grid.Column="3"
-                                                VerticalAlignment="Center"
-                                                Orientation="Horizontal"
-                                                Spacing="2">
-                                                <Button
-                                                    Width="26"
-                                                    Height="26"
-                                                    AutomationProperties.Name="{h:Tr Text='Open mode settings'}"
-                                                    Click="OpenSelectedModeSettings_Click"
-                                                    Style="{StaticResource NetchInlineButton}"
-                                                    Tag="{x:Bind}"
-                                                    ToolTipService.ToolTip="{h:Tr Text='Open mode settings'}">
-                                                    <FontIcon FontSize="12" Glyph="&#xE70F;" />
-                                                </Button>
-                                                <Button
-                                                    Width="26"
-                                                    Height="26"
-                                                    AutomationProperties.Name="{h:Tr Text='Remove mode'}"
-                                                    Click="RemoveSelectedMode_Click"
-                                                    Style="{StaticResource NetchInlineButton}"
-                                                    Tag="{x:Bind}"
-                                                    ToolTipService.ToolTip="{h:Tr Text='Remove mode'}">
-                                                    <FontIcon FontSize="12" Glyph="&#xE711;" />
-                                                </Button>
-                                            </StackPanel>
-                                        </Grid>
-                                    </StackPanel>
-                                </DataTemplate>
-                            </ItemsControl.ItemTemplate>
-                        </ItemsControl>
-                    </ScrollViewer>
-                    <Border
-                        Padding="11,7"
-                        Background="{ThemeResource NetchWarningFill}"
-                        BorderBrush="{ThemeResource NetchWarningStroke}"
-                        BorderThickness="0,1,0,0"
-                        CornerRadius="0,0,6,6"
-                        Visibility="{x:Bind ViewModel.HasCompositionWarning, Mode=OneWay}">
-                        <Grid ColumnSpacing="8">
-                            <Grid.ColumnDefinitions>
-                                <ColumnDefinition Width="Auto" />
-                                <ColumnDefinition Width="*" />
-                            </Grid.ColumnDefinitions>
-                            <FontIcon
-                                Margin="0,2,0,0"
-                                VerticalAlignment="Top"
-                                FontSize="13"
-                                Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                Glyph="&#xE7BA;" />
-                            <TextBlock
-                                Grid.Column="1"
-                                FontSize="12"
-                                Foreground="{ThemeResource TextFillColorPrimaryBrush}"
-                                Text="{x:Bind ViewModel.CompositionWarning, Mode=OneWay}"
-                                TextWrapping="Wrap" />
-                        </Grid>
-                    </Border>
-                </StackPanel>
-            </Border>
-        </StackPanel>
-
-        <StackPanel Spacing="4" Margin="0,1,0,0">
-            <TextBlock Style="{StaticResource SceneFieldLabel}" Text="{h:Tr Text=Node}" />
-            <Button
-                x:Name="NodeSelector"
-                Height="37"
-                Padding="10,0"
-                HorizontalAlignment="Stretch"
-                HorizontalContentAlignment="Stretch"
-                AutomationProperties.Name="{x:Bind ViewModel.NodeButtonAutomationName, Mode=OneWay}">
-                <Grid ColumnSpacing="8">
-                    <Grid.ColumnDefinitions>
-                        <ColumnDefinition Width="*" />
-                        <ColumnDefinition Width="Auto" />
-                    </Grid.ColumnDefinitions>
-                    <TextBlock
-                        VerticalAlignment="Center"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Text="{x:Bind ViewModel.NodePlaceholder}"
-                        TextTrimming="CharacterEllipsis"
-                        Visibility="{x:Bind ViewModel.NoNode, Mode=OneWay}" />
-                    <Grid ColumnSpacing="6" Visibility="{x:Bind ViewModel.HasNode, Mode=OneWay}">
+                <StackPanel Spacing="8">
+                    <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
                             <ColumnDefinition Width="Auto" />
                             <ColumnDefinition Width="*" />
-                            <ColumnDefinition Width="Auto" />
-                            <ColumnDefinition Width="Auto" />
                         </Grid.ColumnDefinitions>
-                        <Border
-                            Padding="6,1"
-                            VerticalAlignment="Center"
-                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                            CornerRadius="4">
-                            <TextBlock
-                                FontSize="11.5"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Text="{x:Bind ViewModel.SelectedNodeGroupName, Mode=OneWay}" />
-                        </Border>
-                        <TextBlock
-                            Grid.Column="1"
-                            VerticalAlignment="Center"
-                            Text="{x:Bind ViewModel.SelectedNodeName, Mode=OneWay}"
-                            TextTrimming="CharacterEllipsis" />
-                        <Border
-                            Grid.Column="2"
-                            Padding="6,1"
-                            VerticalAlignment="Center"
-                            Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                            CornerRadius="4">
-                            <TextBlock
-                                FontSize="11.5"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Text="{x:Bind ViewModel.SelectedNodeProtocol, Mode=OneWay}" />
-                        </Border>
-                        <Grid Grid.Column="3" VerticalAlignment="Center">
-                            <TextBlock
-                                FontFamily="Consolas"
-                                FontSize="12"
-                                Foreground="{ThemeResource SystemFillColorSuccessBrush}"
-                                Text="{x:Bind ViewModel.SelectedNodeDelayText, Mode=OneWay}"
-                                Visibility="{x:Bind ViewModel.SelectedNodeFastDelay, Mode=OneWay}" />
-                            <TextBlock
-                                FontFamily="Consolas"
-                                FontSize="12"
-                                Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                Text="{x:Bind ViewModel.SelectedNodeDelayText, Mode=OneWay}"
-                                Visibility="{x:Bind ViewModel.SelectedNodeSlowDelay, Mode=OneWay}" />
-                            <TextBlock
-                                FontFamily="Consolas"
-                                FontSize="12"
-                                Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                                Text="{x:Bind ViewModel.SelectedNodeDelayText, Mode=OneWay}"
-                                Visibility="{x:Bind ViewModel.SelectedNodeTimeout, Mode=OneWay}" />
-                        </Grid>
+                        <TextBlock Text="{h:Tr Text=Modes}" FontWeight="SemiBold" />
+                        <TextBlock x:Name="ModeCount" Grid.Column="1" HorizontalAlignment="Right"
+                                   Style="{StaticResource RouteSecondaryText}" FontSize="12" />
                     </Grid>
-                    <FontIcon
-                        Grid.Column="1"
-                        VerticalAlignment="Center"
-                        FontSize="12"
-                        Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                        Glyph="&#xE70D;" />
-                </Grid>
-                <Button.Flyout>
-                    <Flyout
-                        x:Name="NodeFlyout"
-                        FlyoutPresenterStyle="{StaticResource PickerFlyoutPresenterStyle}"
-                        Opened="NodeFlyout_Opened"
-                        Opening="NodeFlyout_Opening"
-                        Placement="BottomEdgeAlignedLeft">
-                        <Grid x:Name="NodeFlyoutRoot" Width="404" RowSpacing="6">
-                            <Grid.RowDefinitions>
-                                <RowDefinition Height="Auto" />
-                                <RowDefinition Height="*" />
-                            </Grid.RowDefinitions>
-                            <TextBox
-                                x:Name="NodeSearchBox"
-                                AutomationProperties.Name="{h:Tr Text='Search nodes, protocols, or subscriptions…'}"
-                                PlaceholderText="{h:Tr Text='Search nodes, protocols, or subscriptions…'}"
-                                PreviewKeyDown="NodeSearchBox_PreviewKeyDown"
-                                TextChanged="NodeSearchBox_TextChanged" />
-                            <ListView
-                                x:Name="NodeListView"
-                                Grid.Row="1"
-                                MaxHeight="260"
-                                Padding="0,0,16,0"
-                                IsItemClickEnabled="True"
-                                ItemClick="NodeListView_ItemClick"
-                                ItemContainerStyle="{StaticResource NetchCompactRow}"
-                                SelectionMode="Single">
-                                <ListView.GroupStyle>
-                                    <GroupStyle
-                                        HeaderContainerStyle="{StaticResource PickerGroupHeaderContainerStyle}"
-                                        HeaderTemplate="{StaticResource PickerGroupHeaderTemplate}"
-                                        HidesIfEmpty="True" />
-                                </ListView.GroupStyle>
+                    <Grid>
+                        <TextBox x:Name="ModeSearch" PlaceholderText="{h:Tr Text='Search modes or programs'}"
+                                 AutomationProperties.Name="{h:Tr Text='Search modes or programs'}"
+                                 Padding="31,5,8,5" FontSize="13" PreviewKeyDown="Search_KeyDown" />
+                        <FontIcon Style="{StaticResource SceneSearchIcon}" />
+                    </Grid>
+                    <Border Style="{StaticResource ScenePickerFrame}">
+                        <Grid>
+                            <ListView x:Name="ModeList" SelectionMode="Multiple" AutomationProperties.Name="{h:Tr Text=Modes}"
+                                      ItemContainerStyle="{StaticResource NetchModeChoiceRow}"
+                                      ContainerContentChanging="ModeList_ContainerContentChanging"
+                                      SelectionChanged="ModeList_SelectionChanged">
                                 <ListView.ItemTemplate>
-                                    <DataTemplate x:DataType="vm:NodeOption">
-                                        <Grid ColumnSpacing="8">
+                                    <DataTemplate x:DataType="vm:ModeOption">
+                                        <Grid ColumnSpacing="14">
                                             <Grid.ColumnDefinitions>
+                                                <ColumnDefinition Width="Auto" />
                                                 <ColumnDefinition Width="*" />
                                                 <ColumnDefinition Width="Auto" />
-                                                <ColumnDefinition Width="Auto" />
                                             </Grid.ColumnDefinitions>
-                                            <TextBlock
-                                                VerticalAlignment="Center"
-                                                Text="{x:Bind Name}"
-                                                TextTrimming="CharacterEllipsis" />
-                                            <Border
-                                                Grid.Column="1"
-                                                Padding="6,1"
-                                                VerticalAlignment="Center"
-                                                Background="{ThemeResource SubtleFillColorSecondaryBrush}"
-                                                CornerRadius="4">
-                                                <TextBlock
-                                                    FontSize="11.5"
-                                                    Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                                    Text="{x:Bind Protocol}" />
-                                            </Border>
-                                            <Grid Grid.Column="2" VerticalAlignment="Center">
-                                                <TextBlock
-                                                    FontFamily="Consolas"
-                                                    FontSize="12"
-                                                    Foreground="{ThemeResource SystemFillColorSuccessBrush}"
-                                                    Text="{x:Bind DelayText}"
-                                                    Visibility="{x:Bind FastDelay}" />
-                                                <TextBlock
-                                                    FontFamily="Consolas"
-                                                    FontSize="12"
-                                                    Foreground="{ThemeResource SystemFillColorCautionBrush}"
-                                                    Text="{x:Bind DelayText}"
-                                                    Visibility="{x:Bind SlowDelay}" />
-                                                <TextBlock
-                                                    FontFamily="Consolas"
-                                                    FontSize="12"
-                                                    Foreground="{ThemeResource SystemFillColorCriticalBrush}"
-                                                    Text="{x:Bind DelayText}"
-                                                    Visibility="{x:Bind Timeout}" />
-                                            </Grid>
+                                            <FontIcon Glyph="{x:Bind Glyph}" FontSize="14" Style="{StaticResource NetchSecondaryIcon}" />
+                                            <TextBlock Grid.Column="1" Text="{x:Bind Name}" Style="{StaticResource RoutePrimaryText}"
+                                                       FontSize="13" TextWrapping="Wrap" MaxLines="2" />
+                                            <TextBlock Grid.Column="2" Text="{x:Bind TypeName}" MaxWidth="88"
+                                                       Style="{StaticResource RouteSecondaryText}" FontSize="12" />
                                         </Grid>
                                     </DataTemplate>
                                 </ListView.ItemTemplate>
                             </ListView>
-                            <TextBlock
-                                x:Name="NodeEmptyText"
-                                Grid.Row="1"
-                                Margin="0,24"
-                                HorizontalAlignment="Center"
-                                VerticalAlignment="Center"
-                                Foreground="{ThemeResource TextFillColorSecondaryBrush}"
-                                Text="{h:Tr Text='No matching nodes'}"
-                                Visibility="Collapsed" />
+                            <TextBlock x:Name="NoModes" Style="{StaticResource NetchSecondaryText}" FontSize="13"
+                                       TextAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="12" />
                         </Grid>
-                    </Flyout>
-                </Button.Flyout>
-            </Button>
-        </StackPanel>
-
-        <Grid ColumnSpacing="10" Margin="0,2,0,0">
-            <Grid.ColumnDefinitions>
-                <ColumnDefinition Width="*" />
-                <ColumnDefinition Width="*" />
-            </Grid.ColumnDefinitions>
-            <StackPanel Spacing="4">
-                <TextBlock Style="{StaticResource SceneFieldLabel}" Text="{h:Tr Text='Global hotkey'}" />
-                <TextBox
-                    x:Name="HotkeyInput" Height="35"
-                    AutomationProperties.Name="{h:Tr Text='Global hotkey'}"
-                    IsReadOnly="True"
-                    PlaceholderText="{h:Tr Text='Press a key combination'}"
-                    PreviewKeyDown="HotkeyBox_PreviewKeyDown"
-                    Text="{x:Bind FormatHotkey(ViewModel.Hotkey), Mode=OneWay}" />
-            </StackPanel>
-            <StackPanel Grid.Column="1" Spacing="3">
-                <TextBlock Style="{StaticResource SceneFieldLabel}" Text="{h:Tr Text=Tray}" />
-                <Border
-                    x:Name="PinField" MinHeight="38" Padding="10,0"
-                    CornerRadius="6"
-                    Background="{ThemeResource ControlFillColorDefaultBrush}"
-                    BorderBrush="{ThemeResource ControlStrokeColorDefaultBrush}"
-                    BorderThickness="1">
-                    <Grid ColumnSpacing="6">
+                    </Border>
+                </StackPanel>
+                <StackPanel Grid.Column="1" Spacing="8">
+                    <Grid ColumnSpacing="8">
                         <Grid.ColumnDefinitions>
-                            <ColumnDefinition Width="*" />
                             <ColumnDefinition Width="Auto" />
+                            <ColumnDefinition Width="*" />
                         </Grid.ColumnDefinitions>
-                        <TextBlock
-                            VerticalAlignment="Center" TextTrimming="CharacterEllipsis"
-                            Text="{h:Tr Text='Pin to the tray flyout'}" />
-                        <ToggleSwitch
-                            Grid.Column="1" MinWidth="0" MinHeight="0" Height="36" VerticalAlignment="Center"
-                            OffContent="" OnContent=""
-                            AutomationProperties.Name="{h:Tr Text='Pin to the tray flyout'}"
-                            IsOn="{x:Bind ViewModel.PinnedToTray, Mode=TwoWay}" />
+                        <TextBlock Text="{h:Tr Text='Exit node'}" FontWeight="SemiBold" />
+                        <TextBlock x:Name="SelectedNode" Grid.Column="1" HorizontalAlignment="Right"
+                                   Style="{StaticResource RouteSecondaryText}" FontSize="12" />
                     </Grid>
-                </Border>
-            </StackPanel>
-        </Grid>
+                    <Grid>
+                        <TextBox x:Name="NodeSearch" PlaceholderText="{h:Tr Text='Search nodes or protocols'}"
+                                 AutomationProperties.Name="{h:Tr Text='Search nodes or protocols'}"
+                                 Padding="31,5,8,5" FontSize="13" PreviewKeyDown="Search_KeyDown" />
+                        <FontIcon Style="{StaticResource SceneSearchIcon}" />
+                    </Grid>
+                    <Border Style="{StaticResource ScenePickerFrame}">
+                        <Grid>
+                            <ListView x:Name="NodeList" SelectionMode="Single" AutomationProperties.Name="{h:Tr Text='Exit node'}"
+                                      ItemContainerStyle="{StaticResource NetchModeChoiceRow}" ItemTemplate="{StaticResource NodePickerItemTemplate}"
+                                      SelectionChanged="NodeList_SelectionChanged">
+                                <ListView.GroupStyle>
+                                    <GroupStyle HeaderContainerStyle="{StaticResource PickerGroupHeaderContainerStyle}"
+                                                HeaderTemplate="{StaticResource PickerGroupHeaderTemplate}" HidesIfEmpty="True" />
+                                </ListView.GroupStyle>
+                            </ListView>
+                            <TextBlock x:Name="NoNodes" Style="{StaticResource NetchSecondaryText}" FontSize="13"
+                                       TextAlignment="Center" VerticalAlignment="Center" TextWrapping="Wrap" Margin="12" />
+                        </Grid>
+                    </Border>
+                </StackPanel>
+            </Grid>
+            <Grid ColumnSpacing="8">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Button
+                    x:Name="IconButton"
+                    Width="43" Height="36" Padding="0"
+                    VerticalAlignment="Bottom"
+                    AutomationProperties.Name="{h:Tr Text=Icon}">
+                    <FontIcon FontSize="18" Glyph="{x:Bind ViewModel.IconGlyph, Mode=OneWay}" />
+                    <Button.Flyout>
+                        <Flyout x:Name="IconFlyout" Opening="Flyout_Opening">
+                            <GridView
+                                MaxWidth="248"
+                                IsItemClickEnabled="True"
+                                ItemClick="IconGrid_ItemClick"
+                                ItemsSource="{x:Bind ViewModel.Icons}"
+                                SelectionMode="None">
+                                <GridView.ItemTemplate>
+                                    <DataTemplate x:DataType="vm:SceneIconOption">
+                                        <FontIcon
+                                            AutomationProperties.Name="{x:Bind Label}"
+                                            FontSize="18"
+                                            Glyph="{x:Bind Glyph}"
+                                            ToolTipService.ToolTip="{x:Bind Label}" />
+                                    </DataTemplate>
+                                </GridView.ItemTemplate>
+                            </GridView>
+                        </Flyout>
+                    </Button.Flyout>
+                </Button>
+                <StackPanel Grid.Column="1" Spacing="4">
+                    <TextBox
+                        x:Name="SceneNameInput" Height="36"
+                        AutomationProperties.Name="{h:Tr Text=Name}"
+                        PlaceholderText="{x:Bind ViewModel.NamePlaceholder, Mode=OneWay}"
+                        Text="{x:Bind ViewModel.SceneName, Mode=TwoWay, UpdateSourceTrigger=PropertyChanged}" />
+                </StackPanel>
+            </Grid>
+
+            <Grid x:Name="RoutingLink" ColumnSpacing="8" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="Auto" />
+                    <ColumnDefinition Width="*" />
+                </Grid.ColumnDefinitions>
+                <Button x:Name="AdvancedButton" Style="{StaticResource AccentLink}" Click="Advanced_Click">
+                    <StackPanel Orientation="Horizontal" Spacing="6">
+                        <FontIcon Glyph="&#xE71B;" FontSize="14" />
+                        <TextBlock Text="{h:Tr Text='Routing and front proxy'}" FontSize="13" />
+                        <FontIcon Glyph="&#xE76C;" FontSize="11" />
+                    </StackPanel>
+                </Button>
+                <TextBlock x:Name="RouteSummary" Grid.Column="1" HorizontalAlignment="Right"
+                           Style="{StaticResource RouteSecondaryText}" FontSize="12" />
+            </Grid>
+            <Grid x:Name="RouteHeader" ColumnSpacing="8">
+                <TextBlock x:Name="RouteCount" VerticalAlignment="Center" Style="{StaticResource NetchSecondaryText}" FontSize="12" />
+                <Button x:Name="PriorityButton" HorizontalAlignment="Right" Click="Priority_Click" Style="{StaticResource AccentLink}" />
+            </Grid>
+            <StackPanel x:Name="RouteEditorHost" Spacing="14" />
+            <Grid x:Name="NewRouteRow">
+                <Rectangle RadiusX="7" RadiusY="7" Stroke="{ThemeResource ControlStrokeColorSecondaryBrush}"
+                           StrokeDashArray="4,3" IsHitTestVisible="False" />
+                <Button x:Name="NewRouteButton" HorizontalAlignment="Stretch" Height="37" Background="Transparent"
+                        BorderThickness="0" CornerRadius="7" Foreground="{ThemeResource AccentTextFillColorPrimaryBrush}" Click="NewRoute_Click" />
+            </Grid>
+            <Grid x:Name="UndoBar" Visibility="Collapsed">
+                <Grid.ColumnDefinitions>
+                    <ColumnDefinition Width="*" />
+                    <ColumnDefinition Width="Auto" />
+                </Grid.ColumnDefinitions>
+                <TextBlock x:Name="Feedback" TextTrimming="CharacterEllipsis" VerticalAlignment="Center" Style="{StaticResource NetchSecondaryText}" FontSize="12" />
+                <Button x:Name="UndoButton" Grid.Column="1" Style="{StaticResource AccentLink}" Click="Undo_Click" />
+            </Grid>
+            <TextBlock x:Name="Warning" Style="{StaticResource NetchWarningText}" FontSize="12" TextWrapping="Wrap" Visibility="Collapsed" />
+        </StackPanel>
+        <StackPanel x:Name="Details" Spacing="10" Visibility="Collapsed" />
     </StackPanel>
 </ContentDialog>

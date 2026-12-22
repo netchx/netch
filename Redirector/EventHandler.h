@@ -25,6 +25,7 @@ struct ProcessDecision
 	string ruleSource;
 	string parentName;
 	bool lookupPending = false;
+	ProcessRouteMatches routes;
 };
 
 ProcessDecision ClassifyProcessRules(const ProcessInfo& info, bool parentEnabled,
@@ -33,7 +34,7 @@ ProcessDecision ClassifyProcessRules(const ProcessInfo& info, bool parentEnabled
 bool eh_init();
 void eh_free();
 void eh_clearProcessCache();
-bool eh_closeUdpFlow(ENDPOINT_ID id, uint64_t connId);
+bool eh_closeUdpFlow(ENDPOINT_ID id, uint32_t modeId);
 void eh_closeAllUdpFlows();
 
 void threadStart();

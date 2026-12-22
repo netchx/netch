@@ -11,7 +11,7 @@ namespace TCPHandler
 	bool INIT();
 	void FREE();
 
-	void CreateHandler(ENDPOINT_ID id, SOCKADDR_IN6 client, SOCKADDR_IN6 remote, uint64_t connId = 0);
+	void CreateHandler(ENDPOINT_ID id, SOCKADDR_IN6 client, SOCKADDR_IN6 remote, uint64_t connId = 0, unsigned short port = 0);
 	void DeleteHandler(ENDPOINT_ID id, SOCKADDR_IN6 client);
 
 	bool CloseSession(uint64_t connId);

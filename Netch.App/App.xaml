@@ -131,6 +131,7 @@
                 <Setter Property="FontWeight" Value="SemiBold" />
             </Style>
             <Style x:Key="NetchWizardOptionCard" TargetType="Button" BasedOn="{StaticResource DefaultButtonStyle}">
+                <Setter Property="MinHeight" Value="64" />
                 <Setter Property="HorizontalAlignment" Value="Stretch" />
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
                 <Setter Property="Padding" Value="12,10" />
@@ -235,6 +236,14 @@
                 <Setter Property="MinHeight" Value="33" />
                 <Setter Property="Padding" Value="12,3" />
                 <Setter Property="HorizontalContentAlignment" Value="Stretch" />
+            </Style>
+            <Style x:Key="NetchModeChoiceRow" TargetType="ListViewItem" BasedOn="{StaticResource NetchSelectableRow}">
+                <Setter Property="MinHeight" Value="46" />
+                <Setter Property="Margin" Value="0,3" />
+                <Setter Property="Padding" Value="14,4" />
+                <Setter Property="BorderBrush" Value="{ThemeResource NetchStroke}" />
+                <Setter Property="BorderThickness" Value="1" />
+                <Setter Property="CornerRadius" Value="5" />
             </Style>
             <Style x:Key="NetchRowIndicator" TargetType="Border">
                 <Setter Property="Background" Value="{ThemeResource AccentFillColorDefaultBrush}" />

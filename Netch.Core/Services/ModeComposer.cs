@@ -90,7 +90,7 @@ public static class ModeComposer
         return true;
     }
 
-    public static ModeComposition Compose(IReadOnlyList<Mode> modes)
+    public static ModeComposition Compose(IReadOnlyList<Mode> modes, bool independentProcessRoutes = false)
     {
         if (!ValidateSelection(modes, out var sourceModes, out var error))
             throw new MessageException(error ?? i18N.Translate("Select at least one mode."));
@@ -102,7 +102,7 @@ public static class ModeComposer
 
         var warnings = new List<string>();
         var effectiveProcess = processModes.Length > 0
-            ? MergeProcessModes(processModes, webMode != null, warnings)
+            ? MergeProcessModes(processModes, webMode != null, independentProcessRoutes, warnings)
             : null;
         var effectiveTun = tunModes.Length > 0
             ? MergeTunModes(tunModes, warnings)
@@ -129,7 +129,8 @@ public static class ModeComposer
             shareMode);
     }
 
-    private static Redirector MergeProcessModes(IReadOnlyList<Redirector> list, bool hasWebProxy, List<string> warnings)
+    private static Redirector MergeProcessModes(IReadOnlyList<Redirector> list, bool hasWebProxy,
+        bool independentProcessRoutes, List<string> warnings)
     {
         if (list.Count == 1)
         {
@@ -168,7 +169,7 @@ public static class ModeComposer
         var anyHasHandleIps = list.Any(m => m.HandleIPs.Count > 0);
         var hasUnrestrictedProcessHandler = processHandlers.Any(m => m.HandleIPs.Count == 0);
         var includeHandleIps = anyHasHandleIps && !hasUnrestrictedProcessHandler;
-        if (anyHasHandleIps && hasUnrestrictedProcessHandler)
+        if (anyHasHandleIps && hasUnrestrictedProcessHandler && !independentProcessRoutes)
             warnings.Add(i18N.Translate("IP allowlists were relaxed to all IPs because another selected process mode proxies all IPs."));
 
         var handleIps = new List<string>();
@@ -243,7 +244,7 @@ public static class ModeComposer
             FilterICMP = filterIcmp,
             FilterDNS = filterDns,
             FilterParent = list.Any(m => m.FilterParent ?? defaults.FilterParent),
-            DNSProxy = list.Any(m => m.DNSProxy ?? defaults.DNSProxy),
+            DNSProxy = list.Any(m => (m.FilterDNS ?? defaults.FilterDNS) && (m.DNSProxy ?? defaults.DNSProxy)),
             HandleOnlyDNS = list.All(m => m.HandleOnlyDNS ?? defaults.HandleOnlyDNS),
             FilterLoopback = !hasWebProxy && anyLoopback,
             FilterIntranet = list.Any(m => m.FilterIntranet),

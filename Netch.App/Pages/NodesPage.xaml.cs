@@ -1027,6 +1027,7 @@ public sealed partial class NodesPage : Page
         }), _sortField, _sortDescending);
 
         var selected = SelectedServers().ToHashSet();
+        var referenceCounts = SceneService.CountNodeReferences();
         _suppressSelectionChanged = true;
         try
         {
@@ -1047,7 +1048,7 @@ public sealed partial class NodesPage : Page
                 Grid.SetColumn(pill, 1);
                 rowGrid.Children.Add(pill);
 
-                var count = SceneService.Scenes.Count(s => s.ServerId == server.Id);
+                var count = referenceCounts.GetValueOrDefault(server.Id);
                 var scenes = Caption(count == 0 ? "" : TF("{0} scenes", "{0} 个场景", count));
                 scenes.VerticalAlignment = VerticalAlignment.Center;
                 Grid.SetColumn(scenes, 2);

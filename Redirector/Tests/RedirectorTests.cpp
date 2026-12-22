@@ -9,6 +9,7 @@
 
 #include <cassert>
 #include <cstring>
+#include <limits>
 
 extern "C" {
 	BOOL __cdecl aio_dial(int name, LPWSTR value);
@@ -323,6 +324,8 @@ namespace
 
 		USHORT Port() const { return port_; }
 		atomic<void(*)()> beforeNextUdpReply{ nullptr };
+		atomic<ULONG> lastUdpSource{ 0 };
+		atomic<unsigned> udpAssociations{ 0 };
 
 		void Stop()
 		{
@@ -494,6 +497,7 @@ namespace
 
 			if (req[1] == 0x03) // UDP ASSOCIATE
 			{
+				++udpAssociations;
 				SOCKET relay = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
 				CHECK(relay != INVALID_SOCKET);
 				SOCKADDR_IN bindAddr{};
@@ -534,6 +538,7 @@ namespace
 						}
 						if (buf[3] != 0x01)
 							continue;
+						lastUdpSource = ntohl(clientFrom.sin_addr.S_un.S_addr);
 
 						SOCKADDR_IN dest{};
 						dest.sin_family = AF_INET;
@@ -1171,6 +1176,46 @@ namespace
 			CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
 			CHECK(g_udpReceives[0].id == 102);
 			CHECK(g_directUdpSends == 0);
+		}
+
+		// Keep both the process and the UDP endpoint unchanged while switching
+		// upstreams. Each new association must use the route's own source address.
+		{
+			MockSocks5Server other("", "");
+			for (auto* server : { &other, &socks })
+			{
+				const wstring mapping = L"9 0 " + to_wstring(server->Port());
+				CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")));
+				CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")));
+				CHECK(aio_dial(AIO_ROUTE, const_cast<LPWSTR>(mapping.c_str())));
+				CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L"game\\.exe$")));
+				CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")));
+				{
+					lock_guard<mutex> lg(g_mockLock);
+					g_udpReceives.clear();
+				}
+				udpSend(102, targetBytes, msg, msgLen, opts);
+				unique_lock<mutex> ul(g_mockLock);
+				CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
+				CHECK(g_udpReceives[0].id == 102 && g_directUdpSends == 0);
+				CHECK(server->lastUdpSource == (0x7F010000u | server->Port()));
+				const auto associations = server->udpAssociations.load();
+				g_udpReceives.clear();
+				ul.unlock();
+				CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")));
+				CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L"verify\\.exe$")));
+				CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")));
+				CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")));
+				udpSend(102, targetBytes, msg, msgLen, opts);
+				ul.lock();
+				CHECK(g_mockCv.wait_for(ul, chrono::seconds(5), []() { return !g_udpReceives.empty(); }));
+				CHECK(server->udpAssociations.load() == associations);
+			}
+			CHECK(aio_dial(AIO_BEGINRULES, const_cast<LPWSTR>(L"")));
+			CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")));
+			CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(L"game\\.exe$")));
+			CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")));
+			puts("[PASS] Routed UDP endpoint reassociation");
 		}
 
 		// Idle sockets must not consume any of the 1024 relay contexts.
@@ -1925,6 +1970,497 @@ namespace
 		puts("[PASS] TestIpFilterParsingTransactionsAndPrecedence");
 	}
 
+	void TestSelectProcessRouteCandidates()
+	{
+		auto makeRule = [](const wchar_t* value)
+		{
+			IpCidrRule rule{};
+			CHECK(ParseIpCidrRule(value, rule));
+			return rule;
+		};
+		auto makeRoute = [](unsigned int modeId, USHORT tcpPort, USHORT udpPort)
+		{
+			auto route = make_shared<ProcessRoute>();
+			route->modeId = modeId;
+			route->tcpPort = tcpPort;
+			route->udpPort = udpPort;
+			return route;
+		};
+		auto makeTargetV4 = [](const wchar_t* ip, USHORT port)
+		{
+			SOCKADDR_IN target{};
+			target.sin_family = AF_INET;
+			CHECK(InetPtonW(AF_INET, ip, &target.sin_addr) == 1);
+			target.sin_port = htons(port);
+			return target;
+		};
+
+		const auto routeA = makeRoute(10, 11000, 12000);
+		routeA->handleIpList.push_back(makeRule(L"198.51.100.0/24"));
+		routeA->bypassIpList.push_back(makeRule(L"198.51.100.99/32"));
+
+		const auto routeB = makeRoute(20, 21000, 22000);
+		routeB->handleIpList.push_back(makeRule(L"203.0.113.0/24"));
+		routeB->bypassIpList.push_back(makeRule(L"203.0.113.99/32"));
+
+		const auto routeFallback = makeRoute(30, 31000, 0);
+		const auto routeDirect = makeRoute(40, 0, 0);
+		const ProcessRouteMatches candidates{ {routeA, "a"}, {routeB, "b"} };
+		const ProcessRouteMatches candidatesWithFallback{ {routeA, "a"}, {routeB, "b"}, {routeFallback, "fallback"} };
+
+		const SOCKADDR_IN targetA1 = makeTargetV4(L"198.51.100.1", 443);
+		const SOCKADDR_IN targetA99 = makeTargetV4(L"198.51.100.99", 443);
+		const SOCKADDR_IN targetB5 = makeTargetV4(L"203.0.113.5", 443);
+		const SOCKADDR_IN targetB99 = makeTargetV4(L"203.0.113.99", 443);
+		const SOCKADDR_IN targetOutside = makeTargetV4(L"192.0.2.5", 443);
+
+		auto decision = SelectProcessRoute(candidates, reinterpret_cast<const sockaddr*>(&targetA1), false);
+		CHECK(decision.modeId == 10);
+		CHECK(decision.port == 11000);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+		CHECK(decision.ip.matchedRule == "198.51.100.0/24");
+
+		decision = SelectProcessRoute(candidates, reinterpret_cast<const sockaddr*>(&targetA1), true);
+		CHECK(decision.modeId == 10);
+		CHECK(decision.port == 12000);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+
+		decision = SelectProcessRoute(candidates, reinterpret_cast<const sockaddr*>(&targetA99), false);
+		CHECK(decision.modeId == 0);
+		CHECK(decision.port == 0);
+		CHECK(decision.ip.action == IpFilterAction::BypassByRule);
+		CHECK(decision.ip.matchedRule == "198.51.100.99/32");
+
+		decision = SelectProcessRoute(candidates, reinterpret_cast<const sockaddr*>(&targetB5), false);
+		CHECK(decision.modeId == 20);
+		CHECK(decision.port == 21000);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+		CHECK(decision.ip.matchedRule == "203.0.113.0/24");
+
+		SOCKADDR_IN6 mappedTargetB5{};
+		mappedTargetB5.sin6_family = AF_INET6;
+		CHECK(InetPtonW(AF_INET6, L"::ffff:203.0.113.5", &mappedTargetB5.sin6_addr) == 1);
+		mappedTargetB5.sin6_port = htons(443);
+		decision = SelectProcessRoute(candidates, reinterpret_cast<const sockaddr*>(&mappedTargetB5), true);
+		CHECK(decision.modeId == 20);
+		CHECK(decision.port == 22000);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+
+		decision = SelectProcessRoute(candidates, reinterpret_cast<const sockaddr*>(&targetB99), true);
+		CHECK(decision.modeId == 0);
+		CHECK(decision.port == 0);
+		CHECK(decision.ip.action == IpFilterAction::BypassByRule);
+		CHECK(decision.ip.matchedRule == "203.0.113.99/32");
+
+		decision = SelectProcessRoute(candidates, reinterpret_cast<const sockaddr*>(&targetOutside), false);
+		CHECK(decision.modeId == 0);
+		CHECK(decision.port == 0);
+		CHECK(decision.ip.action == IpFilterAction::BypassNotInHandleList);
+
+		decision = SelectProcessRoute(candidatesWithFallback, reinterpret_cast<const sockaddr*>(&targetOutside), false);
+		CHECK(decision.modeId == 30);
+		CHECK(decision.port == 31000);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+
+		decision = SelectProcessRoute(candidatesWithFallback, reinterpret_cast<const sockaddr*>(&targetOutside), true);
+		CHECK(decision.modeId == 30);
+		CHECK(decision.port == 0);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+
+		const ProcessRouteMatches directCandidates{ {routeDirect, "direct"} };
+		decision = SelectProcessRoute(directCandidates, reinterpret_cast<const sockaddr*>(&targetOutside), false);
+		CHECK(decision.modeId == 40);
+		CHECK(decision.port == 0);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+		decision = SelectProcessRoute(directCandidates, reinterpret_cast<const sockaddr*>(&targetOutside), true);
+		CHECK(decision.modeId == 40);
+		CHECK(decision.port == 0);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+
+		const ProcessRouteMatches withNull{ {}, {routeA, "a"}, {routeB, "b"} };
+		decision = SelectProcessRoute(withNull, reinterpret_cast<const sockaddr*>(&targetA1), false);
+		CHECK(decision.modeId == 10);
+		CHECK(decision.port == 11000);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+
+		puts("[PASS] TestSelectProcessRouteCandidates");
+	}
+
+	void TestRouteRuleTransactionsAndAtomicity()
+	{
+		ResetMocks();
+
+		auto dial = [](int command, const wchar_t* value)
+		{
+			return aio_dial(command, const_cast<LPWSTR>(value));
+		};
+		auto verifyRoutedGameConfig = []()
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			CHECK(handleList.size() == 4);
+			CHECK(bypassList.size() == 2);
+			CHECK(handleIpList.empty());
+			CHECK(bypassIpList.empty());
+
+			CHECK(handleList[0].route != nullptr);
+			CHECK(handleList[0].route->modeId == 10);
+			CHECK(handleList[0].route->tcpPort == 11000);
+			CHECK(handleList[0].route->udpPort == 12000);
+			CHECK(handleList[0].route->handleIpList.size() == 1);
+			CHECK(handleList[0].route->handleIpList[0].canonicalText == "198.51.100.0/24");
+			CHECK(handleList[0].route->bypassIpList.size() == 1);
+			CHECK(handleList[0].route->bypassIpList[0].canonicalText == "198.51.100.99/32");
+
+			CHECK(handleList[1].route != nullptr);
+			CHECK(handleList[1].route->modeId == 20);
+			CHECK(handleList[1].route->tcpPort == 21000);
+			CHECK(handleList[1].route->udpPort == 22000);
+			CHECK(handleList[1].route->handleIpList.size() == 1);
+			CHECK(handleList[1].route->handleIpList[0].canonicalText == "203.0.113.0/24");
+			CHECK(handleList[1].route->bypassIpList.size() == 1);
+			CHECK(handleList[1].route->bypassIpList[0].canonicalText == "203.0.113.99/32");
+
+			CHECK(handleList[2].route != nullptr);
+			CHECK(handleList[2].route->modeId == 30);
+			CHECK(handleList[2].route->tcpPort == 31000);
+			CHECK(handleList[2].route->udpPort == 0);
+			CHECK(handleList[2].route->handleIpList.empty());
+			CHECK(handleList[2].route->bypassIpList.empty());
+			CHECK(handleList[3].route == handleList[2].route);
+			CHECK(handleList[2].patternUtf8 == "game\\.exe$");
+			CHECK(handleList[3].patternUtf8 == "game-helper\\.exe$");
+
+			CHECK(bypassList[0].patternUtf8 == "launcher\\.exe$");
+			CHECK(bypassList[0].route == nullptr);
+			CHECK(bypassList[1].patternUtf8 == "global-bypass\\.exe$");
+			CHECK(bypassList[1].route == nullptr);
+		};
+
+		CHECK(aio_dial(AIO_ROUTE, nullptr) == FALSE);
+		CHECK(dial(AIO_ROUTE, L"10 11000 12000") == FALSE);
+
+		// No AIO_ROUTE keeps the original single-node rule path.
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+		CHECK(dial(AIO_CLRIP, L"") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"legacy\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDIP, L"198.51.100.0/24") == TRUE);
+		CHECK(dial(AIO_BYPIP, L"198.51.100.99/32") == TRUE);
+		CHECK(dial(AIO_COMMITRULES, L"") == TRUE);
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			CHECK(handleList.size() == 1);
+			CHECK(handleList[0].patternUtf8 == "legacy\\.exe$");
+			CHECK(handleList[0].route == nullptr);
+			CHECK(bypassList.empty());
+			CHECK(handleIpList.size() == 1);
+			CHECK(bypassIpList.size() == 1);
+		}
+
+		// Stage several groups for the same process without changing live rules.
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+		CHECK(dial(AIO_CLRIP, L"") == TRUE);
+		CHECK(dial(AIO_BYPNAME, L"launcher\\.exe$") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"10 11000 12000") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"^game\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDIP, L"198.51.100.0/24") == TRUE);
+		CHECK(dial(AIO_BYPIP, L"198.51.100.99/32") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"20 21000 22000") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"game\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDIP, L"203.0.113.0/24") == TRUE);
+		CHECK(dial(AIO_BYPIP, L"203.0.113.99/32") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"30 31000 0") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"game\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"game-helper\\.exe$") == TRUE);
+		CHECK(dial(AIO_BYPNAME, L"global-bypass\\.exe$") == TRUE);
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			CHECK(handleList.size() == 1);
+			CHECK(handleList[0].patternUtf8 == "legacy\\.exe$");
+			CHECK(handleList[0].route == nullptr);
+			CHECK(bypassList.empty());
+			CHECK(handleIpList.size() == 1);
+			CHECK(bypassIpList.size() == 1);
+		}
+		CHECK(dial(AIO_COMMITRULES, L"") == TRUE);
+		verifyRoutedGameConfig();
+
+		const auto game = ClassifyProcessRules(ProcessInfo{ L"game.exe" }, false, {});
+		const auto& gameRoutes = game.routes;
+		CHECK(gameRoutes.size() == 3);
+		CHECK(game.matchedRule == "^game\\.exe$");
+
+		auto makeTargetV4 = [](const wchar_t* ip, USHORT port)
+		{
+			SOCKADDR_IN target{};
+			target.sin_family = AF_INET;
+			CHECK(InetPtonW(AF_INET, ip, &target.sin_addr) == 1);
+			target.sin_port = htons(port);
+			return target;
+		};
+		const SOCKADDR_IN targetA1 = makeTargetV4(L"198.51.100.1", 443);
+		const SOCKADDR_IN targetB5 = makeTargetV4(L"203.0.113.5", 443);
+		const SOCKADDR_IN targetB99 = makeTargetV4(L"203.0.113.99", 443);
+		const SOCKADDR_IN targetOutside = makeTargetV4(L"192.0.2.5", 443);
+
+		auto decision = SelectProcessRoute(gameRoutes, reinterpret_cast<const sockaddr*>(&targetA1), false);
+		CHECK(decision.modeId == 10);
+		CHECK(decision.port == 11000);
+		decision = SelectProcessRoute(gameRoutes, reinterpret_cast<const sockaddr*>(&targetB5), true);
+		CHECK(decision.modeId == 20);
+		CHECK(decision.port == 22000);
+		decision = SelectProcessRoute(gameRoutes, reinterpret_cast<const sockaddr*>(&targetB99), false);
+		CHECK(decision.modeId == 0);
+		CHECK(decision.port == 0);
+		CHECK(decision.ip.action == IpFilterAction::BypassByRule);
+		decision = SelectProcessRoute(gameRoutes, reinterpret_cast<const sockaddr*>(&targetOutside), true);
+		CHECK(decision.modeId == 30);
+		CHECK(decision.ProcessRule(gameRoutes, game.matchedRule) == "game\\.exe$");
+		CHECK(decision.port == 0);
+		CHECK(decision.ip.action == IpFilterAction::Proxy);
+
+		shared_ptr<const ProcessRoute> firstLiveRoute;
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			firstLiveRoute = handleList[0].route;
+		}
+
+		// A failed transaction is discarded and leaves the live rules untouched.
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+		CHECK(dial(AIO_CLRIP, L"") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"40 41000 42000") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"temp\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDIP, L"192.0.2.0/24") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"0 41000 42000") == FALSE);
+		CHECK(dial(AIO_COMMITRULES, L"") == FALSE);
+		verifyRoutedGameConfig();
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			CHECK(handleList[0].route == firstLiveRoute);
+		}
+
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"40 41000 42000") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"temp\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDIP, L"not-a-cidr") == FALSE);
+		CHECK(dial(AIO_ADDNAME, L"staged-after-error\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDIP, L"192.0.2.0/24") == TRUE);
+		verifyRoutedGameConfig();
+		CHECK(dial(AIO_COMMITRULES, L"") == FALSE);
+		verifyRoutedGameConfig();
+
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"40 41000 42000") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"[invalid") == FALSE);
+		CHECK(dial(AIO_ADDNAME, L"ignored-after-error\\.exe$") == TRUE);
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_COMMITRULES, L"") == TRUE);
+		verifyRoutedGameConfig();
+
+		const wchar_t* invalidRoutes[] = {
+			L"", L"1 2", L"1 2 3 4", L"0 1 2", L"-1 1 2", L"+1 1 2",
+			L"1 65536 2", L"1 2 65536", L"1 x 2", L"1 2 3x", L" 1 2 3",
+			L"1 2 3 ", L"1\t2 3", L"4294967296 0 0"
+		};
+		for (const wchar_t* spec : invalidRoutes)
+		{
+			CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+			CHECK(dial(AIO_ROUTE, spec) == FALSE);
+			CHECK(dial(AIO_COMMITRULES, L"") == FALSE);
+		}
+		verifyRoutedGameConfig();
+
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"0 1 2") == FALSE);
+		CHECK(dial(AIO_ADDNAME, L"ignored-after-bad-route\\.exe$") == TRUE);
+		CHECK(dial(AIO_COMMITRULES, L"") == FALSE);
+		verifyRoutedGameConfig();
+
+		// Boundary values are accepted and committed as a routed group.
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+		CHECK(dial(AIO_CLRIP, L"") == TRUE);
+		CHECK(dial(AIO_ROUTE, L"4294967295 65535 0") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"boundary\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDIP, L"192.0.2.0/24") == TRUE);
+		CHECK(dial(AIO_BYPIP, L"192.0.2.99/32") == TRUE);
+		CHECK(dial(AIO_COMMITRULES, L"") == TRUE);
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			CHECK(handleList.size() == 1);
+			CHECK(handleList[0].route != nullptr);
+			CHECK(handleList[0].route->modeId == (std::numeric_limits<unsigned int>::max)());
+			CHECK(handleList[0].route->tcpPort == 65535);
+			CHECK(handleList[0].route->udpPort == 0);
+			CHECK(handleList[0].route->handleIpList.size() == 1);
+			CHECK(handleList[0].route->bypassIpList.size() == 1);
+			CHECK(handleIpList.empty());
+			CHECK(bypassIpList.empty());
+		}
+
+		auto commitVariant = [&](int variant)
+		{
+			CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+			CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+			CHECK(dial(AIO_CLRIP, L"") == TRUE);
+			if (variant == 0)
+			{
+				CHECK(dial(AIO_BYPNAME, L"bypass-a\\.exe$") == TRUE);
+				CHECK(dial(AIO_ROUTE, L"50 5000 6000") == TRUE);
+				CHECK(dial(AIO_ADDNAME, L"shared\\.exe$") == TRUE);
+				CHECK(dial(AIO_ADDIP, L"198.51.100.0/24") == TRUE);
+				CHECK(dial(AIO_BYPIP, L"198.51.100.99/32") == TRUE);
+				CHECK(dial(AIO_ROUTE, L"51 5001 6001") == TRUE);
+				CHECK(dial(AIO_ADDNAME, L"shared\\.exe$") == TRUE);
+				CHECK(dial(AIO_ADDIP, L"203.0.113.0/24") == TRUE);
+			}
+			else
+			{
+				CHECK(dial(AIO_BYPNAME, L"bypass-b\\.exe$") == TRUE);
+				CHECK(dial(AIO_ROUTE, L"60 7000 8000") == TRUE);
+				CHECK(dial(AIO_ADDNAME, L"shared\\.exe$") == TRUE);
+				CHECK(dial(AIO_ADDIP, L"192.0.2.0/24") == TRUE);
+				CHECK(dial(AIO_BYPIP, L"192.0.2.99/32") == TRUE);
+				CHECK(dial(AIO_ROUTE, L"61 7001 8001") == TRUE);
+				CHECK(dial(AIO_ADDNAME, L"shared\\.exe$") == TRUE);
+				CHECK(dial(AIO_ADDIP, L"198.18.0.0/15") == TRUE);
+			}
+			CHECK(dial(AIO_COMMITRULES, L"") == TRUE);
+		};
+		auto classifyLiveVariantLocked = []() -> int
+		{
+			if (handleList.size() != 2 || bypassList.size() != 1 ||
+				!handleIpList.empty() || !bypassIpList.empty() ||
+				handleList[0].route == nullptr || handleList[1].route == nullptr ||
+				bypassList[0].route != nullptr)
+				return -1;
+
+			if (handleList[0].patternUtf8 == "shared\\.exe$" &&
+				handleList[1].patternUtf8 == "shared\\.exe$" &&
+				handleList[0].route->modeId == 50 && handleList[0].route->tcpPort == 5000 &&
+				handleList[0].route->udpPort == 6000 && handleList[0].route->handleIpList.size() == 1 &&
+				handleList[0].route->handleIpList[0].canonicalText == "198.51.100.0/24" &&
+				handleList[0].route->bypassIpList.size() == 1 &&
+				handleList[0].route->bypassIpList[0].canonicalText == "198.51.100.99/32" &&
+				handleList[1].route->modeId == 51 && handleList[1].route->tcpPort == 5001 &&
+				handleList[1].route->udpPort == 6001 && handleList[1].route->handleIpList.size() == 1 &&
+				handleList[1].route->handleIpList[0].canonicalText == "203.0.113.0/24" &&
+				handleList[1].route->bypassIpList.empty() &&
+				bypassList[0].patternUtf8 == "bypass-a\\.exe$")
+				return 0;
+
+			if (handleList[0].patternUtf8 == "shared\\.exe$" &&
+				handleList[1].patternUtf8 == "shared\\.exe$" &&
+				handleList[0].route->modeId == 60 && handleList[0].route->tcpPort == 7000 &&
+				handleList[0].route->udpPort == 8000 && handleList[0].route->handleIpList.size() == 1 &&
+				handleList[0].route->handleIpList[0].canonicalText == "192.0.2.0/24" &&
+				handleList[0].route->bypassIpList.size() == 1 &&
+				handleList[0].route->bypassIpList[0].canonicalText == "192.0.2.99/32" &&
+				handleList[1].route->modeId == 61 && handleList[1].route->tcpPort == 7001 &&
+				handleList[1].route->udpPort == 8001 && handleList[1].route->handleIpList.size() == 1 &&
+				handleList[1].route->handleIpList[0].canonicalText == "198.18.0.0/15" &&
+				handleList[1].route->bypassIpList.empty() &&
+				bypassList[0].patternUtf8 == "bypass-b\\.exe$")
+				return 1;
+
+			return -1;
+		};
+
+		commitVariant(0);
+		atomic<bool> stopReaders{ false };
+		atomic<bool> mixedSnapshot{ false };
+		atomic<int> readyReaders{ 0 };
+		atomic<bool> startReaders{ false };
+		atomic<int> seenVariant0{ 0 };
+		atomic<int> seenVariant1{ 0 };
+		vector<thread> readers;
+		for (int readerIndex = 0; readerIndex < 4; ++readerIndex)
+		{
+			readers.emplace_back([&]()
+			{
+				readyReaders.fetch_add(1);
+				while (!startReaders.load())
+					this_thread::yield();
+				while (!stopReaders.load())
+				{
+					shared_lock<shared_mutex> sl(ruleLock);
+					const int variant = classifyLiveVariantLocked();
+					if (variant == 0)
+						seenVariant0.fetch_add(1, memory_order_relaxed);
+					else if (variant == 1)
+						seenVariant1.fetch_add(1, memory_order_relaxed);
+					else
+						mixedSnapshot.store(true);
+				}
+			});
+		}
+		while (readyReaders.load() != 4)
+			this_thread::yield();
+		startReaders.store(true);
+
+		const auto waitForSeen = [](const atomic<int>& counter, int previous)
+		{
+			const auto deadline = chrono::steady_clock::now() + chrono::seconds(5);
+			while (counter.load(memory_order_relaxed) <= previous && chrono::steady_clock::now() < deadline)
+				this_thread::yield();
+			CHECK(counter.load(memory_order_relaxed) > previous);
+		};
+
+		waitForSeen(seenVariant0, 0);
+		for (int iteration = 1; iteration <= 20 && !mixedSnapshot.load(); ++iteration)
+		{
+			const int variant = iteration % 2;
+			const int previous = variant == 0 ? seenVariant0.load(memory_order_relaxed)
+				: seenVariant1.load(memory_order_relaxed);
+			commitVariant(variant);
+			waitForSeen(variant == 0 ? seenVariant0 : seenVariant1, previous);
+		}
+		stopReaders.store(true);
+		for (auto& reader : readers)
+			reader.join();
+		CHECK(!mixedSnapshot.load());
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			CHECK(classifyLiveVariantLocked() == 0);
+		}
+
+		// Removing routed groups and returning to legacy rules still works.
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+		CHECK(dial(AIO_CLRIP, L"") == TRUE);
+		CHECK(dial(AIO_ADDNAME, L"legacy\\.exe$") == TRUE);
+		CHECK(dial(AIO_ADDIP, L"198.51.100.0/24") == TRUE);
+		CHECK(dial(AIO_BYPIP, L"198.51.100.99/32") == TRUE);
+		CHECK(dial(AIO_COMMITRULES, L"") == TRUE);
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			CHECK(handleList.size() == 1);
+			CHECK(handleList[0].patternUtf8 == "legacy\\.exe$");
+			CHECK(handleList[0].route == nullptr);
+			CHECK(bypassList.empty());
+			CHECK(handleIpList.size() == 1);
+			CHECK(bypassIpList.size() == 1);
+		}
+
+		CHECK(dial(AIO_BEGINRULES, L"") == TRUE);
+		CHECK(dial(AIO_CLRNAME, L"") == TRUE);
+		CHECK(dial(AIO_CLRIP, L"") == TRUE);
+		CHECK(dial(AIO_COMMITRULES, L"") == TRUE);
+		{
+			shared_lock<shared_mutex> sl(ruleLock);
+			CHECK(handleList.empty());
+			CHECK(bypassList.empty());
+			CHECK(handleIpList.empty());
+			CHECK(bypassIpList.empty());
+		}
+
+		puts("[PASS] TestRouteRuleTransactionsAndAtomicity");
+	}
+
 	void TestConnectionTrackingBytesCloseAndJsonApis()
 	{
 		ResetMocks();
@@ -2136,7 +2672,7 @@ namespace
 		CHECK(resumed.find(R"("matchedRule":"game\\.exe$","ruleSource":"Process.Handle")") < resumed.find("\"closed\":"));
 		const auto peerId = ExtractFirstConnId(resumed);
 		CHECK(peerId > 0);
-		// A UDP socket shares one relay across all its peers.
+		// Peers on one route share a relay. Other routes on that socket must survive.
 		ConnectionTracker::ConnectionOpenInfo secondPeer{};
 		secondPeer.protocol = ConnectionTracker::Protocol::Udp;
 		secondPeer.endpointId = 950;
@@ -2145,10 +2681,17 @@ namespace
 		secondPeer.remoteIp = "127.0.0.1";
 		secondPeer.remotePort = echoUdpPort == 65535 ? 65534 : echoUdpPort + 1;
 		CHECK(ConnectionTracker::TouchOrOpenUdpFlow(secondPeer, 1) != peerId);
+		secondPeer.modeId = 7;
+		secondPeer.routePort = 42001;
+		secondPeer.remoteIp = "127.0.0.2";
+		const auto otherRoute = ConnectionTracker::TouchOrOpenUdpFlow(secondPeer, 1);
 		CHECK(aio_closeConnection(peerId) == TRUE);
-		CHECK(QueryConnectionsJson().find("\"active\":[]") != string::npos);
-		CHECK(QueryConnectionsJson().find("UDP relay closed by user") != string::npos);
+		const auto remaining = QueryConnectionsJson();
+		CHECK(ExtractFirstConnId(remaining) == otherRoute);
+		CHECK(remaining.find("UDP relay closed by user") != string::npos);
 		CHECK(!eh_closeUdpFlow(950, 0));
+		CHECK(aio_closeConnection(otherRoute) == TRUE);
+		CHECK(QueryConnectionsJson().find("\"active\":[]") != string::npos);
 		sendAndWait(950);
 		udpClosed(950, &udpConnInfo);
 		const string udpClosedJson = QueryConnectionsJson();
@@ -2196,6 +2739,8 @@ int main()
 	TestDnsDirectAndProxiedMultiplexing();
 	TestLifecycleDnsRefCountBypassLoopAndSpoofProtection();
 	TestIpFilterParsingTransactionsAndPrecedence();
+	TestSelectProcessRouteCandidates();
+	TestRouteRuleTransactionsAndAtomicity();
 	TestConnectionTrackingBytesCloseAndJsonApis();
 
 	WSACleanup();

@@ -40,7 +40,8 @@ public static class Redirector
         AIO_TRACKUNMATCHED,
 
         AIO_BEGINRULES,
-        AIO_COMMITRULES
+        AIO_COMMITRULES,
+        AIO_ROUTE
     }
 
     public static bool Dial(NameList name, bool value) => Dial(name, value ? "true" : "false");

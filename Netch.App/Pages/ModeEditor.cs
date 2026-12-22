@@ -690,11 +690,15 @@ internal sealed class ModeEditor : UserControl
         var newId = SceneService.GetModeId(mode);
         if (oldId != null && !oldId.Equals(newId, StringComparison.OrdinalIgnoreCase))
         {
-            var scenes = SceneService.Scenes.Where(scene => scene.UsesMode(oldId)).ToArray();
+            var scenes = SceneService.Scenes.Where(scene => SceneService.ReferencesMode(scene, oldId)).ToArray();
             if (scenes.Length > 0)
             {
                 var snapshots = scenes
-                    .Select(scene => (Scene: scene, ModeIds: scene.GetEffectiveModeIds().ToArray(), HotRuleModeId: scene.HotRuleModeId))
+                    .Select(scene => (
+                        Scene: scene,
+                        ModeIds: scene.GetEffectiveModeIds().ToArray(),
+                        HotRuleModeId: scene.HotRuleModeId,
+                        ModeRoutes: new Dictionary<string, ModeRouteBinding>(scene.ModeRoutes, StringComparer.OrdinalIgnoreCase)))
                     .ToArray();
                 foreach (var scene in scenes)
                     scene.ReplaceModeId(oldId, newId);
@@ -708,6 +712,7 @@ internal sealed class ModeEditor : UserControl
                     {
                         snapshot.Scene.SetModeIds(snapshot.ModeIds);
                         snapshot.Scene.HotRuleModeId = snapshot.HotRuleModeId;
+                        snapshot.Scene.ModeRoutes = snapshot.ModeRoutes;
                     }
                     File.Delete(mode.FullName);
                     Report(T("Could not save scene references. Check the configuration file and try again.",
