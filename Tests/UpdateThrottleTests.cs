@@ -30,6 +30,33 @@ public class UpdateThrottleTests
     }
 
     [TestMethod]
+    public void FailedAutoCheckKeepsDailyIntervalAcrossRestartsWithoutRecordingSuccess()
+    {
+        var temp = Directory.CreateTempSubdirectory("netch-auto-check-");
+        try
+        {
+            var store = new UpdateCacheStore(Path.Combine(temp.FullName, "update-cache.json"));
+            var now = new DateTimeOffset(2026, 12, 22, 12, 0, 0, TimeSpan.Zero);
+            var state = new UpdateCacheState { LastCheckedUtc = now.AddDays(-2) };
+
+            Assert.IsFalse(state.TryBeginAutoCheck(0, now));
+            Assert.IsNull(state.LastAutoCheckUtc);
+            Assert.IsTrue(state.TryBeginAutoCheck(24, now));
+            store.Save(state);
+
+            var restored = store.Load();
+            Assert.AreEqual(now.AddDays(-2), restored.LastCheckedUtc);
+            Assert.IsFalse(restored.TryBeginAutoCheck(24, now.AddMinutes(1)));
+            Assert.IsFalse(restored.TryBeginAutoCheck(24, now.AddDays(1).AddSeconds(-1)));
+            Assert.IsTrue(restored.TryBeginAutoCheck(24, now.AddDays(1)));
+        }
+        finally
+        {
+            temp.Delete(true);
+        }
+    }
+
+    [TestMethod]
     public void RateLimitHeaderParsingCovers403ResetRetryAfterAndPreemptiveZeroRemaining()
     {
         var now = new DateTimeOffset(2026, 11, 27, 12, 0, 0, TimeSpan.Zero);

@@ -274,33 +274,33 @@ internal static partial class Downloads
             OptionalCore.FinishRemoval(FilesForPath(core, Path.Combine(Bootstrap.BinDirectory, core.File)));
     }
 
-    public static async Task CheckOnStartupAsync()
+    public static Task CheckIfDueAsync(CorePackage[]? startupProbes = null) =>
+        CheckAsync(automatic: true, startupProbes);
+
+    public static Task CheckAsync() => CheckAsync(automatic: false, null);
+
+    private static async Task CheckAsync(bool automatic, CorePackage[]? startupProbes)
     {
-        var startupProbes = await PopulateInstalledAsync();
-
-        DateTimeOffset? lastAuto;
-        lock (CacheLock)
-            lastAuto = _cache.LastAutoCheckUtc;
-
-        if (!GitHubRateLimitPolicy.ShouldRunAutoCheck(Global.Settings.AutoCheckUpdateIntervalHours, lastAuto, DateTimeOffset.UtcNow))
+        if (App.IsExiting || Checking || Applying)
             return;
 
-        if (Global.Settings.DownloadChannel == DownloadChannel.Proxy && MainController.Socks5Server == null)
-            return;
-
-        await CheckAsync(startupProbes);
-    }
-
-    public static Task CheckAsync() => CheckAsync(null);
-
-    private static async Task CheckAsync(CorePackage[]? startupProbes)
-    {
         EnsureCacheLoaded();
-        if (Checking || Applying)
-            return;
+        if (automatic)
+        {
+            if (Global.Settings.DownloadChannel == DownloadChannel.Proxy && MainController.Socks5Server == null)
+                return;
+
+            lock (CacheLock)
+            {
+                if (!_cache.TryBeginAutoCheck(Global.Settings.AutoCheckUpdateIntervalHours, DateTimeOffset.UtcNow))
+                    return;
+            }
+        }
+
         Checking = true;
         _proxyChannelBlocked = false;
         Errors.Clear();
+        var anyDataSucceeded = false;
         try
         {
             RefreshPcapDependencyIssues();
@@ -351,7 +351,7 @@ internal static partial class Downloads
             var pacTask = CheckPacRulesAsync();
             await Task.WhenAll(rulesTask, appTask, pacTask);
             var anyCoreOk = results.Any(r => r.Result is { Choices: not null });
-            var anyDataSucceeded = anyCoreOk || await rulesTask || await appTask || await pacTask;
+            anyDataSucceeded = anyCoreOk || await rulesTask || await appTask || await pacTask;
             if (anyDataSucceeded)
             {
                 LastChecked = DateTime.Now;
@@ -361,19 +361,14 @@ internal static partial class Downloads
                     _cache.LastAutoCheckUtc = nowUtc;
                     _cache.RemotePacVersion = RemotePacVersion;
                 }
-                SaveCache();
-            }
-            else if (startupProbes != null && IsApiRateLimited)
-            {
-                lock (CacheLock)
-                    _cache.LastAutoCheckUtc = nowUtc;
-                SaveCache();
             }
         }
         finally
         {
             Checking = false;
             Changed?.Invoke();
+            if (automatic || anyDataSucceeded)
+                SaveCache();
         }
     }
 

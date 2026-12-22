@@ -272,6 +272,16 @@ public sealed class UpdateCacheState
 
     public DateTimeOffset? LastCheckedUtc { get; set; }
 
+    public bool TryBeginAutoCheck(int intervalHours, DateTimeOffset nowUtc)
+    {
+        if (!GitHubRateLimitPolicy.ShouldRunAutoCheck(intervalHours, LastAutoCheckUtc, nowUtc))
+            return false;
+
+        // Even a failed attempt consumes the interval. LastCheckedUtc tracks successful checks only.
+        LastAutoCheckUtc = nowUtc;
+        return true;
+    }
+
     // Existing cache files store the GitHub origin deadline in this field.
     public DateTimeOffset? RateLimitResetUtc { get; set; }
     public Dictionary<string, DateTimeOffset> OtherRateLimits { get; set; } = [];

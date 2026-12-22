@@ -233,19 +233,11 @@ public static class Configuration
         if (settings.GitHubMirror.Length > 0)
             EndpointPresetHelper.RecordCustomValue(settings.CustomGitHubMirrors, Constants.GitHubMirrorPresets, settings.GitHubMirror);
 
-        if (settings.AutoCheckUpdateIntervalHours < 0)
+        var interval = settings.AutoCheckUpdateIntervalHours;
+        if (!Constants.AutoCheckUpdateIntervals.Contains(interval))
         {
-            settings.AutoCheckUpdateIntervalHours = settings.CheckUpdateWhenOpened
-                ? Constants.DefaultAutoCheckUpdateIntervalHours
-                : 0;
-        }
-        else if (!Constants.AutoCheckUpdateIntervals.Contains(settings.AutoCheckUpdateIntervalHours))
-        {
-            settings.AutoCheckUpdateIntervalHours = settings.AutoCheckUpdateIntervalHours <= 0
-                ? 0
-                : Constants.AutoCheckUpdateIntervals.Where(h => h > 0)
-                    .OrderBy(h => Math.Abs(h - settings.AutoCheckUpdateIntervalHours))
-                    .First();
+            settings.AutoCheckUpdateIntervalHours = Constants.AutoCheckUpdateIntervals.Where(h => h > 0)
+                .MinBy(h => Math.Abs(h - interval));
         }
         settings.CheckUpdateWhenOpened = settings.AutoCheckUpdateIntervalHours > 0;
 

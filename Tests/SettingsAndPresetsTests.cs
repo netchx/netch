@@ -223,6 +223,25 @@ public class SettingsAndPresetsTests
     }
 
     [TestMethod]
+    public void NewSettingsCheckForUpdatesDailyBeforeFirstSave()
+    {
+        var settings = new Setting();
+        Assert.AreEqual(24, settings.AutoCheckUpdateIntervalHours);
+        Assert.AreEqual(24, JsonSerializer.SerializeToElement(settings).GetProperty("AutoCheckUpdateIntervalHours").GetInt32());
+    }
+
+    [TestMethod]
+    [DataRow("""{"CheckUpdateWhenOpened":false}""", 0)]
+    [DataRow("""{"AutoCheckUpdateIntervalHours":0}""", 0)]
+    [DataRow("""{"AutoCheckUpdateIntervalHours":12,"CheckUpdateWhenOpened":false}""", 12)]
+    public void SavedUpdatePreferencesTakePrecedenceOverDailyDefault(string json, int expectedHours)
+    {
+        var settings = JsonSerializer.Deserialize<Setting>(json)!;
+        Configuration.CheckSetting(settings);
+        Assert.AreEqual(expectedHours, settings.AutoCheckUpdateIntervalHours);
+    }
+
+    [TestMethod]
     public void CheckSettingMigratesAutoUpdateIntervalAndNormalizesCustomLists()
     {
         const string customResolver = "tcp://127.0.0.1:5353";

@@ -11,7 +11,7 @@ public partial class App : Application
 {
     private static bool _closeHintShown;
     private static WelcomeWindow? _wizard;
-    private DispatcherQueueTimer? _subscriptions;
+    private DispatcherQueueTimer? _updateTimer;
     private bool _updatingSubscriptions;
 
     public App()
@@ -57,10 +57,15 @@ public partial class App : Application
         var startup = Global.Settings.StartWhenOpened && startupScene != null
             ? Session.Current.StartAsync(startupScene) : Task.CompletedTask;
 
-        _subscriptions = MainWindow.DispatcherQueue.CreateTimer();
-        _subscriptions.Interval = TimeSpan.FromMinutes(1);
-        _subscriptions.Tick += (_, _) => UpdateSubscriptionsAsync(false).Forget();
-        _subscriptions.Start();
+        _updateTimer = MainWindow.DispatcherQueue.CreateTimer();
+        _updateTimer.Interval = TimeSpan.FromMinutes(1);
+        _updateTimer.Tick += (_, _) =>
+        {
+            UpdateSubscriptionsAsync(false).Forget();
+            if (startup.IsCompleted)
+                Downloads.CheckIfDueAsync().Forget();
+        };
+        _updateTimer.Start();
         UpdateSubscriptionsAsync(Global.Settings.UpdateServersWhenOpened).Forget();
 
         CheckAfterStartupAsync(startup).Forget();
@@ -69,8 +74,11 @@ public partial class App : Application
     private static async Task CheckAfterStartupAsync(Task startup)
     {
         await startup;
-        if (!IsExiting)
-            await Downloads.CheckOnStartupAsync();
+        if (IsExiting)
+            return;
+
+        var probes = await Downloads.PopulateInstalledAsync();
+        await Downloads.CheckIfDueAsync(probes);
     }
 
     private async Task UpdateSubscriptionsAsync(bool all)
@@ -133,7 +141,7 @@ public partial class App : Application
         Shutdown.Cancel();
         DelayTestHelper.Cancel();
         await Downloads.FinishBeforeExitAsync();
-        (Current as App)?._subscriptions?.Stop();
+        (Current as App)?._updateTimer?.Stop();
         _wizard?.Close();
         MainWindow?.AppWindow.Hide();
         await Session.Current.ShutdownAsync();

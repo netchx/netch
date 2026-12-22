@@ -39,9 +39,13 @@ public class Setting
     public bool CheckUpdateWhenOpened { get; set; } = true;
 
     /// <summary>
-    ///     自动检查更新间隔（小时）；-1 表示尚未迁移，0 表示关闭
+    ///     自动检查更新间隔（小时），0 表示关闭。未设置间隔时沿用旧版开关。
     /// </summary>
-    public int AutoCheckUpdateIntervalHours { get; set; } = -1;
+    public int AutoCheckUpdateIntervalHours
+    {
+        get => field >= 0 ? field : CheckUpdateWhenOpened ? Constants.DefaultAutoCheckUpdateIntervalHours : 0;
+        set;
+    } = -1;
 
     /// <summary>
     ///     测试所有服务器心跳/秒（0 为仅手动测速）
