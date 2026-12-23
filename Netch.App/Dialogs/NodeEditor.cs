@@ -994,7 +994,8 @@ internal static class NodeEditor
             }
             ComboBox? insecureBox = naive ? null : GlobalBoolOptions(T("Allow insecure", "允许不安全连接"), server.AllowInsecure,
                 Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure, b => server.AllowInsecure = b);
-            var certBox = Field(T("Certificate", "证书"), server.Cert, s =>
+            var certLabel = naive ? T("CA certificate (PEM, optional)", "CA 证书（PEM，可选）") : T("Certificate", "证书");
+            var certBox = Field(certLabel, server.Cert, s =>
             {
                 server.Cert = s;
                 if (protocol is EConfigType.Hysteria2 or EConfigType.TrustTunnel && s.Length > 0) server.CertSha = "";

@@ -469,6 +469,7 @@
   "builtin driver files missing, can't install NF driver": "Отсутствуют встроенные файлы драйвера, невозможно установить драйвер NF",
   "Bundled mode rules": "Встроенные правила режимов",
   "Certificate": "Сертификат",
+  "CA certificate (PEM, optional)": "Сертификат ЦС (PEM, необязательно)",
   "Certificate SHA": "SHA сертификата",
   "Change source": "Сменить источник",
   "Check for updates": "Проверить обновления",

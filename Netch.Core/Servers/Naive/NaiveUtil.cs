@@ -14,6 +14,14 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
     public string[] UriScheme { get; } = ["naive", "naive+https", "naive+quic"];
     public Type ServerType { get; } = typeof(NaiveServer);
 
+    // Older imports stored overrides that the Naive outbound never used.
+    internal static void ClearLegacyTlsOverrides(Server server)
+    {
+        server.AllowInsecure = null;
+        server.Alpn = string.Empty;
+        server.Fingerprint = string.Empty;
+    }
+
     public string GetShareLink(Server s)
     {
         var query = TlsQuery(s);
@@ -34,8 +42,7 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
         {
             Address = url.IdnHost,
             Port = url.Port < 0 ? 443 : url.Port,
-            Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped),
-            StreamSecurity = Constants.StreamSecurity
+            Remarks = url.GetComponents(UriComponents.Fragment, UriFormat.Unescaped)
         };
         if (hasSeparator)
         {
@@ -46,10 +53,27 @@ public sealed class NaiveUtil : SingboxUtilBase, IServerUtil
         {
             server.Password = user;
         }
-        var query = Utils.Utils.ParseQueryString(url.Query);
+        var query = Utils.Utils.ParseQueryString(url.Query, static key => Utils.Utils.NormalizeQueryKey(key) switch
+        {
+            "sni" or "servername" => "sni",
+            "disablesni" => "disable-sni",
+            "utls" => "utls",
+            "cert" or "certificate" or "certificatepath" or "pinsha256" or "hpkp" or "certificatepublickeysha256" or
+            "fingerprint" or "clientfingerprint" or "clientcertificate" or "clientcertificatepath" or
+            "clientkey" or "clientkeypath" => "certificate",
+            _ => null
+        });
+        if (QueryFlag(query, "disable-sni") == true || QueryFlag(query, "utls") == true ||
+            query.GetValues("certificate")?.Any(value => value.Length > 0) == true)
+            throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "tls",
+                "NaiveProxy links cannot preserve this TLS option.");
+        if (QueryOption(query, "sni", value => value, StringComparer.OrdinalIgnoreCase) is { } sni)
+            query["sni"] = sni;
         if (url.Scheme.Contains("quic", StringComparison.OrdinalIgnoreCase) || ParseBoolFlag(GetQueryValue(query, "quic")) == true)
             server.ProtoExtra.NaiveQuic = true;
-        ResolveTlsQuery(query, server);
+        ResolveTlsQueryOnly(query, server);
+        if (server.StreamSecurity.IsNullOrEmpty())
+            server.StreamSecurity = Constants.StreamSecurity;
         if (int.TryParse(GetFirstQueryValue(query, "insecure-concurrency", "insecure_concurrency"), out var concurrency) && concurrency > 0)
             server.ProtoExtra.InsecureConcurrency = concurrency;
         server.ProtoExtra.CongestionControl = GetFirstQueryValue(query, "quic-congestion-control", "quic_congestion_control", "congestion_control", "congestion-control");

@@ -2,6 +2,8 @@ using System.Net.Security;
 using System.Net.Sockets;
 using System.Security.Cryptography;
 using System.Security.Cryptography.X509Certificates;
+using Netch.Models;
+using Netch.Utils;
 
 namespace Netch.Manager;
 
@@ -358,48 +360,37 @@ public class CertPemManager
     /// </summary>
     /// <param name="pemChain">Concatenated PEM certificates string (supports both \r\n and \n line endings)</param>
     /// <returns>List of individual PEM certificate strings with normalized format</returns>
-    public static List<string> ParsePemChain(string pemChain)
+    public static List<string> ParsePemChain(string? pemChain) =>
+        TryParsePemChain(pemChain) ?? throw new MessageException(i18N.Translate("Invalid PEM certificate."));
+
+    // The original text is stored and shared. Only whitespace may surround certificate blocks.
+    internal static List<string>? TryParsePemChain(string? pemChain)
     {
-        var certs = new List<string>();
-        if (string.IsNullOrWhiteSpace(pemChain))
-        {
-            return certs;
-        }
-
-        // Normalize line endings (CRLF -> LF) at the beginning
-        pemChain = pemChain.Replace("\r\n", "\n").Replace("\r", "\n");
-
         const string beginMarker = "-----BEGIN CERTIFICATE-----";
         const string endMarker = "-----END CERTIFICATE-----";
-
-        var index = 0;
-        while (index < pemChain.Length)
+        var certs = new List<string>();
+        var remaining = pemChain.AsSpan().Trim();
+        while (!remaining.IsEmpty)
         {
-            var beginIndex = pemChain.IndexOf(beginMarker, index, StringComparison.Ordinal);
-            if (beginIndex == -1)
+            if (!remaining.StartsWith(beginMarker, StringComparison.Ordinal))
+                return null;
+            remaining = remaining[beginMarker.Length..];
+            var end = remaining.IndexOf(endMarker, StringComparison.Ordinal);
+            if (end < 0)
+                return null;
+            try
             {
-                break;
+                var der = Convert.FromBase64String(remaining[..end].ToString());
+                using var cert = X509CertificateLoader.LoadCertificate(der);
+                if (!cert.RawDataMemory.Span.SequenceEqual(der))
+                    return null;
+                certs.Add(ExportCertToPem(cert));
             }
-
-            var endIndex = pemChain.IndexOf(endMarker, beginIndex, StringComparison.Ordinal);
-            if (endIndex == -1)
+            catch (Exception e) when (e is FormatException or CryptographicException)
             {
-                break;
+                return null;
             }
-
-            // Extract certificate content
-            var base64Start = beginIndex + beginMarker.Length;
-            var base64Content = pemChain.Substring(base64Start, endIndex - base64Start);
-
-            // Remove all whitespace from base64 content
-            base64Content = new string(base64Content.Where(c => !char.IsWhiteSpace(c)).ToArray());
-
-            // Reconstruct with clean format: BEGIN marker + base64 (no line breaks) + END marker
-            var normalizedCert = $"{beginMarker}\n{base64Content}\n{endMarker}\n";
-            certs.Add(normalizedCert);
-
-            // Move to next certificate
-            index = endIndex + endMarker.Length;
+            remaining = remaining[(end + endMarker.Length)..].TrimStart();
         }
 
         return certs;

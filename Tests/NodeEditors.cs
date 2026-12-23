@@ -308,6 +308,8 @@ public class NodeEditors
         naive.Port = 443;
         naive.Username = "u";
         naive.Password = "p";
+        naive.Sni = "cert.example";
+        naive.Cert = CoreConfigAndValidation.SelfSignedPem.Value + "\r\n" + CoreConfigAndValidation.SelfSignedPem.Value;
         naive.ProtoExtra.NaiveQuic = true;
         naive.ProtoExtra.CongestionControl = "bbr2";
         naive.ProtoExtra.Uot = true;
@@ -316,6 +318,10 @@ public class NodeEditors
             var outbound = doc.RootElement.GetProperty("outbounds")[0];
             Assert.AreEqual("bbr2", outbound.GetProperty("quic_congestion_control").GetString());
             Assert.IsTrue(outbound.GetProperty("udp_over_tcp").GetBoolean());
+            var tls = outbound.GetProperty("tls");
+            Assert.AreEqual("cert.example", tls.GetProperty("server_name").GetString());
+            Assert.AreEqual(2, tls.GetProperty("certificate").GetArrayLength());
+            Assert.IsFalse(tls.TryGetProperty("insecure", out _));
         }
 
         var hy2 = CreateDefault(EConfigType.Hysteria2);
@@ -548,7 +554,14 @@ public class NodeEditors
         naive.Password = "p";
         naive.ProtoExtra.NaiveQuic = false;
         naive.ProtoExtra.CongestionControl = "bbr2";
-        Assert.AreEqual("", Save(naive).ProtoExtra.CongestionControl);
+        naive.AllowInsecure = true;
+        naive.Alpn = "h2";
+        naive.Fingerprint = "chrome";
+        var savedNaive = Save(naive);
+        Assert.AreEqual("", savedNaive.ProtoExtra.CongestionControl);
+        Assert.IsNull(savedNaive.AllowInsecure);
+        Assert.AreEqual("", savedNaive.Alpn);
+        Assert.AreEqual("", savedNaive.Fingerprint);
 
         var vless = CreateDefault(EConfigType.VLESS);
         vless.Address = "127.0.0.1";

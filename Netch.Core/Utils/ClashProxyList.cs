@@ -397,6 +397,8 @@ internal static class ClashProxyList
     private static void ReadTls(Fields fields, Server server, TlsMode mode, string nameKey = "sni")
     {
         var tls = fields.FlagOptional("tls");
+        if (server is NaiveServer && tls == false)
+            throw Unsupported("tls", "NaiveProxy requires TLS.");
         var enabled = mode switch
         {
             TlsMode.Optional => tls == true,

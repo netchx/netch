@@ -167,8 +167,12 @@ public static class ShareLink
     {
         if (s.ConfigType == EConfigType.ExternalCli)
             throw new NotSupportedException(i18N.Translate("External CLI nodes cannot be shared as links."));
+        if (!ServerValidator.IsValidPemChain(s.Cert))
+            throw new NotSupportedException(i18N.Translate("Invalid PEM certificate."));
 
         var clone = (Server)s.Clone();
+        if (clone is NaiveServer)
+            NaiveUtil.ClearLegacyTlsOverrides(clone);
         clone.Id = null;
         clone.ProtoExtra = clone.ProtoExtra with { CustomCoreId = null };
         var jsonSerializerOptions = Global.NewCustomJsonSerializerOptions();

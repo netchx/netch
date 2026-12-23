@@ -461,6 +461,7 @@
   "builtin driver files missing, can't install NF driver": "缺少内置驱动文件，无法安装 NF 驱动",
   "Bundled mode rules": "内置模式规则",
   "Certificate": "证书",
+  "CA certificate (PEM, optional)": "CA 证书（PEM，可选）",
   "Certificate SHA": "证书 SHA",
   "Change source": "更换来源",
   "Check for updates": "检查更新",

@@ -332,6 +332,7 @@
   "Bundled mode rules": "قواعد حالت داخلی",
   "Bypass rules": "قواعد عبور مستقیم",
   "Certificate": "گواهی",
+  "CA certificate (PEM, optional)": "گواهی CA (PEM، اختیاری)",
   "Certificate SHA": "SHA گواهی",
   "Change node": "تغییر گره",
   "Change source": "تغییر منبع",

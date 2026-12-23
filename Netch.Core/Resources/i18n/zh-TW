@@ -345,6 +345,7 @@
   "Bundled mode rules": "內置模式規則",
   "Bypass rules": "分流規則",
   "Certificate": "證書",
+  "CA certificate (PEM, optional)": "CA 憑證（PEM，選填）",
   "Certificate SHA": "證書 SHA",
   "Change node": "更換節點",
   "Change source": "更換來源",

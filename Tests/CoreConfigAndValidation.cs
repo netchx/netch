@@ -954,6 +954,34 @@ public class CoreConfigAndValidation
     }
 
     [TestMethod]
+    public void NaiveRejectsMixedOrPartialPemBeforeSavingImportingOrSharing()
+    {
+        var pem = SelfSignedPem.Value;
+        var node = new NaiveServer { Address = "node.example", Port = 443, Password = "pw", StreamSecurity = "tls" };
+        const string key = "-----BEGIN PRIVATE KEY-----\nDUMMY\n-----END PRIVATE KEY-----";
+        foreach (var invalid in new[]
+        {
+            $"{key}\n{pem}", $"{pem}\n{key}", $"{pem}\nextra\n{pem}", $"{pem}\n-----BEGIN CERTIFICATE-----",
+            $"{pem}\n-----BEGIN CERTIFICATE-----\nAQID\n-----END CERTIFICATE-----",
+            "-----BEGIN CERTIFICATE-----\n-----END CERTIFICATE-----"
+        })
+        {
+            node.Cert = invalid;
+            Assert.AreEqual("Invalid PEM certificate.", ServerEditorHelper.ValidateForSave(node, new NaiveUtil()));
+            Assert.Throws<NotSupportedException>(() => ShareLink.GetShareLink(node));
+            Assert.Throws<NotSupportedException>(() => ShareLink.GetNetchLink(node));
+            Assert.Throws<MessageException>(() => SingboxController.BuildProxy(node));
+            var json = JsonSerializer.Serialize(new
+            {
+                outbounds = new[] { new { type = "naive", server = node.Address, server_port = 443, password = "pw",
+                    tls = new { enabled = true, certificate = invalid } } }
+            });
+            Assert.IsEmpty(ShareLink.ParseText(json, out var skipped));
+            Assert.AreEqual(1, skipped);
+        }
+    }
+
+    [TestMethod]
     public void SharedTlsNodesPreservePemCertificate()
     {
         Server[] nodes =

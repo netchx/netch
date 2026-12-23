@@ -16,6 +16,60 @@ public sealed class SubscriptionTlsTests
     private static readonly string Pin = string.Concat(Enumerable.Repeat("ab", 32));
 
     [TestMethod]
+    public void NaiveSkipsUnsupportedTlsOverridesAndKeepsVerifiedNodes()
+    {
+        const string prefix = "naive+https://u:p@node.example?";
+        foreach (var query in new[]
+        {
+            "insecure=1", "allowInsecure=true", "skip-cert-verify=1", "tls=0", "security=none",
+            "alpn=h2", "fp=chrome", "disable_sni=true", "certificate=bad", "cert=bad", "pinSHA256=" + Pin,
+            "client_key_path=key.pem", "client_certificate_path=cert.pem", "utls=0&utls=1", "cert=&cert=bad",
+            "sni=a.example&server_name=b.example", "server-name=a.example&servername=b.example"
+        })
+        {
+            Assert.IsEmpty(ShareLink.ParseText(prefix + query, out var skipped), query);
+            Assert.AreEqual(1, skipped, query);
+        }
+
+        var verified = ShareLink.ParseText(prefix + "sni=ca.example&insecure=0&insecure-concurrency=3").Single();
+        Assert.AreEqual("ca.example", verified.Sni);
+        Assert.AreEqual(3, verified.ProtoExtra.InsecureConcurrency);
+        Assert.IsFalse(verified.AllowInsecure.Value);
+        Assert.AreEqual("cert.example", ShareLink.ParseText(prefix + "server_name=cert.example").Single().Sni);
+        Assert.AreEqual("a.example", ShareLink.ParseText(prefix + "sni=a.example&servername=A.example").Single().Sni);
+
+        const string yaml = """
+            proxies:
+              - {type: naive, name: skip, server: host.example, port: 443, password: p, skip-cert-verify: true}
+              - {type: naive, name: plain, server: host.example, port: 443, password: p, tls: false}
+              - {type: naive, name: alpn, server: host.example, port: 443, password: p, alpn: [h2]}
+              - {type: naive, name: fp, server: host.example, port: 443, password: p, client-fingerprint: chrome}
+              - {type: naive, name: good, server: host.example, port: 443, password: p, skip-cert-verify: false}
+            """;
+        Assert.AreEqual("good", ShareLink.ParseText(yaml, out var rejected).Single().Remarks);
+        Assert.AreEqual(4, rejected);
+    }
+
+    [TestMethod]
+    public void NaiveSharesEffectiveTlsSettingsWithoutChangingLegacyNodes()
+    {
+        var legacy = new NaiveServer
+        {
+            Address = "127.0.0.1", Port = 443, Password = "pw", Sni = "cert.example",
+            Cert = CoreConfigAndValidation.SelfSignedPem.Value, AllowInsecure = true, Alpn = "h2", Fingerprint = "chrome"
+        };
+        var imported = ShareLink.ParseText(ShareLink.GetShareLink(legacy)).Single();
+        Assert.AreEqual(legacy.Cert, imported.Cert);
+        Assert.AreEqual(legacy.Sni, imported.Sni);
+        Assert.IsNull(imported.AllowInsecure);
+        Assert.AreEqual("", imported.Alpn);
+        Assert.AreEqual("", imported.Fingerprint);
+        Assert.AreEqual(true, legacy.AllowInsecure);
+        Assert.AreEqual("h2", legacy.Alpn);
+        Assert.AreEqual("chrome", legacy.Fingerprint);
+    }
+
+    [TestMethod]
     public void UriSecurityIsNormalizedWithoutFallingBackToPlaintext()
     {
         var tls = ShareLink.ParseText(Vless + "security=TLS&servername=tls.example").Single();

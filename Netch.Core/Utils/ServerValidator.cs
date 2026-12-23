@@ -1,8 +1,6 @@
 using System.Globalization;
 using System.Net;
 using System.Net.Sockets;
-using System.Security.Cryptography;
-using System.Security.Cryptography.X509Certificates;
 using System.Text.Json;
 using Netch.Enums;
 using Netch.Manager;
@@ -316,28 +314,8 @@ public static class ServerValidator
         return true;
     }
 
-    public static bool IsValidPemChain(string? text)
-    {
-        if (string.IsNullOrWhiteSpace(text))
-            return true;
-
-        var certificates = CertPemManager.ParsePemChain(text);
-        if (certificates.Count == 0)
-            return false;
-
-        try
-        {
-            foreach (var pem in certificates)
-            {
-                using var certificate = X509Certificate2.CreateFromPem(pem);
-            }
-            return true;
-        }
-        catch (CryptographicException)
-        {
-            return false;
-        }
-    }
+    public static bool IsValidPemChain(string? text) =>
+        string.IsNullOrWhiteSpace(text) || CertPemManager.TryParsePemChain(text) != null;
 
     public static bool IsValidJsonObject(string? text) => IsValidJsonObject(text, importing: false);
 
@@ -720,6 +698,20 @@ public static class ServerValidator
 
     private static string? ValidateSecurity(Server server, bool importing)
     {
+        if (importing && server is NaiveServer)
+        {
+            var unsupported = server switch
+            {
+                { StreamSecurity: Constants.None or Constants.StreamSecurityReality } => "tls",
+                { AllowInsecure: true } => "tls.insecure",
+                { Alpn.Length: > 0 } => "tls.alpn",
+                { Fingerprint: not (null or "" or Constants.None) } => "tls.utls",
+                _ => null
+            };
+            if (unsupported != null)
+                throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, unsupported,
+                    "NaiveProxy requires verified TLS and manages ALPN and the client fingerprint.");
+        }
         if (!importing && ValidateTlsSettings(server, false) is { } tlsError)
             return tlsError;
         if (!IsValidPemChain(server.Cert))

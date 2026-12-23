@@ -168,6 +168,7 @@ public class CoreAssets
             "Enter a valid TUIC UUID and password.",
             "URI template must start with '/'.",
             "Invalid PEM certificate.",
+            "CA certificate (PEM, optional)",
             "Enter a Reality public key.",
             "Short ID must be an even-length hex string up to 16 characters.",
             "Choose a transport that supports REALITY or change the TLS security mode.",

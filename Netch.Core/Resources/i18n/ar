@@ -469,6 +469,7 @@
   "builtin driver files missing, can't install NF driver": "ملفات برنامج التشغيل المدمجة مفقودة، يتعذر تثبيت برنامج تشغيل NF",
   "Bundled mode rules": "قواعد الأوضاع المرفقة",
   "Certificate": "الشهادة",
+  "CA certificate (PEM, optional)": "شهادة CA ‏(PEM، اختيارية)",
   "Certificate SHA": "بصمة SHA للشهادة",
   "Change source": "تغيير المصدر",
   "Check for updates": "التحقق من التحديثات",

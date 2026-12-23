@@ -308,8 +308,6 @@ internal static class JsonProxyList
         server.AllowInsecure = tls.Flag("insecure") ?? false;
         server.Alpn = tls.Join("alpn") ?? "";
         server.Cert = tls.Join("certificate", "\n");
-        if (server is NaiveServer && (server.AllowInsecure == true || server.Alpn.Length > 0))
-            throw Unsupported("tls.insecure/alpn");
         if (server is TUICServer)
             server.ProtoExtra.TuicDisableSni = tls.Flag("disable_sni");
         else if (tls.Flag("disable_sni") == true)

@@ -149,6 +149,7 @@ public static class ServerEditorHelper
 
             case EConfigType.Naive:
                 server.StreamSecurity = Constants.StreamSecurity;
+                Servers.NaiveUtil.ClearLegacyTlsOverrides(server);
                 if (extra.NaiveQuic != true)
                     extra.CongestionControl = string.Empty;
                 break;

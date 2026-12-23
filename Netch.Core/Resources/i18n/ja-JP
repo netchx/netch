@@ -332,6 +332,7 @@
   "Bundled mode rules": "内蔵モードルール",
   "Bypass rules": "バイパスルール",
   "Certificate": "証明書",
+  "CA certificate (PEM, optional)": "CA 証明書（PEM、任意）",
   "Certificate SHA": "証明書の SHA",
   "Change node": "ノードを変更",
   "Change source": "ソースを変更",
