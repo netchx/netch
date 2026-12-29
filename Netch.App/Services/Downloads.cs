@@ -99,6 +99,24 @@ internal static partial class Downloads
 
     public static event Action? Changed;
     public static event Action? ProgressChanged;
+    public static event Action<DownloadWork>? WorkChanged;
+
+    public static void TogglePause(DownloadTransfer transfer)
+    {
+        if (ActiveTransfer != transfer || !transfer.CanPause)
+            return;
+        transfer.Receiver.TogglePause();
+        ProgressChanged?.Invoke();
+    }
+
+    public static void Cancel(DownloadTransfer transfer)
+    {
+        if (ActiveTransfer != transfer || !transfer.CanCancel)
+            return;
+        transfer.Cancel();
+        ProgressChanged?.Invoke();
+    }
+
     public static DownloadTransfer? ActiveTransfer { get; private set; }
     public static Dictionary<CorePackage, List<UpdateChoice>> Versions { get; } = [];
     public static Dictionary<CorePackage, string> Installed { get; } = [];
@@ -300,9 +318,11 @@ internal static partial class Downloads
         Checking = true;
         _proxyChannelBlocked = false;
         Errors.Clear();
+        var work = new DownloadWork { Retry = CheckAsync };
         var anyDataSucceeded = false;
         try
         {
+            WorkChanged?.Invoke(work);
             RefreshPcapDependencyIssues();
             Changed?.Invoke();
             if (Global.Settings.DownloadChannel == DownloadChannel.Proxy && MainController.Socks5Server == null)
@@ -363,9 +383,20 @@ internal static partial class Downloads
                 }
             }
         }
+        catch (Exception e)
+        {
+            work.Error = e.Message;
+            throw;
+        }
         finally
         {
             Checking = false;
+            if (IsProxyChannelBlocked)
+                work.Error = Helpers.Ui.T("Proxy scene not connected", "未连接代理场景");
+            else if (!Errors.IsEmpty)
+                work.Error = string.Join("\n", Errors.OrderBy(p => p.Key).Select(p => $"{p.Key}: {p.Value}"));
+            work.Finished = true;
+            WorkChanged?.Invoke(work);
             Changed?.Invoke();
             if (automatic || anyDataSucceeded)
                 SaveCache();
@@ -1288,35 +1319,63 @@ internal static partial class Downloads
 
     public static async Task SyncAsync(IReadOnlyList<(RuleChange Rule, ConflictAction Action)> selection, Action<string> onApplied)
     {
-        if (Applying || Checking || selection.Count == 0)
+        if (Applying || Checking || App.IsExiting)
             return;
+        var targets = selection.Where(item => item.Action != ConflictAction.Keep).ToArray();
+        if (targets.Length == 0)
+            return;
+        var source = SourceKey;
+        var work = new DownloadWork { RuleTotal = targets.Length };
         Applying = true;
-        Changed?.Invoke();
         var written = 0;
         try
         {
+            WorkChanged?.Invoke(work);
+            Changed?.Invoke();
             using var client = CreateClient();
             var ready = new List<(RuleChange Rule, ConflictAction Action, byte[] Content, ModeRuleBlobs Blobs)>();
-            foreach (var (rule, action) in selection.Where(item => item.Action != ConflictAction.Keep))
+            foreach (var (rule, action) in targets)
             {
+                work.RuleName = rule.Path;
                 var bytes = await FetchAsync(RuleUrl(rule.Path), client.GetByteArrayAsync);
                 var blobs = new ModeRuleBlobs(bytes);
                 if (blobs.Raw != rule.Sha)
                     throw new InvalidDataException($"The remote rule changed. Check for updates again: {rule.Path}");
                 ready.Add((rule, action, bytes, blobs));
+                work.RuleCompleted = ready.Count;
             }
 
-            if (ready.Count == 0)
-                return;
-
+            work.Writing = true;
+            work.RuleCompleted = 0;
+            work.RuleName = null;
+            WorkChanged?.Invoke(work);
+            // Let the UI display the write stage before validating and committing the files.
+            await Task.Yield();
+            App.ExitToken.ThrowIfCancellationRequested();
+            if (source != SourceKey)
+                throw new InvalidOperationException(Helpers.Ui.T("Check for updates to load online rules.", "检查更新以读取在线规则。"));
             foreach (var (rule, action, _, _) in ready)
                 if (action == ConflictAction.Replace && LocalBlob(rule.Path) != rule.LocalSha)
                     throw new InvalidDataException($"The local rule changed. Check for updates again: {rule.Path}");
 
             try
             {
+                var nextFrame = Environment.TickCount64 + 100;
+                var resumed = false;
                 foreach (var (rule, action, content, blobs) in ready)
                 {
+                    if (Environment.TickCount64 >= nextFrame)
+                    {
+                        WorkChanged?.Invoke(work);
+                        await Task.Yield();
+                        App.ExitToken.ThrowIfCancellationRequested();
+                        nextFrame = Environment.TickCount64 + 100;
+                        resumed = true;
+                    }
+                    // An edit can run on the dispatcher while we yield a long write batch.
+                    if (resumed && action == ConflictAction.Replace && LocalBlob(rule.Path) != rule.LocalSha)
+                        throw new InvalidDataException($"The local rule changed. Check for updates again: {rule.Path}");
+                    work.RuleName = rule.Path;
                     var path = ModeService.Instance.GetFullPath(rule.Path);
                     if (action == ConflictAction.Copy)
                     {
@@ -1329,7 +1388,7 @@ internal static partial class Downloads
                     }
                     Directory.CreateDirectory(Path.GetDirectoryName(path)!);
                     WriteBytes(path, content);
-                    written++;
+                    work.RuleCompleted = ++written;
                     if (action == ConflictAction.Replace)
                     {
                         _manifest.RecordBaseline(rule.Path, blobs);
@@ -1351,12 +1410,22 @@ internal static partial class Downloads
         }
         catch (Exception e)
         {
+            work.Error = e.Message;
+            // Never repeat completed copies, or apply old conflict choices to a new source.
+            var pending = targets.Skip(written).ToArray();
+            if (pending.Length > 0)
+                work.Retry = () => SourceKey == source && pending.All(p => Rules.Contains(p.Rule))
+                    ? SyncAsync(pending, _ => { })
+                    : Task.FromException(new InvalidOperationException(Helpers.Ui.T(
+                        "Check for updates to load online rules.", "检查更新以读取在线规则。")));
             Record("Mode rules", $"{written}", false, e.Message);
             throw;
         }
         finally
         {
             Applying = false;
+            work.Finished = true;
+            WorkChanged?.Invoke(work);
             Changed?.Invoke();
         }
     }
@@ -1403,10 +1472,12 @@ internal static partial class Downloads
     }
 
     public static Task<bool> InstallAsync(CorePackage core, UpdateChoice version, Func<Task<bool>>? beforeDisconnect = null) =>
-        RunTransferAsync(core, transfer => InstallCoreAsync(core, version, transfer, beforeDisconnect: beforeDisconnect));
+        RunTransferAsync(core, transfer => InstallCoreAsync(core, version, transfer, beforeDisconnect: beforeDisconnect),
+            retry: () => InstallAsync(core, version));
 
     public static Task<bool> InstallLocalAsync(CorePackage core, string archive) =>
-        RunTransferAsync(core, transfer => InstallCoreAsync(core, null, transfer, archive));
+        RunTransferAsync(core, transfer => InstallCoreAsync(core, null, transfer, archive),
+            retry: () => InstallLocalAsync(core, archive), archive: archive);
 
     public static async Task UninstallAsync(CorePackage core)
     {
@@ -1442,10 +1513,11 @@ internal static partial class Downloads
     }
 
     public static Task<bool> UpdateApplicationAsync() =>
-        RunTransferAsync(null, UpdateApplicationAsync);
+        RunTransferAsync(null, UpdateApplicationAsync, retry: UpdateApplicationAsync);
 
     public static Task<bool> UpdatePacRuleAsync(PacRulePreset preset, string? customUrl = null, bool reloadActiveScene = true) =>
-        RunTransferAsync(null, transfer => DownloadPacRuleAsync(preset, customUrl, transfer, reloadActiveScene), preset);
+        RunTransferAsync(null, transfer => DownloadPacRuleAsync(preset, customUrl, transfer, reloadActiveScene), preset,
+            () => UpdatePacRuleAsync(preset, customUrl));
 
     public static void ReloadActivePacSceneIfNeeded(IReadOnlyCollection<PacRulePreset> updatedPresets)
     {
@@ -1473,28 +1545,39 @@ internal static partial class Downloads
         }
     }
 
-    private static async Task<bool> RunTransferAsync(CorePackage? core, Func<DownloadTransfer, Task> download, PacRulePreset? pacPreset = null)
+    private static async Task<bool> RunTransferAsync(CorePackage? core, Func<DownloadTransfer, Task> download,
+        PacRulePreset? pacPreset = null, Func<Task>? retry = null, string? archive = null)
     {
         if (App.IsExiting || ActiveTransfer != null || Applying || Checking)
             return false;
 
         using var transfer = new DownloadTransfer(core, pacPreset);
+        var work = new DownloadWork { Transfer = transfer, Retry = retry, Archive = archive };
         ActiveTransfer = transfer;
         Applying = true;
         try
         {
+            WorkChanged?.Invoke(work);
             Changed?.Invoke();
             await download(transfer);
             return true;
         }
         catch (OperationCanceledException) when (transfer.Token.IsCancellationRequested)
         {
+            work.Cancelled = true;
             return false;
+        }
+        catch (Exception e)
+        {
+            work.Error = e.Message;
+            throw;
         }
         finally
         {
             ActiveTransfer = null;
             Applying = false;
+            work.Finished = true;
+            WorkChanged?.Invoke(work);
             Changed?.Invoke();
         }
     }

@@ -35,11 +35,16 @@
                     Style="{StaticResource CaptionTextBlockStyle}"
                     Text="Netch" />
             </StackPanel>
-            <Button x:Name="SubscriptionStatus" Grid.Column="1" Margin="12,0,0,0"
+            <Button x:Name="TaskStatusButton" Grid.Column="1" Margin="12,0,0,0"
                     Padding="9,3" MinHeight="28" VerticalAlignment="Center" Visibility="Collapsed">
                 <Button.Flyout>
-                    <Flyout x:Name="SubscriptionFlyout" Placement="BottomEdgeAlignedLeft">
-                        <StackPanel x:Name="SubscriptionDetails" Width="304" Spacing="10" />
+                    <Flyout x:Name="TaskFlyout" Placement="BottomEdgeAlignedLeft">
+                        <StackPanel Width="344" Spacing="12">
+                            <TextBlock x:Name="TaskHeading" FontSize="16" FontWeight="SemiBold" />
+                            <ScrollViewer MaxHeight="360" HorizontalScrollMode="Disabled">
+                                <StackPanel x:Name="TaskDetails" Spacing="16" Padding="0,0,12,0" />
+                            </ScrollViewer>
+                        </StackPanel>
                     </Flyout>
                 </Button.Flyout>
             </Button>

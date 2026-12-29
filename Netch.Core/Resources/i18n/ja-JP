@@ -1,4 +1,12 @@
 {
+  "Background tasks": "バックグラウンドタスク",
+  "{0} tasks in progress": "{0} 件のタスクを実行中",
+  "{0} tasks failed": "{0} 件のタスクが失敗",
+  "{0} tasks completed": "{0} 件のタスクが完了",
+  "Fetching rules": "ルールを取得中",
+  "Writing rules": "ルールを書き込み中",
+  "Checking for updates…": "更新を確認中…",
+  "Retry": "再試行",
   "Request timed out": "タイムアウト",
   "Network error": "ネットワークエラー",
   "Subscriptions · {0}/{1} complete": "購読 · {0}/{1} 完了",

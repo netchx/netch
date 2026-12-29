@@ -1,4 +1,12 @@
 {
+  "Background tasks": "Фоновые задачи",
+  "{0} tasks in progress": "Выполняется задач: {0}",
+  "{0} tasks failed": "Ошибок: {0}",
+  "{0} tasks completed": "Завершено задач: {0}",
+  "Fetching rules": "Загрузка правил",
+  "Writing rules": "Запись правил",
+  "Checking for updates…": "Проверка обновлений…",
+  "Retry": "Повторить",
   "Request timed out": "Время ожидания истекло",
   "Network error": "Ошибка сети",
   "Subscriptions · {0}/{1} complete": "Подписки · готово {0}/{1}",

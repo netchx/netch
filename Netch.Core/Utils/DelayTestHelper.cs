@@ -79,6 +79,9 @@ public static class DelayTestHelper
 
     public static bool LastRunCancelled { get; private set; }
 
+    public static string? LastRunError { get; private set; }
+    public static IReadOnlyList<string> FailedRunTargets { get; private set; } = [];
+
     public static void Cancel() => CancelInternal();
 
     private static long CancelInternal()
@@ -178,6 +181,8 @@ public static class DelayTestHelper
             _isTesting = true;
         }
 
+        LastRunError = null;
+        FailedRunTargets = [];
         var previousDelays = servers.Select(s => (s.Delay, s.LastDelayMode)).ToArray();
         foreach (var server in servers)
             server.SetDelay(DelayStatus.Testing, mode);
@@ -248,12 +253,14 @@ public static class DelayTestHelper
             using var slots = new SemaphoreSlim(ProbeConcurrency);
             await CoreDelayTester.TestBatchAsync(targets, testUri, timeoutMs, steadySecond, slots, ReportResult, token, OnMissingCore);
         }
-        catch (OperationCanceledException)
+        catch (OperationCanceledException) when (runCts.IsCancellationRequested)
         {
             // Cancelled cleanly; remaining Testing nodes are restored below.
         }
         catch (Exception ex)
         {
+            LastRunError = ex.Message;
+            FailedRunTargets = servers.Select(s => s.Id).ToArray();
             Log.Warning(ex, "Delay test run failed");
         }
         finally

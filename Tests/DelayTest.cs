@@ -155,6 +155,27 @@ public class DelayTest
         Assert.AreEqual(useIcmp, first.ProbeKey(useIcmp) == otherPort.ProbeKey(useIcmp));
     }
 
+    private sealed class InvalidTestNode : SocksServer
+    {
+        public override EConfigType ConfigType => throw new InvalidOperationException("Invalid test node");
+    }
+
+    [TestMethod]
+    public async Task FailedLatencyRunRetainsOnlyItsTargetsUntilTheNextTest()
+    {
+        var invalid = new InvalidTestNode();
+        var second = new SocksServer("127.0.0.1", 1080);
+        await DelayTestHelper.PerformTestAsync([invalid, second, second], waitFinish: true);
+        Assert.AreEqual("Invalid test node", DelayTestHelper.LastRunError);
+        CollectionAssert.AreEqual(new[] { invalid.Id, second.Id }, DelayTestHelper.FailedRunTargets.ToArray());
+        Assert.IsFalse(DelayTestHelper.LastRunCancelled);
+        Assert.IsFalse(DelayTestHelper.IsTesting);
+
+        await DelayTestHelper.PerformTestAsync([new ExternalCliServer()], waitFinish: true);
+        Assert.IsNull(DelayTestHelper.LastRunError);
+        Assert.IsEmpty(DelayTestHelper.FailedRunTargets);
+    }
+
     [TestMethod]
     public async Task DelayTestHelperCoalescesEndpointsReportsProgressAndRestoresOnCancel()
     {
@@ -194,6 +215,8 @@ public class DelayTest
         Assert.AreEqual(DelayStatus.Unreachable, sDead.Delay);
         Assert.IsFalse(DelayTestHelper.IsTesting);
         Assert.IsFalse(DelayTestHelper.LastRunCancelled);
+        Assert.IsNull(DelayTestHelper.LastRunError);
+        Assert.IsEmpty(DelayTestHelper.FailedRunTargets);
         Assert.AreEqual(3, DelayTestHelper.LastReachableCount);
         Assert.IsTrue(progressEvents.Count >= 2);
         Assert.AreEqual((true, 0, 4), progressEvents[0]);
@@ -220,6 +243,8 @@ public class DelayTest
         }
 
         Assert.IsTrue(DelayTestHelper.LastRunCancelled);
+        Assert.IsNull(DelayTestHelper.LastRunError);
+        Assert.IsEmpty(DelayTestHelper.FailedRunTargets);
         Assert.AreEqual(previousDelay, s1.Delay);
         Assert.AreEqual(DelayTestMode.TCPing, s1.LastDelayMode);
         Assert.AreEqual(DelayTestMode.UrlTest, DelayTestHelper.LastRunMode);

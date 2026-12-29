@@ -1,4 +1,12 @@
 {
+  "Background tasks": "后台任务",
+  "{0} tasks in progress": "{0} 个任务进行中",
+  "{0} tasks failed": "{0} 个任务失败",
+  "{0} tasks completed": "已完成 {0} 个任务",
+  "Fetching rules": "下载并校验规则",
+  "Writing rules": "写入规则",
+  "Checking for updates…": "正在检查更新…",
+  "Retry": "重试",
   "Subscriptions · {0}/{1} complete": "订阅 · 已完成 {0}/{1}",
   "Subscriptions · {0} failed": "订阅 · {0} 项失败",
   "{0} subscriptions updated": "已更新 {0} 个订阅",

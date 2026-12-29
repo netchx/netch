@@ -1,4 +1,12 @@
 {
+  "Background tasks": "المهام في الخلفية",
+  "{0} tasks in progress": "مهام قيد التنفيذ: {0}",
+  "{0} tasks failed": "مهام فاشلة: {0}",
+  "{0} tasks completed": "مهام مكتملة: {0}",
+  "Fetching rules": "جارٍ جلب القواعد",
+  "Writing rules": "جارٍ حفظ القواعد",
+  "Checking for updates…": "جارٍ البحث عن تحديثات…",
+  "Retry": "إعادة المحاولة",
   "Request timed out": "انتهت مهلة الطلب",
   "Network error": "خطأ في الشبكة",
   "Subscriptions · {0}/{1} complete": "الاشتراكات · اكتمل {0}/{1}",

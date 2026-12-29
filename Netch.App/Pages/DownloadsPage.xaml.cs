@@ -134,14 +134,18 @@ public sealed partial class DownloadsPage : Page
         }
     }
 
+    internal void ShowSection(object? section)
+    {
+        _tabs.SelectedIndex = section switch { true => TabRules, "pac" => TabPac, _ => TabCores };
+    }
+
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         _present = true;
         Downloads.Changed += Refresh;
         Downloads.ProgressChanged += UpdateProgress;
-        if (e.Parameter is true) _tabs.SelectedIndex = TabRules;
-        else if (e.Parameter is "pac") _tabs.SelectedIndex = TabPac;
-        else if (e.Parameter is "check") _ = Downloads.CheckAsync();
+        ShowSection(e.Parameter);
+        if (e.Parameter is "check") _ = Downloads.CheckAsync();
         _ = Downloads.PopulateInstalledAsync();
         Refresh();
     }
@@ -992,17 +996,8 @@ public sealed partial class DownloadsPage : Page
         panel.Spacing = 3;
         panel.VerticalAlignment = VerticalAlignment.Center;
         var style = Resource<Style>("NetchInlineButton");
-        _pauseButton = IconButton(Icons.Pause, T("Pause", "暂停"), () =>
-        {
-            if (transfer.CanPause)
-                transfer.Receiver.TogglePause();
-            UpdateProgress();
-        }, style: style);
-        _cancelButton = IconButton(Icons.Cancel, T("Cancel", "取消"), () =>
-        {
-            transfer.Cancel();
-            UpdateProgress();
-        }, style: style);
+        _pauseButton = IconButton(Icons.Pause, T("Pause", "暂停"), () => Downloads.TogglePause(transfer), style: style);
+        _cancelButton = IconButton(Icons.Cancel, T("Cancel", "取消"), () => Downloads.Cancel(transfer), style: style);
         UpdateProgress();
         return Row(panel, _pauseButton, _cancelButton);
     }
@@ -1021,19 +1016,8 @@ public sealed partial class DownloadsPage : Page
         _progress.IsIndeterminate = progress.Percent < 0;
         if (progress.Percent >= 0)
             _progress.Value = progress.Percent;
-        var paused = progress.Stage == TransferStage.Downloading && transfer.IsPaused;
-        var stage = transfer.Token.IsCancellationRequested ? i18N.Translate("Cancelling…")
-            : paused ? i18N.Translate("Download paused") : Downloads.StageLabel(progress.Stage);
-        var percent = progress.Percent >= 0 ? $"{Math.Floor(progress.Percent)}%" : "";
-        var speed = progress.BytesPerSecond > 0 && !paused ? Format.Rate(progress.BytesPerSecond) : "";
-        var item = progress.Detail == null ? "" : Path.GetFileName(progress.Detail);
-        var amount = progress.CountsFiles && progress.Total is { } files
-            ? TF("{0}/{1} files", "{0}/{1} 个文件", progress.Completed, files)
-            : progress.Total is { } bytes ? $"{Format.Bytes((ulong)progress.Completed)} / {Format.Bytes((ulong)bytes)}"
-            : progress.Stage == TransferStage.Downloading ? Format.Bytes((ulong)progress.Completed) : "";
-        _progressLabel.Text = string.Join(" · ", new[] { stage, percent, speed, item }.Where(value => value.Length > 0));
-        var description = string.Join(" · ", new[] { stage, percent, amount, speed, progress.Detail }
-            .Where(value => !string.IsNullOrEmpty(value)));
+        var (paused, _, _, label, description) = TransferDisplay.Read(transfer, progress);
+        _progressLabel.Text = label;
         ToolTipService.SetToolTip(_progressLabel, description);
         AutomationProperties.SetName(_progress, description);
 

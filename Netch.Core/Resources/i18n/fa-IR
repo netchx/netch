@@ -1,4 +1,12 @@
 {
+  "Background tasks": "کارهای پس‌زمینه",
+  "{0} tasks in progress": "{0} کار در حال اجرا",
+  "{0} tasks failed": "{0} کار ناموفق",
+  "{0} tasks completed": "{0} کار تکمیل شد",
+  "Fetching rules": "دریافت قوانین",
+  "Writing rules": "ذخیره قوانین",
+  "Checking for updates…": "در حال بررسی به‌روزرسانی‌ها…",
+  "Retry": "تلاش دوباره",
   "Request timed out": "مهلت درخواست تمام شد",
   "Network error": "خطای شبکه",
   "Subscriptions · {0}/{1} complete": "اشتراک‌ها · {0} از {1} تکمیل شد",

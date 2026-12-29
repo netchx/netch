@@ -241,6 +241,7 @@ public sealed partial class NodesPage : Page
             true when total > 0 => TF("Testing latency… {0} / {1}", "正在测速… {0} / {1}", completed, total),
             true => T("Testing latency…", "正在测速…"),
             false when DelayTestHelper.LastRunCancelled => T("Latency test cancelled.", "测速已取消。"),
+            false when DelayTestHelper.LastRunError is { } error => $"{T("Failed", "失败")} · {error}",
             false when total > 0 => TF("Tested {0} nodes ({1} reachable).", "已完成 {0} 个节点测速（{1} 个可用）。",
                 total, DelayTestHelper.LastReachableCount),
             _ => null

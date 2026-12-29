@@ -1,4 +1,12 @@
 {
+  "Background tasks": "背景工作",
+  "{0} tasks in progress": "{0} 個工作進行中",
+  "{0} tasks failed": "{0} 個工作失敗",
+  "{0} tasks completed": "已完成 {0} 個工作",
+  "Fetching rules": "下載並驗證規則",
+  "Writing rules": "寫入規則",
+  "Checking for updates…": "正在檢查更新…",
+  "Retry": "重試",
   "Request timed out": "請求逾時",
   "Network error": "網路錯誤",
   "Subscriptions · {0}/{1} complete": "訂閱 · 已完成 {0}/{1}",
