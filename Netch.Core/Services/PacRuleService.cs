@@ -1,5 +1,4 @@
 using System.Globalization;
-using System.Net;
 using Netch.Controllers;
 using Netch.Enums;
 using Netch.Models;
@@ -120,37 +119,6 @@ public static class PacRuleService
         return count;
     }
 
-    public static async Task<(string SavedPath, int RuleCount)> DownloadAndSaveAsync(
-        PacRulePreset preset,
-        string? customUrl = null,
-        string? proxyServer = null,
-        string? githubMirror = null,
-        string? baseDir = null,
-        CancellationToken cancellationToken = default)
-    {
-        var file = GetFileName(preset)
-            ?? throw new InvalidOperationException("The selected PAC preset does not use a remote rule list.");
-
-        var primaryUrl = ResolveDownloadUrl(preset, customUrl, proxyServer, githubMirror);
-        var fallbackUrl = string.IsNullOrWhiteSpace(customUrl) && string.IsNullOrWhiteSpace(githubMirror) && string.IsNullOrWhiteSpace(proxyServer)
-            ? GetFallbackUrl(preset)
-            : null;
-
-        string content;
-        using var client = WebUtil.CreateHttpClient(timeout: Math.Max(Global.Settings.RequestTimeout, 20000), proxyServer: proxyServer);
-        try
-        {
-            content = await DownloadStringAsync(client, primaryUrl, cancellationToken);
-        }
-        catch (Exception ex) when (fallbackUrl != null && ex is HttpRequestException or IOException or TaskCanceledException && !cancellationToken.IsCancellationRequested)
-        {
-            Log.Warning(ex, "Primary PAC rule download failed for {Url}, retrying via CDN {Fallback}", primaryUrl, fallbackUrl);
-            content = await DownloadStringAsync(client, fallbackUrl, cancellationToken);
-        }
-
-        return await SaveValidatedContentAsync(preset, content, baseDir, cancellationToken);
-    }
-
     public static async Task<(string SavedPath, int RuleCount)> SaveValidatedContentAsync(
         PacRulePreset preset,
         string content,
@@ -220,21 +188,6 @@ public static class PacRuleService
         return false;
     }
 
-    public static async Task<IReadOnlyDictionary<PacRulePreset, int>> DownloadAllPresetsAsync(
-        string? proxyServer = null,
-        string? githubMirror = null,
-        string? baseDir = null,
-        CancellationToken cancellationToken = default)
-    {
-        var results = new Dictionary<PacRulePreset, int>();
-        foreach (var preset in RemotePresets)
-        {
-            var (_, count) = await DownloadAndSaveAsync(preset, null, proxyServer, githubMirror, baseDir, cancellationToken);
-            results[preset] = count;
-        }
-        return results;
-    }
-
     public static (string? ProxyServer, string? GitHubMirror) GetCurrentDownloadOptions()
     {
         return Global.Settings.DownloadChannel switch
@@ -265,14 +218,5 @@ public static class PacRuleService
         }
 
         return rawUrl;
-    }
-
-    private static async Task<string> DownloadStringAsync(HttpClient client, string url, CancellationToken cancellationToken)
-    {
-        using var response = await client.GetAsync(url, HttpCompletionOption.ResponseContentRead, cancellationToken);
-        if (response.StatusCode != HttpStatusCode.OK)
-            throw new HttpRequestException($"HTTP {(int)response.StatusCode} ({response.ReasonPhrase})", null, response.StatusCode);
-
-        return await response.Content.ReadAsStringAsync(cancellationToken);
     }
 }

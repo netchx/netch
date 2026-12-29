@@ -1,0 +1,23 @@
+name: Check signed update freshness
+on:
+  schedule:
+    - cron: '43 3 * * *'
+  workflow_dispatch:
+permissions:
+  contents: read
+  actions: read
+jobs:
+  monitor:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - name: Check schedule and online expiry
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$(gh api repos/netchx/netch/actions/workflows/metadata.yml --jq .state)" = active
+          last=$(gh api 'repos/netchx/netch/actions/workflows/metadata.yml/runs?event=schedule&per_page=1' --jq '.workflow_runs[0].created_at')
+          test -n "$last" && test $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 86400
+          node Other/updates/cli.mjs monitor

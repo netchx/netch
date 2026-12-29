@@ -1,0 +1,28 @@
+name: Offline core compatibility
+on:
+  workflow_call:
+    inputs:
+      core: { type: string, required: true }
+    outputs:
+      sha256:
+        value: ${{ jobs.test.outputs.sha256 }}
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: windows-2025
+    timeout-minutes: 15
+    outputs:
+      sha256: ${{ steps.verify.outputs.sha256 }}
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-dotnet@v6.1.0
+        with:
+          dotnet-version: '10.0.x'
+      - id: verify
+        shell: pwsh
+        env:
+          CORE: ${{ inputs.core }}
+        run: ./Other/updates/probe.ps1 -Name $env:CORE

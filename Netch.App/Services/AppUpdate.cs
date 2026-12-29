@@ -65,6 +65,9 @@ internal static class AppUpdate
                 if (!File.Exists(Path.Combine(source, relative)))
                     throw new InvalidDataException($"The update archive is missing {relative}.");
 
+            var product = FileVersionInfo.GetVersionInfo(Path.Combine(source, "Netch.App.exe")).ProductVersion;
+            if (product?.Split('+')[0] != version)
+                throw new InvalidDataException("Netch.App.exe version mismatch.");
             var (preservedFiles, unknownVersions) = await SelectCoreFilesAsync(source, Bootstrap.BinDirectory, transfer.Token);
             if (unknownVersions.Count > 0 && !await Ui.ShowAsync(App.MainWindow?.Content?.XamlRoot,
                     i18N.Translate("Core versions could not be compared"),

@@ -1,0 +1,161 @@
+name: Netch Update Metadata
+on:
+  workflow_call:
+    inputs:
+      target: { type: string, required: true }
+      release_tag: { type: string, required: true }
+      build_run: { type: string, required: true }
+  workflow_dispatch:
+    inputs:
+      target:
+        type: choice
+        options: [all, update, rules, cores]
+        default: all
+      release_tag:
+        description: 'Optional published version. Empty renews the current channels.'
+        type: string
+      build_run:
+        description: 'Verified Netch Release CI run ID, except for bootstrap 2.3.1'
+        type: string
+  schedule:
+    - cron: '17 0 * * *'
+    - cron: '17 6,12,18 * * *'
+  push:
+    branches: [v2]
+    paths: ['Storage/mode-v2/**']
+
+permissions:
+  contents: read
+  actions: read
+
+jobs:
+  plan:
+    runs-on: ubuntu-latest
+    if: >-
+      github.repository == 'netchx/netch' &&
+      (github.ref == 'refs/heads/v2' ||
+       (github.ref_type == 'tag' && github.ref_protected && inputs.release_tag == github.ref_name &&
+        inputs.target == 'update' && github.workflow == 'Netch Release CI'))
+    outputs:
+      update: ${{ steps.plan.outputs.update }}
+      cores: ${{ steps.plan.outputs.cores }}
+      daily: ${{ steps.plan.outputs.daily }}
+      rules: ${{ steps.plan.outputs.rules }}
+    steps:
+      - id: plan
+        env:
+          TARGET: ${{ inputs.target || (github.event_name == 'push' && 'rules') || 'all' }}
+          DAILY: ${{ github.event.schedule != '17 6,12,18 * * *' }}
+        run: |
+          for type in update cores rules; do
+            if [[ "$TARGET" == all || "$TARGET" == "$type" ]]; then echo "$type=true" >> "$GITHUB_OUTPUT"; fi
+          done
+          echo "daily=$DAILY" >> "$GITHUB_OUTPUT"
+
+  Mihomo:
+    needs: plan
+    if: needs.plan.outputs.cores == 'true'
+    uses: ./.github/workflows/probe.yml
+    with:
+      core: Mihomo
+
+  sing-box:
+    needs: plan
+    if: needs.plan.outputs.cores == 'true'
+    uses: ./.github/workflows/probe.yml
+    with:
+      core: sing-box
+
+  Xray-core:
+    needs: plan
+    if: needs.plan.outputs.cores == 'true'
+    uses: ./.github/workflows/probe.yml
+    with:
+      core: Xray-core
+
+  pcap2socks:
+    needs: plan
+    if: needs.plan.outputs.cores == 'true'
+    uses: ./.github/workflows/probe.yml
+    with:
+      core: pcap2socks
+
+  tun2socks:
+    needs: plan
+    if: needs.plan.outputs.cores == 'true'
+    uses: ./.github/workflows/probe.yml
+    with:
+      core: tun2socks
+
+  WinTUN:
+    needs: plan
+    if: needs.plan.outputs.cores == 'true' && needs.plan.outputs.daily == 'true'
+    uses: ./.github/workflows/probe.yml
+    with:
+      core: WinTUN
+
+  update:
+    needs: [plan]
+    if: needs.plan.outputs.update == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: netch-update-app
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/heads/v2
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sign, synchronize and verify update
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NETCH_WEBSITE_TOKEN: ${{ secrets.NETCH_WEBSITE_TOKEN }}
+          SIGNING_KEY: ${{ secrets.NETCH_APP_SIGNING_KEY }}
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: node Other/updates/cli.mjs sync update
+
+  rules:
+    needs: [plan]
+    if: needs.plan.outputs.rules == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: netch-update-components
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/heads/v2
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sign, synchronize and verify rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NETCH_WEBSITE_TOKEN: ${{ secrets.NETCH_WEBSITE_TOKEN }}
+          SIGNING_KEY: ${{ secrets.NETCH_COMPONENT_SIGNING_KEY }}
+        run: node Other/updates/cli.mjs sync rules
+
+  cores:
+    needs: [plan, Mihomo, sing-box, Xray-core, pcap2socks, tun2socks, WinTUN]
+    if: always() && !cancelled() && needs.plan.result == 'success' && needs.plan.outputs.cores == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 25
+    environment: netch-update-components
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/heads/v2
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Sign, synchronize and verify cores
+        env:
+          GH_TOKEN: ${{ github.token }}
+          NETCH_WEBSITE_TOKEN: ${{ secrets.NETCH_WEBSITE_TOKEN }}
+          SIGNING_KEY: ${{ secrets.NETCH_COMPONENT_SIGNING_KEY }}
+          DAILY: ${{ needs.plan.outputs.daily }}
+          Mihomo: ${{ needs.Mihomo.result == 'success' && needs.Mihomo.outputs.sha256 || '' }}
+          sing_box: ${{ needs.sing-box.result == 'success' && needs.sing-box.outputs.sha256 || '' }}
+          Xray_core: ${{ needs.Xray-core.result == 'success' && needs.Xray-core.outputs.sha256 || '' }}
+          pcap2socks: ${{ needs.pcap2socks.result == 'success' && needs.pcap2socks.outputs.sha256 || '' }}
+          tun2socks: ${{ needs.tun2socks.result == 'success' && needs.tun2socks.outputs.sha256 || '' }}
+          WinTUN: ${{ needs.WinTUN.result == 'success' && needs.WinTUN.outputs.sha256 || '' }}
+        run: node Other/updates/cli.mjs sync cores

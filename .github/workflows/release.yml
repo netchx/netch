@@ -17,11 +17,15 @@ on:
         type: string
 
 permissions:
-  contents: write
+  contents: read
+  actions: read
 
 jobs:
   build:
     name: Build
+    outputs:
+      tag: ${{ steps.pair.outputs.tag }}
+      receipt: ${{ steps.pair.outputs.receipt }}
     runs-on: windows-2025
     steps:
       - name: Resolve version
@@ -71,6 +75,18 @@ jobs:
         uses: actions/checkout@v7.0.1
         with:
           ref: ${{ env.CHECKOUT_REF }}
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Check release trust and prevent overwriting an existing release
+        if: env.PUBLISH_RELEASE == 'true'
+        shell: pwsh
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ($env:GITHUB_REF_TYPE -ne 'tag' -and $env:GITHUB_REF -ne 'refs/heads/v2') { throw 'Dispatch releases from v2' }
+          if ($env:GITHUB_REF_TYPE -eq 'tag' -and $env:GITHUB_REF_PROTECTED -ne 'true') { throw 'Protect release tags before publishing' }
+          node Other/updates/cli.mjs preflight
 
       - name: Setup .NET
         uses: actions/setup-dotnet@v6.1.0
@@ -205,24 +221,55 @@ jobs:
           [System.IO.File]::WriteAllText((Join-Path $PWD 'release-notes.md'), ($lines -join "`n") + "`n", [System.Text.UTF8Encoding]::new($false))
           Get-Content release-notes.md -Encoding UTF8
 
-      - name: Release
+      - name: Record both packages from this build
         if: env.PUBLISH_RELEASE == 'true'
-        uses: softprops/action-gh-release@v3.1.1
-        env:
-          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        with:
-          tag_name: ${{ env.RELEASE_TAG }}
-          name: ${{ env.RELEASE_TAG }}
-          prerelease: ${{ contains(env.RELEASE_TAG, '-') }}
-          draft: false
-          body_path: release-notes.md
-          files: ${{ env.WINUI_SELF_CONTAINED_PACKAGE_NAME }}.7z
-
-      - name: Upload additional release assets
-        if: env.PUBLISH_RELEASE == 'true'
+        id: pair
         shell: pwsh
-        env:
-          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          gh release upload "$Env:RELEASE_TAG" "$Env:WINUI_FRAMEWORK_DEPENDENT_PACKAGE_NAME.7z" --repo "${{ github.repository }}" --clobber
-          if ($LASTEXITCODE -ne 0) { throw 'Uploading additional release assets failed.' }
+          node Other/updates/cli.mjs record
+          if ($LASTEXITCODE) { throw 'Cannot record the package pair' }
+          "tag=$env:RELEASE_TAG" | Out-File -Append -Encoding utf8 $env:GITHUB_OUTPUT
+
+      - name: Keep original packages for publication retries
+        if: env.PUBLISH_RELEASE == 'true'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: verified_${{ steps.pair.outputs.receipt }}
+          compression-level: 0
+          path: |
+            release-notes.md
+            ${{ env.WINUI_SELF_CONTAINED_PACKAGE_NAME }}.7z
+            ${{ env.WINUI_FRAMEWORK_DEPENDENT_PACKAGE_NAME }}.7z
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs: build
+    if: needs.build.outputs.tag != '' && github.repository == 'netchx/netch'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    steps:
+      - uses: actions/checkout@v7.0.1
+        with:
+          ref: refs/heads/v2
+          fetch-depth: 0
+          persist-credentials: false
+      - name: Verify uploaded pair
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ needs.build.outputs.tag }}
+          RECEIPT: ${{ needs.build.outputs.receipt }}
+        run: |
+          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name "verified_$RECEIPT" --dir packages
+          node Other/updates/cli.mjs publish
+
+  metadata:
+    needs: [build, publish]
+    if: needs.build.outputs.tag != '' && github.repository == 'netchx/netch'
+    uses: netchx/netch/.github/workflows/metadata.yml@v2
+    with:
+      target: update
+      release_tag: ${{ needs.build.outputs.tag }}
+      build_run: ${{ format('{0}', github.run_id) }}

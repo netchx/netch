@@ -780,6 +780,7 @@ public class CoreConfigAndValidation
             var singboxExe = Path.Combine(repoRoot, "Storage", "sing_box", "sing-box.exe");
             if (File.Exists(singboxExe))
             {
+                Assert.IsTrue(EnvironmentChecker.HasLibcronet(Path.Combine(repoRoot, "Storage", "sing_box", "libcronet.dll")));
                 var singboxServers = new Server[]
                 {
                     new TrojanServer { Address = "127.0.0.1", Port = 443, Password = "pw", Network = "tcp", StreamSecurity = "tls", Cert = pem, EchConfigList = HysteriaEchConfig, EchForceQuery = "full" },

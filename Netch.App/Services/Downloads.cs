@@ -3,7 +3,6 @@ using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
-using System.Text.RegularExpressions;
 using Netch.Controllers;
 using Netch.Enums;
 using Netch.Models;
@@ -32,7 +31,7 @@ internal sealed record CorePackage(string Name, string Repo, string File, Func<s
 }
 internal sealed record UpdateChoice(string Version, string Url, string ReleaseUrl)
 {
-    public bool Prerelease { get; init; }
+    public UpdateFile? File { get; init; }
 }
 internal enum TransferStage { Connecting, Downloading, Extracting, Verifying, StoppingCore, Replacing, Reconnecting, LaunchingUpdater, Restarting }
 internal sealed record TransferProgress(TransferStage Stage, double Percent = -1, ulong BytesPerSecond = 0,
@@ -66,11 +65,14 @@ internal sealed class DownloadTransfer(CorePackage? core, PacRulePreset? pacPres
         }
     }
 
+    public Action? ValidateTarget { get; set; }
+
     public void BeginInstall()
     {
         lock (_commitGate)
         {
             Token.ThrowIfCancellationRequested();
+            ValidateTarget?.Invoke();
             _installing = true;
         }
     }
@@ -138,7 +140,7 @@ internal static partial class Downloads
     public static Release? EligibleAppRelease =>
         AppRelease is { } r && (!r.prerelease || Global.Settings.CheckBetaUpdate) ? r : null;
     public static bool IsAppUpdateAvailable =>
-        EligibleAppRelease is { } release && AppAsset != null && IsNewer(release.tag_name, UpdateChecker.Version);
+        _application?.ExpiresAt > DateTimeOffset.UtcNow && EligibleAppRelease is { } release && AppAsset != null && IsNewer(release.tag_name, UpdateChecker.Version);
     private static (DownloadChannel Channel, DateTimeOffset? BlockedUntil) ApiRoute(DownloadChannel channel, string mirror)
     {
         lock (CacheLock)
@@ -199,39 +201,18 @@ internal static partial class Downloads
             if (_cache.LastCheckedUtc is { } lastChecked)
                 LastChecked = lastChecked.LocalDateTime;
 
-            if (!string.IsNullOrWhiteSpace(_cache.RemotePacVersion))
-                RemotePacVersion = _cache.RemotePacVersion;
-
-            if (_cache.AppRelease is { } cachedApp &&
-                !string.IsNullOrWhiteSpace(cachedApp.TagName) &&
-                (!cachedApp.Prerelease || Global.Settings.CheckBetaUpdate))
+            foreach (var type in FeedTypes)
             {
-                AppRelease = new Release
+                try
                 {
-                    tag_name = cachedApp.TagName,
-                    html_url = cachedApp.HtmlUrl,
-                    prerelease = cachedApp.Prerelease
-                };
-                AppAsset = !string.IsNullOrWhiteSpace(cachedApp.AssetName) && !string.IsNullOrWhiteSpace(cachedApp.AssetDownloadUrl)
-                    ? new Asset { name = cachedApp.AssetName, browser_download_url = cachedApp.AssetDownloadUrl }
-                    : null;
-            }
-
-            foreach (var core in Cores)
-            {
-                var restored = new List<UpdateChoice>();
-                if (_cache.CoreLatest.TryGetValue(core.Name, out var latestEntry))
-                    restored.Add(FromCachedEntry(latestEntry));
-                if (_cache.CoreHistory.TryGetValue(core.Name, out var history))
-                {
-                    foreach (var entry in history.Entries)
-                        restored.Add(FromCachedEntry(entry));
+                    if (Feed.Restore(type) is { } manifest)
+                        ApplyFeed(manifest, true);
                 }
-                if (restored.Count > 0)
-                    Versions[core] = MergeChoices(restored);
+                catch (Exception e) { Log.Warning(e, "Cannot restore {Type} manifest", type); }
             }
 
-            if (string.Equals(_cache.RulesSourceKey, SourceKey, StringComparison.OrdinalIgnoreCase) &&
+            if (!ModeRuleSource.IsCurrent(Global.Settings) &&
+                string.Equals(_cache.RulesSourceKey, SourceKey, StringComparison.OrdinalIgnoreCase) &&
                 CachedRulesResponse() is { } cachedTree &&
                 !string.IsNullOrWhiteSpace(cachedTree.Body))
             {
@@ -260,26 +241,6 @@ internal static partial class Downloads
         lock (CacheLock)
             CacheStore.Save(_cache);
     }
-
-    private static UpdateChoice FromCachedEntry(CachedUpdateEntry entry) =>
-        new(entry.Version, entry.Url, entry.ReleaseUrl) { Prerelease = entry.Prerelease };
-
-    private static CachedUpdateEntry ToCachedEntry(UpdateChoice choice, DateTimeOffset checkedAtUtc) =>
-        new()
-        {
-            Version = choice.Version,
-            Url = choice.Url,
-            ReleaseUrl = choice.ReleaseUrl,
-            Prerelease = choice.Prerelease,
-            CheckedAtUtc = checkedAtUtc
-        };
-
-    private static List<UpdateChoice> MergeChoices(IEnumerable<UpdateChoice> choices) =>
-        choices
-            .Where(c => !c.Prerelease && CoreVersion.IsStable(c.Version))
-            .DistinctBy(c => c.Version, StringComparer.OrdinalIgnoreCase)
-            .OrderByDescending(c => c.Version, new VersionUtil.VersionComparer())
-            .ToList();
 
     public static void CleanInterruptedCoreOperations()
     {
@@ -319,6 +280,7 @@ internal static partial class Downloads
         Checking = true;
         _proxyChannelBlocked = false;
         Errors.Clear();
+        FreshApp = FreshCores = false;
         var work = new DownloadWork { Retry = CheckAsync };
         var anyDataSucceeded = false;
         try
@@ -335,44 +297,19 @@ internal static partial class Downloads
                 return;
             }
 
-            var installedCores = Cores.Where(core => core.Recommended == null || File.Exists(CorePath(core)));
-            var results = await Task.WhenAll(installedCores.Select(async core =>
-            {
-                // Only successful reads from this startup can skip a fresh probe.
-                var version = startupProbes?.Contains(core) == true && Installed.TryGetValue(core, out var installed) && installed.Length > 0
-                    ? installed
-                    : await ReadVersionAsync(core);
-                try { return (Core: core, Version: version, Result: await FetchCoreAsync(core), Error: (string?)null); }
-                catch (Exception e) { return (Core: core, Version: version, Result: ((List<UpdateChoice>? Choices, string? Warning)?)null, Error: (string?)e.Message); }
-            }));
-
+            var probes = Cores.Where(core => core.Recommended == null || File.Exists(CorePath(core))).ToArray();
+            var versionsTask = Task.WhenAll(probes.Select(core =>
+                startupProbes?.Contains(core) == true && Installed.TryGetValue(core, out var installed) && installed.Length > 0
+                    ? Task.FromResult(installed) : ReadVersionAsync(core)));
+            var checks = FeedTypes.Select(CheckFeedAsync).ToList();
+            if (!ModeRuleSource.IsCurrent(Global.Settings))
+                checks.Add(CheckRulesAsync());
+            var results = await Task.WhenAll(checks);
+            var installedVersions = await versionsTask;
+            for (var i = 0; i < probes.Length; i++)
+                Installed[probes[i]] = installedVersions[i];
+            anyDataSucceeded = results.Any(ok => ok);
             var nowUtc = DateTimeOffset.UtcNow;
-            foreach (var result in results)
-            {
-                Installed[result.Core] = result.Version;
-                if (result.Result is { Choices: { } choices })
-                {
-                    Versions[result.Core] = choices;
-                    var latestStable = choices.FirstOrDefault(c => !c.Prerelease);
-                    if (latestStable != null)
-                    {
-                        lock (CacheLock)
-                            _cache.CoreLatest[result.Core.Name] = ToCachedEntry(latestStable, nowUtc);
-                    }
-                    if (!string.IsNullOrWhiteSpace(result.Result.Value.Warning))
-                        Errors[result.Core.Name] = result.Result.Value.Warning;
-                }
-                else if (result.Error != null)
-                {
-                    Errors[result.Core.Name] = result.Error;
-                }
-            }
-            var rulesTask = CheckRulesAsync();
-            var appTask = CheckApplicationAsync();
-            var pacTask = CheckPacRulesAsync();
-            await Task.WhenAll(rulesTask, appTask, pacTask);
-            var anyCoreOk = results.Any(r => r.Result is { Choices: not null });
-            anyDataSucceeded = anyCoreOk || await rulesTask || await appTask || await pacTask;
             if (anyDataSucceeded)
             {
                 LastChecked = DateTime.Now;
@@ -404,199 +341,6 @@ internal static partial class Downloads
         }
     }
 
-    private static async Task<bool> CheckApplicationAsync()
-    {
-        try
-        {
-            if (!Global.Settings.CheckBetaUpdate)
-            {
-                return await FetchLatestApplicationAsync();
-            }
-
-            var url = $"https://api.github.com/repos/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases?per_page=20";
-            var apiResult = await FetchApiCachedAsync(url);
-            if (apiResult.Body != null)
-            {
-                var releases = (JsonSerializer.Deserialize<List<Release>>(apiResult.Body) ?? [])
-                    .Where(r => !r.draft && (Global.Settings.CheckBetaUpdate || !r.prerelease))
-                    .ToList();
-                AppRelease = releases.FirstOrDefault();
-                AppAsset = UpdateChecker.SelectReleaseAsset(AppRelease?.assets, UpdateChecker.IsSelfContained);
-                if (AppRelease != null && IsNewer(AppRelease.tag_name, UpdateChecker.Version) && AppAsset == null)
-                    Errors[UpdateChecker.Name] = Helpers.Ui.T("This release has no WinUI x64 package.", "该版本未提供 WinUI x64 安装包。");
-
-                if (AppRelease != null)
-                {
-                    lock (CacheLock)
-                    {
-                        _cache.AppRelease = new CachedAppReleaseEntry
-                        {
-                            TagName = AppRelease.tag_name ?? string.Empty,
-                            HtmlUrl = AppRelease.html_url ?? string.Empty,
-                            Prerelease = AppRelease.prerelease,
-                            AssetName = AppAsset?.name,
-                            AssetDownloadUrl = AppAsset?.browser_download_url,
-                            CheckedAtUtc = DateTimeOffset.UtcNow
-                        };
-                    }
-                }
-                if (apiResult.RateLimitError != null)
-                    Errors[UpdateChecker.Name] = apiResult.RateLimitError;
-                return true;
-            }
-
-            var ok = await FetchLatestApplicationAsync();
-            if (apiResult.RateLimitError != null && !Errors.ContainsKey(UpdateChecker.Name))
-                Errors[UpdateChecker.Name] = apiResult.RateLimitError;
-            return ok;
-        }
-        catch (Exception e)
-        {
-            Errors[UpdateChecker.Name] = e.Message;
-            return false;
-        }
-    }
-
-    private static async Task<bool> FetchLatestApplicationAsync()
-    {
-        if (Global.Settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto)
-        {
-            string? rateLimitError = null;
-            try
-            {
-                var apiUrl = $"https://api.github.com/repos/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases/latest";
-                var apiResult = await FetchApiCachedAsync(apiUrl);
-                rateLimitError = apiResult.RateLimitError;
-                if (apiResult.Body != null)
-                {
-                    var release = JsonSerializer.Deserialize<Release>(apiResult.Body);
-                    if (release != null && !release.draft && !string.IsNullOrWhiteSpace(release.tag_name))
-                    {
-                        AppRelease = release;
-                        AppAsset = UpdateChecker.SelectReleaseAsset(AppRelease.assets, UpdateChecker.IsSelfContained);
-                        if (IsNewer(AppRelease.tag_name, UpdateChecker.Version) && AppAsset == null)
-                            Errors[UpdateChecker.Name] = Helpers.Ui.T("This release has no WinUI x64 package.", "该版本未提供 WinUI x64 安装包。");
-
-                        lock (CacheLock)
-                        {
-                            _cache.AppRelease = new CachedAppReleaseEntry
-                            {
-                                TagName = AppRelease.tag_name,
-                                HtmlUrl = AppRelease.html_url ?? $"https://github.com/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases/tag/{AppRelease.tag_name}",
-                                Prerelease = AppRelease.prerelease,
-                                AssetName = AppAsset?.name,
-                                AssetDownloadUrl = AppAsset?.browser_download_url,
-                                CheckedAtUtc = DateTimeOffset.UtcNow
-                            };
-                        }
-                        return true;
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidDataException or JsonException)
-            {
-                Log.Debug(ex, "Mirror API lookup for Netch latest release failed, falling back to redirect");
-            }
-
-            try
-            {
-                if (await FetchLatestApplicationFromRedirectAsync(preserveExistingOnUnresolved: true))
-                {
-                    if (rateLimitError != null && !Errors.ContainsKey(UpdateChecker.Name))
-                        Errors[UpdateChecker.Name] = rateLimitError;
-                    return true;
-                }
-            }
-            catch (Exception) when (rateLimitError != null)
-            {
-                Errors[UpdateChecker.Name] = rateLimitError;
-                return false;
-            }
-
-            if (rateLimitError != null && !Errors.ContainsKey(UpdateChecker.Name))
-                Errors[UpdateChecker.Name] = rateLimitError;
-            else if (!Errors.ContainsKey(UpdateChecker.Name))
-                Errors[UpdateChecker.Name] = "GitHub did not resolve the latest release tag.";
-            return false;
-        }
-
-        return await FetchLatestApplicationFromRedirectAsync(preserveExistingOnUnresolved: false);
-    }
-
-    private static async Task<bool> FetchLatestApplicationFromRedirectAsync(bool preserveExistingOnUnresolved)
-    {
-        using var client = CreateClient();
-        var prefix = $"https://github.com/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases";
-        using var page = await GetHeadersAsync(client, prefix + "/latest");
-        if (page.StatusCode == HttpStatusCode.NotFound)
-        {
-            if (preserveExistingOnUnresolved)
-                return false;
-
-            AppRelease = null;
-            AppAsset = null;
-            lock (CacheLock)
-                _cache.AppRelease = null;
-            return true;
-        }
-        page.EnsureSuccessStatusCode();
-        var finalUri = page.RequestMessage?.RequestUri;
-        var tag = finalUri?.Segments.LastOrDefault()?.Trim('/');
-        if (finalUri == null || string.IsNullOrWhiteSpace(tag)
-            || !finalUri.AbsolutePath.TrimEnd('/').EndsWith($"/{UpdateChecker.Owner}/{UpdateChecker.Repo}/releases/tag/{tag}", StringComparison.OrdinalIgnoreCase))
-        {
-            if (preserveExistingOnUnresolved)
-                return false;
-
-            // Repository may only contain prereleases right now.
-            AppRelease = null;
-            AppAsset = null;
-            lock (CacheLock)
-                _cache.AppRelease = null;
-            return true;
-        }
-
-        Asset? resolvedAsset = null;
-        if (IsNewer(tag, UpdateChecker.Version))
-        {
-            var candidates = GitHubRateLimitPolicy.GetApplicationAssetCandidates(tag, UpdateChecker.IsSelfContained);
-            foreach (var candidateName in candidates)
-            {
-                var downloadUrl = $"{prefix}/download/{tag}/{candidateName}";
-                if (await TryVerifyAssetAsync(client, downloadUrl))
-                {
-                    resolvedAsset = new Asset { name = candidateName, browser_download_url = downloadUrl };
-                    break;
-                }
-            }
-        }
-
-        AppRelease = new Release
-        {
-            tag_name = tag,
-            html_url = $"{prefix}/tag/{tag}",
-            prerelease = false
-        };
-        AppAsset = resolvedAsset;
-
-        if (IsNewer(AppRelease.tag_name, UpdateChecker.Version) && AppAsset == null)
-            Errors[UpdateChecker.Name] = Helpers.Ui.T("This release has no WinUI x64 package.", "该版本未提供 WinUI x64 安装包。");
-
-        lock (CacheLock)
-        {
-            _cache.AppRelease = new CachedAppReleaseEntry
-            {
-                TagName = AppRelease.tag_name,
-                HtmlUrl = AppRelease.html_url,
-                Prerelease = false,
-                AssetName = AppAsset?.name,
-                AssetDownloadUrl = AppAsset?.browser_download_url,
-                CheckedAtUtc = DateTimeOffset.UtcNow
-            };
-        }
-        return true;
-    }
-
     public static bool IsNewer(string available, string installed)
     {
         if (available.Length == 0)
@@ -623,68 +367,8 @@ internal static partial class Downloads
         return PacRuleService.IsUpdateAvailable(status, InstalledPacVersion(preset, status), RemotePacVersion);
     }
 
-    private static async Task<bool> CheckPacRulesAsync()
-    {
-        try
-        {
-            string? rateLimitError = null;
-            if (Global.Settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto)
-            {
-                try
-                {
-                    var apiUrl = $"https://api.github.com/repos/{PacRuleService.Repository}/releases/latest";
-                    var apiResult = await FetchApiCachedAsync(apiUrl);
-                    rateLimitError = apiResult.RateLimitError;
-                    if (apiResult.Body != null)
-                    {
-                        var release = JsonSerializer.Deserialize<Release>(apiResult.Body);
-                        var apiTag = release?.tag_name?.Trim();
-                        if (release != null && !release.draft && !string.IsNullOrWhiteSpace(apiTag))
-                        {
-                            RemotePacVersion = apiTag;
-                            return true;
-                        }
-                    }
-                }
-                catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidDataException or JsonException)
-                {
-                    Log.Debug(ex, "Mirror API lookup for PAC latest release failed, falling back to redirect");
-                }
-            }
-
-            try
-            {
-                using var client = CreateClient();
-                using var response = await GetHeadersAsync(client, $"{PacRuleService.ReleasesUrl}/latest");
-                response.EnsureSuccessStatusCode();
-                var finalUri = response.RequestMessage?.RequestUri;
-                var tag = finalUri?.Segments.LastOrDefault()?.Trim('/');
-                if (finalUri == null || string.IsNullOrWhiteSpace(tag)
-                    || !finalUri.AbsolutePath.TrimEnd('/').EndsWith($"/{PacRuleService.Repository}/releases/tag/{tag}", StringComparison.OrdinalIgnoreCase))
-                {
-                    throw new InvalidDataException("GitHub did not resolve the latest PAC release tag.");
-                }
-
-                RemotePacVersion = tag;
-                if (rateLimitError != null)
-                    Errors["PAC"] = rateLimitError;
-                return true;
-            }
-            catch (Exception) when (rateLimitError != null)
-            {
-                Errors["PAC"] = rateLimitError;
-                return false;
-            }
-        }
-        catch (Exception e)
-        {
-            Errors["PAC"] = e.Message;
-            return false;
-        }
-    }
-
     public static UpdateChoice? LatestStable(CorePackage core) =>
-        Versions.GetValueOrDefault(core)?.FirstOrDefault(choice => !choice.Prerelease);
+        _cores?.ExpiresAt > DateTimeOffset.UtcNow ? Versions.GetValueOrDefault(core)?.FirstOrDefault() : null;
 
     public static UpdateChoice? AvailableCore(CorePackage core)
     {
@@ -731,200 +415,21 @@ internal static partial class Downloads
             ? Task.FromResult("")
             : CoreVersion.ReadAsync(path, cancellationToken);
 
-    private static async Task<(List<UpdateChoice> Choices, string? Warning)> FetchCoreAsync(CorePackage core)
-    {
-        if (core.Repo.Length == 0)
-        {
-            using var client = CreateClient();
-            var page = await client.GetStringAsync("https://www.wintun.net/");
-            var list = Regex.Matches(page, @"(?:https://www\.wintun\.net)?/?builds/wintun-(?<version>\d+\.\d+\.\d+)\.zip")
-                .Select(match => match.Groups["version"].Value).Distinct()
-                .OrderByDescending(version => Version.Parse(version))
-                .Select(version => new UpdateChoice(version, $"https://www.wintun.net/builds/{core.Asset(version)}", "https://www.wintun.net/"))
-                .ToList();
-            return (list, null);
-        }
-
-        var latest = await FetchLatestCoreAsync(core);
-        var existing = Versions.GetValueOrDefault(core) ?? [];
-        return (MergeChoices([latest, .. existing]), null);
-    }
-
     public static async Task<List<UpdateChoice>> LoadCoreHistoryAsync(CorePackage core)
     {
         EnsureCacheLoaded();
-        var existing = (Versions.GetValueOrDefault(core) ?? []).ToArray();
-        if (core.Repo.Length == 0)
-        {
-            if (Versions.TryGetValue(core, out var existingWinTun) && existingWinTun.Count > 0)
-                return existingWinTun;
-
-            var fetched = (await FetchCoreAsync(core)).Choices;
-            Versions[core] = fetched;
-            Changed?.Invoke();
-            return fetched;
-        }
-
-        CachedCoreHistory? cachedHistory;
-        lock (CacheLock)
-            _cache.CoreHistory.TryGetValue(core.Name, out cachedHistory);
-
-        if (cachedHistory != null &&
-            !cachedHistory.IncludePrerelease &&
-            DateTimeOffset.UtcNow - cachedHistory.FetchedAtUtc < TimeSpan.FromHours(1))
-        {
-            var fresh = MergeChoices(existing.Concat(cachedHistory.Entries.Select(FromCachedEntry)));
-            Versions[core] = fresh;
-            return fresh;
-        }
-
-        if (IsApiRateLimited)
-        {
-            if (cachedHistory != null && cachedHistory.Entries.Count > 0)
-            {
-                var merged = MergeChoices(existing.Concat(
-                    cachedHistory.Entries.Select(FromCachedEntry)));
-                Versions[core] = merged;
-                return merged;
-            }
-
-            if (existing.Length > 1)
-                return existing.ToList();
-
-            throw new InvalidOperationException(FormatRateLimitError() ?? "GitHub API rate limit reached.");
-        }
-
-        var apiUrl = $"https://api.github.com/repos/{core.Repo}/releases?per_page=20";
-        var apiResult = await FetchApiCachedAsync(apiUrl);
-        if (apiResult.Body == null)
-            throw new InvalidOperationException(apiResult.RateLimitError ?? Helpers.Ui.T("Could not load version history.", "无法加载历史版本。"));
-
-        var releases = JsonSerializer.Deserialize<List<Release>>(apiResult.Body) ?? [];
-        var choices = SelectCoreChoices(core, releases);
-        if (choices.Count == 0)
-        {
-            try { choices.Insert(0, await FetchLatestCoreAsync(core)); }
-            catch (Exception ex) { Log.Debug(ex, "Fallback latest release lookup for {Core} failed", core.Name); }
-        }
-        choices = MergeChoices(existing.Concat(choices));
-
-        var now = DateTimeOffset.UtcNow;
-        lock (CacheLock)
-        {
-            _cache.CoreHistory[core.Name] = new CachedCoreHistory
-            {
-                IncludePrerelease = false,
-                FetchedAtUtc = now,
-                Entries = choices.Select(c => ToCachedEntry(c, now)).ToList()
-            };
-        }
-        SaveCache();
-        Versions[core] = choices;
-        Changed?.Invoke();
-        return choices;
+        if (_cores == null || _cores.ExpiresAt <= DateTimeOffset.UtcNow)
+            await CheckAsync();
+        return Versions.GetValueOrDefault(core) ?? [];
     }
 
-    private static List<UpdateChoice> SelectCoreChoices(CorePackage core, List<Release> releases) =>
-        releases.Where(CoreVersion.IsStableRelease).Select(release =>
-        {
-            var version = release.tag_name.TrimStart('v', 'V');
-            var name = core.Asset(version);
-            var asset = release.assets?.FirstOrDefault(a => string.Equals(a.name, name, StringComparison.OrdinalIgnoreCase));
-            return asset == null ? null : new UpdateChoice(version, asset.browser_download_url, release.html_url);
-        }).OfType<UpdateChoice>().OrderByDescending(choice => choice.Version, new VersionUtil.VersionComparer()).ToList();
-
-    private static async Task<UpdateChoice> FetchLatestCoreAsync(CorePackage core)
-    {
-        if (Global.Settings.DownloadChannel is DownloadChannel.GitHubMirror or DownloadChannel.Auto)
-        {
-            string? rateLimitError = null;
-            try
-            {
-                var apiUrl = $"https://api.github.com/repos/{core.Repo}/releases/latest";
-                var apiResult = await FetchApiCachedAsync(apiUrl);
-                rateLimitError = apiResult.RateLimitError;
-                if (apiResult.Body != null)
-                {
-                    var release = JsonSerializer.Deserialize<Release>(apiResult.Body);
-                    if (release != null && CoreVersion.IsStableRelease(release))
-                    {
-                        if (SelectCoreChoices(core, [release]).FirstOrDefault() is { } matched)
-                            return matched;
-
-                        var tag = release.tag_name.Trim();
-                        var version = tag.TrimStart('v', 'V');
-                        var prefix = $"https://github.com/{core.Repo}/releases";
-                        var url = $"{prefix}/download/{tag}/{core.Asset(version)}";
-                        using var verifyClient = CreateClient();
-                        await VerifyAssetAsync(verifyClient, url);
-                        return new UpdateChoice(version, url, release.html_url ?? $"{prefix}/tag/{tag}");
-                    }
-                }
-            }
-            catch (Exception ex) when (ex is HttpRequestException or OperationCanceledException or InvalidDataException or JsonException)
-            {
-                Log.Debug(ex, "Mirror API lookup for {Core} latest release failed, falling back to redirect", core.Name);
-            }
-
-            try
-            {
-                return await FetchLatestCoreFromRedirectAsync(core);
-            }
-            catch (Exception) when (rateLimitError != null)
-            {
-                throw new InvalidOperationException(rateLimitError);
-            }
-        }
-
-        return await FetchLatestCoreFromRedirectAsync(core);
-    }
-
-    private static async Task<UpdateChoice> FetchLatestCoreFromRedirectAsync(CorePackage core)
-    {
-        using var client = CreateClient();
-        var prefix = $"https://github.com/{core.Repo}/releases";
-        using var page = await GetHeadersAsync(client, prefix + "/latest");
-        page.EnsureSuccessStatusCode();
-        var release = page.RequestMessage?.RequestUri;
-        var tag = release?.Segments.LastOrDefault()?.Trim('/');
-        if (release == null || string.IsNullOrWhiteSpace(tag)
-            || !release.AbsolutePath.TrimEnd('/').EndsWith($"/{core.Repo}/releases/tag/{tag}", StringComparison.OrdinalIgnoreCase)
-            || !CoreVersion.IsStable(tag.TrimStart('v', 'V')))
-            throw new InvalidDataException("GitHub did not resolve the latest release tag.");
-
-        var version = tag.TrimStart('v', 'V');
-        var url = $"{prefix}/download/{tag}/{core.Asset(version)}";
-        await VerifyAssetAsync(client, url);
-        return new UpdateChoice(version, url, $"{prefix}/tag/{tag}");
-    }
-
-    private static async Task VerifyAssetAsync(HttpClient client, string url)
-    {
-        if (!await TryVerifyAssetAsync(client, url))
-            throw new HttpRequestException($"Release asset not accessible: {url}", null, HttpStatusCode.NotFound);
-    }
-
-    private static async Task<bool> TryVerifyAssetAsync(HttpClient client, string url)
-    {
-        using var asset = await FetchAsync(url, async target =>
-        {
-            using var request = new HttpRequestMessage(HttpMethod.Head, target);
-            var result = await client.SendAsync(request, HttpCompletionOption.ResponseHeadersRead);
-            if (result.StatusCode != HttpStatusCode.MethodNotAllowed)
-                return result;
-
-            result.Dispose();
-            using var get = new HttpRequestMessage(HttpMethod.Get, target);
-            get.Headers.Range = new System.Net.Http.Headers.RangeHeaderValue(0, 0);
-            return await client.SendAsync(get, HttpCompletionOption.ResponseHeadersRead);
-        });
-        return asset.IsSuccessStatusCode;
-    }
-
-    private static async Task<ApiFetchResult> FetchApiCachedAsync(string url)
+    private static async Task<ApiFetchResult> FetchApiCachedAsync(string url, bool officialOnly = false)
     {
         var mirror = Global.Settings.GitHubMirror.TrimEnd('/');
-        var route = ApiRoute(Global.Settings.DownloadChannel, mirror);
+        var channel = Global.Settings.DownloadChannel;
+        if (officialOnly && channel == DownloadChannel.GitHubMirror)
+            throw new HttpRequestException(i18N.Translate("Update source unavailable."));
+        var route = ApiRoute(officialOnly && channel == DownloadChannel.Auto ? DownloadChannel.Direct : channel, mirror);
         var source = route.Channel switch
         {
             DownloadChannel.GitHubMirror => mirror,
@@ -936,7 +441,9 @@ internal static partial class Downloads
         {
             lock (CacheLock)
                 cached = _cache.ResponseFor(url, source);
-            return new ApiFetchResult(cached?.Body, FormatRateLimitError());
+            return new ApiFetchResult(officialOnly ? null : cached?.Body,
+                Helpers.Ui.TF("GitHub API rate limit reached; resets at {0:HH:mm}.",
+                    "已触发 GitHub API 速率限制，预计 {0:HH:mm} 恢复。", route.BlockedUntil.Value.ToLocalTime()));
         }
 
         using var client = CreateClient(isGitHubApi: true);
@@ -956,6 +463,10 @@ internal static partial class Downloads
         });
         var nowUtc = DateTimeOffset.UtcNow;
 
+        if (officialOnly && (response.RequestMessage?.RequestUri?.AbsoluteUri != url ||
+            response.StatusCode == HttpStatusCode.NotModified && cached?.OfficialGitHub != true))
+            throw new InvalidDataException("Unexpected GitHub API response source.");
+
         if (response.StatusCode == HttpStatusCode.NotModified && cached?.Source == source)
         {
             lock (CacheLock)
@@ -967,7 +478,7 @@ internal static partial class Downloads
         if (response.StatusCode is HttpStatusCode.Forbidden or HttpStatusCode.TooManyRequests)
         {
             var err = FormatRateLimitError() ?? $"GitHub API rate limit reached (HTTP {(int)response.StatusCode}).";
-            return new ApiFetchResult(cached?.Body, err);
+            return new ApiFetchResult(officialOnly ? null : cached?.Body, err);
         }
 
         response.EnsureSuccessStatusCode();
@@ -1028,11 +539,13 @@ internal static partial class Downloads
         return client;
     }
 
-    private static Task<T> FetchAsync<T>(string url, Func<string, Task<T>> fetch, CancellationToken token = default) =>
-        GitHubDownload.FetchAsync(url, Global.Settings.DownloadChannel, Global.Settings.GitHubMirror, fetch, token);
-
-    private static Task<HttpResponseMessage> GetHeadersAsync(HttpClient client, string url) =>
-        FetchAsync(url, target => client.GetAsync(target, HttpCompletionOption.ResponseHeadersRead));
+    private static Task<T> FetchAsync<T>(string url, Func<string, Task<T>> fetch, CancellationToken token = default)
+    {
+        if (Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror &&
+            (new Uri(url).Host == "www.wintun.net" || !GitHubRateLimitPolicy.TryNormalizeHttpsUrl(Global.Settings.GitHubMirror, out _)))
+            throw new HttpRequestException(i18N.Translate("Update source unavailable."));
+        return GitHubDownload.FetchAsync(url, Global.Settings.DownloadChannel, Global.Settings.GitHubMirror, fetch, token);
+    }
 
     private static Task<string> DownloadFileAsync(string url, Stream target, DownloadTransfer transfer, bool custom = false)
     {
@@ -1057,91 +570,10 @@ internal static partial class Downloads
         return custom ? DownloadAsync(url) : FetchAsync(url, DownloadAsync, transfer.Token);
     }
 
-    private static async Task DownloadVerifiedAsync(CorePackage? core, string version, string url, string filename,
-        Stream target, DownloadTransfer transfer)
-    {
-        if (core != null && !CoreVersion.IsStable(version))
-            throw new InvalidDataException(i18N.TranslateFormat(CoreVersion.StableRequirement, core.Name));
-        var repo = core?.Repo ?? $"{UpdateChecker.Owner}/{UpdateChecker.Repo}";
-        string? hash = null;
-        string? tag = null;
-        if (repo.Length == 0)
-        {
-            if (url != $"https://www.wintun.net/builds/{filename}")
-                throw new InvalidDataException("Unexpected WinTUN download source.");
-            if (version == "0.14.1")
-                hash = "07c256185d6ee3652e09fa55c0b673e2624b565e02c4b9091c79ca7d2f24ef51";
-        }
-        else
-        {
-            tag = ReleaseIntegrity.TagForAsset(repo, url, filename);
-            if (tag != version && (core == null || tag != "v" + version && tag != "V" + version))
-                throw new InvalidDataException("Unexpected release version.");
-
-            var pinned = core?.Recommended;
-            if (pinned != null && version == pinned.Version)
-                hash = pinned.Sha256;
-        }
-
-        var channel = Global.Settings.DownloadChannel;
-        var source = await DownloadFileAsync(url, target, transfer);
-        ReportProgress(transfer, new TransferProgress(TransferStage.Verifying));
-        if (hash == null && tag != null)
-            hash = await GetTrustedHashAsync(repo, tag, filename, core == null, channel, transfer.Token);
-
-        transfer.Token.ThrowIfCancellationRequested();
-        if (hash != null)
-        {
-            await ReleaseIntegrity.VerifyAsync(target, filename, hash, transfer.Token);
-            return;
-        }
-
-        var message = Helpers.Ui.TF(
-            "No trusted SHA-256 is available for {0} from {1}. Only continue if you trust this source. The package will run as administrator.",
-            "无法获得来自 {1} 的 {0} 的可信 SHA-256。仅在信任该来源时继续，安装包将以管理员权限运行。", filename, source);
-        if (!await Helpers.Ui.ConfirmInMainWindowAsync(Helpers.Ui.T("Unverified download", "下载文件未经验证"),
-                message, Helpers.Ui.T("Install anyway", "仍然安装"), defaultCancel: true).WaitAsync(transfer.Token))
-            transfer.Cancel();
-        transfer.Token.ThrowIfCancellationRequested();
-    }
-
-    private static async Task<string?> GetTrustedHashAsync(string repo, string tag, string filename, bool application,
-        DownloadChannel channel, CancellationToken token)
-    {
-        lock (CacheLock)
-            if (ReleaseIntegrity.CachedHash(_cache, repo, tag, filename, application) is { } cached)
-                return cached;
-
-        // A mirror must never supply both the archive and the hash used to trust it.
-        // Respect mirror-only mode and never use the generic mirrored API cache here.
-        if (channel == DownloadChannel.GitHubMirror || channel != Global.Settings.DownloadChannel ||
-            ApiRoute(channel == DownloadChannel.Proxy ? channel : DownloadChannel.Direct, "")
-                .BlockedUntil != null)
-            return null;
-
-        try
-        {
-            using var client = CreateClient(isGitHubApi: true);
-            using var response = await client.GetAsync(
-                $"https://api.github.com/repos/{repo}/releases/tags/{Uri.EscapeDataString(tag)}", token);
-            if (response.RequestMessage?.RequestUri is not { Scheme: "https", Host: "api.github.com" })
-                throw new InvalidDataException("Unexpected release metadata source.");
-            RememberRateLimit(channel == DownloadChannel.Proxy ? "proxy" : "", response);
-            if (!response.IsSuccessStatusCode)
-                return null;
-            var body = await response.Content.ReadAsStringAsync(token);
-            var release = JsonSerializer.Deserialize<Release>(body) ?? throw new InvalidDataException("Invalid release metadata.");
-            return ReleaseIntegrity.ExpectedHash(release, tag, filename, application);
-        }
-        catch (Exception e) when (!token.IsCancellationRequested &&
-            e is HttpRequestException or HttpIOException or OperationCanceledException or TimeoutException)
-        {
-            Log.Warning(e, "Could not obtain the upstream digest for {File}", filename);
-            return null;
-        }
-    }
-
-    private static string RuleUrl(string path) => "https://raw.githubusercontent.com/" +
+    private static string RuleUrl(string path) => ModeRuleSource.IsCurrent(Global.Settings)
+        ? $"https://raw.githubusercontent.com/{ModeRuleSource.Repository}/{RequireRules().Commit}/{ModeRuleSource.Directory}/" +
+            string.Join('/', path.Replace('\\', '/').Split('/').Select(Uri.EscapeDataString))
+        : "https://raw.githubusercontent.com/" +
         string.Join('/', Global.Settings.ModeRepository.Split('/').Concat([Global.Settings.ModeBranch])
             .Concat(Global.Settings.ModeRepositoryPath.Split('/')).Concat(path.Replace('\\', '/').Split('/')).Select(Uri.EscapeDataString));
 
@@ -1156,6 +588,8 @@ internal static partial class Downloads
         try
         {
             var source = SourceKey;
+            if (ModeRuleSource.IsCurrent(Global.Settings))
+                return false;
             var apiResult = await FetchApiCachedAsync(RulesTreeApiUrl());
             if (source != SourceKey)
                 return false;
@@ -1227,9 +661,14 @@ internal static partial class Downloads
             .Where(item => Path.GetExtension(item.Path).ToLowerInvariant() is ".txt" or ".json" && !Path.IsPathRooted(item.Path)
                 && item.Path.Split(Path.DirectorySeparatorChar).All(part => part is not ("." or "..") && part.IndexOfAny(Path.GetInvalidFileNameChars()) < 0))
             .ToArray();
+        return ApplyRuleFiles(response.RootElement.GetProperty("sha").GetString() ?? "", files);
+    }
+
+    private static List<RuleChange> ApplyRuleFiles(string tree, (string Path, string Sha, long Size)[] files)
+    {
         if (files.Length == 0)
             throw new InvalidDataException("No mode files were found in the configured source.");
-        RemoteTree = response.RootElement.GetProperty("sha").GetString() ?? "";
+        RemoteTree = tree;
         RemoteRuleCount = files.Length;
         var next = new List<RuleChange>();
         if (_manifest.Source != SourceKey)
@@ -1312,7 +751,9 @@ internal static partial class Downloads
     public static async Task<(string[] Added, string[] Removed)> DiffAsync(RuleChange change)
     {
         using var client = CreateClient();
-        var remote = (await FetchAsync(RuleUrl(change.Path), client.GetStringAsync)).GetLines().ToHashSet(StringComparer.Ordinal);
+        var bytes = await ReadRuleAsync(client, change);
+        using var reader = new StreamReader(new MemoryStream(bytes));
+        var remote = (await reader.ReadToEndAsync()).GetLines().ToHashSet(StringComparer.Ordinal);
         var path = ModeService.Instance.GetFullPath(change.Path);
         var local = File.Exists(path) ? (await File.ReadAllLinesAsync(path)).Where(l => !string.IsNullOrWhiteSpace(l)).ToHashSet(StringComparer.Ordinal) : [];
         return (remote.Except(local).ToArray(), local.Except(remote).ToArray());
@@ -1338,7 +779,7 @@ internal static partial class Downloads
             foreach (var (rule, action) in targets)
             {
                 work.RuleName = rule.Path;
-                var bytes = await FetchAsync(RuleUrl(rule.Path), client.GetByteArrayAsync);
+                var bytes = await ReadRuleAsync(client, rule);
                 var blobs = new ModeRuleBlobs(bytes);
                 if (blobs.Raw != rule.Sha)
                     throw new InvalidDataException($"The remote rule changed. Check for updates again: {rule.Path}");
@@ -1376,6 +817,10 @@ internal static partial class Downloads
                     // An edit can run on the dispatcher while we yield a long write batch.
                     if (resumed && action == ConflictAction.Replace && LocalBlob(rule.Path) != rule.LocalSha)
                         throw new InvalidDataException($"The local rule changed. Check for updates again: {rule.Path}");
+                    if (source != SourceKey)
+                        throw new InvalidOperationException(i18N.Translate("Check for updates to load online rules."));
+                    if (ModeRuleSource.IsCurrent(Global.Settings))
+                        RequireRules();
                     work.RuleName = rule.Path;
                     var path = ModeService.Instance.GetFullPath(rule.Path);
                     if (action == ConflictAction.Copy)
@@ -1624,56 +1069,24 @@ internal static partial class Downloads
         var file = PacRuleService.GetFileName(preset)
             ?? throw new InvalidOperationException("The selected PAC preset does not use a remote rule list.");
 
-        var candidates = new List<(string Url, string? ReleaseTag)>();
-        if (!string.IsNullOrWhiteSpace(customUrl))
-        {
-            candidates.Add((customUrl.Trim(), null));
-        }
-        else
-        {
-            if (!string.IsNullOrWhiteSpace(RemotePacVersion))
-                candidates.Add(($"{PacRuleService.ReleasesUrl}/download/{RemotePacVersion}/{file}", RemotePacVersion));
-
-            if (PacRuleService.GetDefaultUrl(preset) is { } defaultUrl)
-                candidates.Add((defaultUrl, RemotePacVersion));
-
-            if (Global.Settings.DownloadChannel == DownloadChannel.Direct && PacRuleService.GetFallbackUrl(preset) is { } cdnUrl)
-                candidates.Add((cdnUrl, RemotePacVersion));
-        }
-
         try
         {
-            string? content = null;
-            string? usedTag = null;
-            Exception? lastError = null;
-            for (var attempt = 0; attempt < candidates.Count; attempt++)
+            var custom = !string.IsNullOrWhiteSpace(customUrl);
+            if (!custom && (_rules == null || _rules.ExpiresAt <= DateTimeOffset.UtcNow))
+                await CheckFeedAsync("rules");
+            var manifest = custom ? null : RequireRules();
+            var usedTag = manifest?.PacTag;
+            var url = custom ? customUrl!.Trim() : $"{PacRuleService.ReleasesUrl}/download/{usedTag}/{file}";
+            using var buffer = new MemoryStream();
+            await DownloadFileAsync(url, buffer, transfer, custom);
+            if (manifest != null)
             {
-                var (url, releaseTag) = candidates[attempt];
-                ReportProgress(transfer, new TransferProgress(TransferStage.Connecting));
-
-                try
-                {
-                    using var buffer = new MemoryStream();
-                    await DownloadFileAsync(url, buffer, transfer, custom: !string.IsNullOrWhiteSpace(customUrl));
-                    buffer.Position = 0;
-                    using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
-                    content = await reader.ReadToEndAsync(transfer.Token);
-                    usedTag = releaseTag;
-                    break;
-                }
-                catch (Exception ex) when (!transfer.Token.IsCancellationRequested &&
-                    ex is HttpRequestException or IOException or OperationCanceledException or TimeoutException)
-                {
-                    if (transfer.IsPaused)
-                        transfer.Receiver.TogglePause();
-                    lastError = ex;
-                    Log.Warning(ex, "PAC download attempt failed for {Url}", url);
-                }
+                manifest.Pac!.Single(f => f.Name == file).Verify(buffer.ToArray());
+                transfer.ValidateTarget = () => CheckTarget(manifest, _rules);
             }
-
-            if (content == null)
-                throw lastError ?? new HttpRequestException($"Failed to download PAC rule list {file}.");
-
+            buffer.Position = 0;
+            using var reader = new StreamReader(buffer, Encoding.UTF8, detectEncodingFromByteOrderMarks: true);
+            var content = await reader.ReadToEndAsync(transfer.Token);
             ReportProgress(transfer, new TransferProgress(TransferStage.Verifying));
             var rules = await Task.Run(() => PacRuleService.SaveValidatedContentAsync(preset, content,
                 cancellationToken: transfer.Token, beforeReplace: () =>
@@ -1689,7 +1102,6 @@ internal static partial class Downloads
             _pacManifest.SynchronizedAt = DateTimeOffset.UtcNow;
             Directory.CreateDirectory(Path.GetDirectoryName(PacManifestPath)!);
             WriteJson(PacManifestPath, _pacManifest);
-            Errors.TryRemove("PAC", out _);
 
             var versionLabel = !string.IsNullOrWhiteSpace(customUrl) ? "custom" : usedTag ?? PacRuleService.Branch;
             Record($"PAC · {file}", versionLabel, true, $"{rules.RuleCount:N0} rules");
@@ -1717,9 +1129,7 @@ internal static partial class Downloads
                 : File.OpenRead(localPath);
             if (version != null)
             {
-                if (version.Prerelease)
-                    throw new InvalidDataException(i18N.TranslateFormat(CoreVersion.StableRequirement, core.Name));
-                await DownloadVerifiedAsync(core, version.Version, version.Url, core.Asset(version.Version), archiveFile, transfer);
+                await DownloadVerifiedAsync(core, version.Version, version.Url, core.Asset(version.Version), archiveFile, transfer, version.File);
             }
             var paths = CoreFiles(core);
             var staging = Directory.CreateDirectory(Path.Combine(Path.GetDirectoryName(paths[0])!, $".install-{Guid.NewGuid():N}"));
@@ -1840,6 +1250,8 @@ internal static partial class Downloads
         var version = AppRelease?.tag_name ?? "";
         try
         {
+            if (!IsAppUpdateAvailable)
+                throw MissingTarget();
             var archive = await DownloadApplicationAsync(transfer, version);
             await AppUpdate.RestartAsync(archive, transfer, version, HistoryPath);
         }
