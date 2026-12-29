@@ -29,7 +29,8 @@ public static class SubscriptionUtil
     internal static async Task<int> UpdateCoreAsync(Subscription item, string? proxyServer = null,
         string? proposedUserAgent = null, bool addOnSuccess = false,
         Func<IReadOnlyList<Server>, Task>? prepareNew = null, Func<Setting, Task>? persist = null,
-        NodeImportIssues? issues = null, CancellationToken cancellationToken = default)
+        NodeImportIssues? issues = null, CancellationToken cancellationToken = default,
+        SubscriptionRefresh? refresh = null)
     {
         var link = item.Link;
         var originalAgent = item.UserAgent;
@@ -65,7 +66,7 @@ public static class SubscriptionUtil
                 if (!IsCurrent())
                     return 0;
                 var settings = Global.Settings;
-                var groupName = await PrepareGroupAsync(settings, servers, item, metadata, addOnSuccess, issues, cancellationToken);
+                var (groupName, nodesChanged) = await PrepareGroupAsync(settings, servers, item, metadata, addOnSuccess, issues, cancellationToken);
                 cancellationToken.ThrowIfCancellationRequested();
                 if (!IsCurrent())
                     return 0;
@@ -83,9 +84,17 @@ public static class SubscriptionUtil
                             subscription.UpdateIntervalHours = suggested;
                         target.Subscription.Add(subscription);
                     }
-                    else
-                        target.Server.RemoveAll(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName));
-                    target.Server.AddRange(servers);
+                    if (nodesChanged)
+                    {
+                        var start = target.Server.FindIndex(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName));
+                        if (start < 0)
+                            target.Server.AddRange(servers);
+                        else
+                        {
+                            target.Server.RemoveAll(server => server.IsSub && NodeGroupHelper.GroupEquals(server.Group, groupName));
+                            target.Server.InsertRange(start, servers);
+                        }
+                    }
                     subscription.UserAgent = requestedAgent;
                     subscription.LastChecked = checkedAt;
                     subscription.LastUpdated = updatedAt;
@@ -110,6 +119,12 @@ public static class SubscriptionUtil
                         return 0;
                 }
                 Apply(settings, item);
+                if (refresh != null)
+                {
+                    refresh.NodesChanged = nodesChanged;
+                    refresh.State = RefreshState.Updated;
+                    return servers.Count;
+                }
             }
 
             var message = i18N.TranslateFormat("Update {1} server(s) from {0}", item.Remark, servers.Count);
@@ -136,13 +151,26 @@ public static class SubscriptionUtil
                     item.LastImportIssue = readingNodes ? issues.Summary : string.Empty;
                 }
             }
+            if (refresh != null)
+            {
+                refresh.State = RefreshState.Failed;
+                refresh.Error = e switch
+                {
+                    OperationCanceledException => i18N.Translate("Request timed out"),
+                    HttpRequestException { StatusCode: { } code } => $"HTTP {(int)code}",
+                    HttpRequestException => i18N.Translate("Network error"),
+                    _ => issues.Summary.Length > 0 ? issues.Summary : i18N.Translate("Update failed")
+                };
+                Log.Warning(e, "Update servers failed");
+                return 0;
+            }
             AppEvents.Notify($"{i18N.TranslateFormat("Update servers failed from {0}", item.Remark)}\n{e.Message}", false);
             Log.Warning(e, "Update servers failed");
             return 0;
         }
         finally
         {
-            if (!cancellationToken.IsCancellationRequested)
+            if (refresh == null && !cancellationToken.IsCancellationRequested)
                 AppEvents.RaiseSubscriptionChanged();
         }
     }
@@ -167,7 +195,7 @@ public static class SubscriptionUtil
     }
 
     // Called under the configuration lock, after rechecking the subscription.
-    private static async Task<string> PrepareGroupAsync(Setting settings, List<Server> servers, Subscription item,
+    private static async Task<(string Group, bool Changed)> PrepareGroupAsync(Setting settings, List<Server> servers, Subscription item,
         SubscriptionMetadata metadata, bool addOnSuccess, NodeImportIssues issues, CancellationToken cancellationToken)
     {
         var group = item.Remark;
@@ -188,18 +216,27 @@ public static class SubscriptionUtil
         // Keep core preferences stable under the configuration lock. The worker only
         // modifies private lists and new nodes, never the collection displayed by WinUI.
         var subscription = item.ShallowCopy();
-        await Task.Run(() =>
+        var changed = await Task.Run(() =>
         {
             if (previous != null)
-                InheritIds(previous, servers);
+                InheritIds([.. previous], servers);
             foreach (var server in servers)
             {
                 server.Group = groupName;
                 server.IsSub = true;
             }
             issues.FilterByCore(servers, subscription, cancellationToken);
+            if (previous == null)
+                return true;
+
+            // Keep the object, including live latency results, only for identical nodes.
+            var byId = previous.ToDictionary(s => s.Id);
+            for (var i = 0; i < servers.Count; i++)
+                if (byId.TryGetValue(servers[i].Id, out var old) && SameNode(old, servers[i]))
+                    servers[i] = old;
+            return !previous.SequenceEqual(servers);
         }, cancellationToken);
-        return groupName;
+        return (groupName, changed);
     }
 
     /// <summary>
@@ -271,6 +308,14 @@ public static class SubscriptionUtil
             }
         }
     }
+
+    private static bool SameNode(Server a, Server b) =>
+        a.ConfigType == b.ConfigType && a.Address == b.Address && a.Port == b.Port &&
+        a.Remarks == b.Remarks && a.Username == b.Username && a.Password == b.Password &&
+        a.Group == b.Group && a.ConfigVersion == b.ConfigVersion && a.Subid == b.Subid &&
+        a.PreSocksPort == b.PreSocksPort && a.DisplayLog == b.DisplayLog && a.MuxEnabled == b.MuxEnabled &&
+        a.ProtoExtra == b.ProtoExtra && (a as SocksServer)?.RemoteHostname == (b as SocksServer)?.RemoteHostname &&
+        TransportSettings(a).Equals(TransportSettings(b));
 
     // Exclude the local core selection and Mieru display name from route identity.
     private static object TransportSettings(Server server) => new

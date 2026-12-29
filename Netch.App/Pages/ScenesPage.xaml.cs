@@ -72,6 +72,7 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
         Session.PropertyChanged += Session_PropertyChanged;
         Tray.PropertyChanged += Tray_PropertyChanged;
         AppEvents.SubscriptionChanged += RefreshSubscriptionCards;
+        SubscriptionUpdates.NodesChanged += RefreshSubscriptionCards;
         UpdateAlerts();
         Downloads.Changed += UpdateRulesNotice;
         UpdateRulesNotice();
@@ -82,6 +83,7 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
         Session.PropertyChanged -= Session_PropertyChanged;
         Tray.PropertyChanged -= Tray_PropertyChanged;
         AppEvents.SubscriptionChanged -= RefreshSubscriptionCards;
+        SubscriptionUpdates.NodesChanged -= RefreshSubscriptionCards;
         Downloads.Changed -= UpdateRulesNotice;
     }
 

@@ -4,6 +4,14 @@
     xmlns="http://schemas.microsoft.com/winfx/2006/xaml/presentation"
     xmlns:x="http://schemas.microsoft.com/winfx/2006/xaml"
     xmlns:h="using:Netch.App.Helpers">
+    <Page.Resources>
+        <DataTemplate x:Key="NodeTemplate">
+            <Border HorizontalAlignment="Stretch" />
+        </DataTemplate>
+        <ItemsPanelTemplate x:Key="NodePanel">
+            <ItemsStackPanel ItemsUpdatingScrollMode="KeepScrollOffset" />
+        </ItemsPanelTemplate>
+    </Page.Resources>
     <Grid Margin="{StaticResource PageMargin}">
         <TextBlock Style="{StaticResource TitleTextBlockStyle}" Text="{h:Tr Text=Nodes}" />
     </Grid>

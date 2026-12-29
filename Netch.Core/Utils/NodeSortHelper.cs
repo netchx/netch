@@ -1,3 +1,4 @@
+using System.Collections.ObjectModel;
 using Netch.Models;
 using Netch.Servers;
 
@@ -13,6 +14,30 @@ public enum NodeSortField
 
 public static class NodeSortHelper
 {
+    // Only signal membership, order and content changes to the virtualized list.
+    public static void Reconcile(ObservableCollection<Server> rows, IReadOnlyList<Server> desired)
+    {
+        var wanted = desired.Select(node => node.Id).ToHashSet();
+        for (var i = rows.Count - 1; i >= 0; i--)
+            if (!wanted.Contains(rows[i].Id))
+                rows.RemoveAt(i);
+
+        var existing = rows.ToDictionary(node => node.Id);
+        for (var i = 0; i < desired.Count; i++)
+        {
+            var node = desired[i];
+            if (!existing.TryGetValue(node.Id, out var old))
+                rows.Insert(i, node);
+            else
+            {
+                if (rows[i] != old)
+                    rows.Move(rows.IndexOf(old), i);
+                if (node != old)
+                    rows[i] = node;
+            }
+        }
+    }
+
     public static string GetDisplayName(Server server)
     {
         ArgumentNullException.ThrowIfNull(server);

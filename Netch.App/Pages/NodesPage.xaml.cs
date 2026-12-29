@@ -24,8 +24,11 @@ public sealed partial class NodesPage : Page
 {
     private readonly ListView _categories = Categories();
     private readonly ListView _nodes = new() { SelectionMode = ListViewSelectionMode.Multiple, Padding = new Thickness(0, 0, Ui.ScrollBarGutter, 0) };
-    private readonly ObservableCollection<ListViewItem> _nodeRows = [];
+    private readonly ObservableCollection<Server> _nodeRows = [];
+    private readonly Dictionary<Subscription, (TextBlock Count, StackPanel Status)> _groupLabels = [];
+    private TextBlock _totalNodes = Caption("");
     private readonly Dictionary<Server, (TextBlock Delay, TextBlock Mode)> _delayLabels = [];
+    private IReadOnlyDictionary<string, int> _referenceCounts = new Dictionary<string, int>();
     private readonly ColumnDefinition _methodHeader = new() { Width = new GridLength(0) };
     private readonly TextBox _filter = Input(T("Filter nodes", "筛选节点"), search: true);
     private readonly ContentControl _subscription = new() { HorizontalContentAlignment = HorizontalAlignment.Stretch };
@@ -58,7 +61,6 @@ public sealed partial class NodesPage : Page
     private readonly Dictionary<NodeSortField, (Button Button, string Label, TextBlock Text)> _sortHeaders = new();
     private bool _refreshing;
     private bool _suppressSelectionChanged;
-    private bool _updatingSubscriptions;
     private bool _sawDelayTesting;
     private bool _showingStop;
 
@@ -97,7 +99,10 @@ public sealed partial class NodesPage : Page
             btn.Padding = new Thickness(10, 4, 10, 4);
         }
 
-        _batchBar = Card(Split(Row(_batchCount, _selectAllBtn, _clearSelectionBtn), Row(_batchTestBtn, _batchCoreBtn, _batchCopyBtn, _batchDeleteBtn)), 8);
+        _batchBar = Card(new ProbeWrapPanel
+        {
+            Children = { Row(_batchCount, _selectAllBtn, _clearSelectionBtn), _batchTestBtn, _batchCoreBtn, _batchCopyBtn, _batchDeleteBtn }
+        }, 8);
         _batchBar.Visibility = Visibility.Collapsed;
 
         _categories.SelectionChanged += (_, _) => { if (!_refreshing) RefreshSelection(); };
@@ -119,7 +124,7 @@ public sealed partial class NodesPage : Page
             if (e.Key == VirtualKey.Enter && _nodes.SelectedItems.Count <= 1)
             {
                 var target = _nodes.SelectedItems.Count == 1
-                    ? (_nodes.SelectedItem as ListViewItem)?.Tag as Server
+                    ? _nodes.SelectedItem as Server
                     : XamlRoot != null ? (FocusManager.GetFocusedElement(XamlRoot) as ListViewItem)?.Tag as Server : null;
                 if (target != null)
                     EditNodeAsync(target).Forget();
@@ -156,6 +161,9 @@ public sealed partial class NodesPage : Page
         Content = Ui.Page(Body(Header(T("Nodes", "节点"), import, _updateAll, addSubscription, add),
             TwoColumns(_categories, Body(topSection, listCard), new GridLength(165))));
         _nodes.ItemContainerStyle = Resource<Style>("NetchSelectableRow");
+        _nodes.ItemTemplate = (DataTemplate)Resources["NodeTemplate"];
+        _nodes.ItemsPanel = (ItemsPanelTemplate)Resources["NodePanel"];
+        _nodes.ContainerContentChanging += BindNode;
         _nodes.ItemsSource = _nodeRows;
         _status.TextWrapping = TextWrapping.Wrap;
         _status.Visibility = Visibility.Collapsed;
@@ -166,6 +174,7 @@ public sealed partial class NodesPage : Page
 
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
+        SubscriptionUpdates.Changed += RefreshProgress;
         AppEvents.SubscriptionChanged += RefreshSubscriptions;
         AppEvents.NodeDelaysChanged += RefreshDelays;
         AppEvents.DelayTestProgressChanged += OnDelayTestProgressChanged;
@@ -177,6 +186,7 @@ public sealed partial class NodesPage : Page
 
     protected override void OnNavigatedFrom(NavigationEventArgs e)
     {
+        SubscriptionUpdates.Changed -= RefreshProgress;
         AppEvents.SubscriptionChanged -= RefreshSubscriptions;
         AppEvents.NodeDelaysChanged -= RefreshDelays;
         AppEvents.DelayTestProgressChanged -= OnDelayTestProgressChanged;
@@ -202,33 +212,15 @@ public sealed partial class NodesPage : Page
         if (_sortField != NodeSortField.Delay)
             return;
 
-        var rowsByServer = _nodeRows.ToDictionary(item => (Server)item.Tag);
-        var ordered = NodeSortHelper.Sort(rowsByServer.Keys, NodeSortField.Delay, _sortDescending)
-            .Select(server => rowsByServer[server])
+        var ordered = NodeSortHelper.Sort(_nodeRows, NodeSortField.Delay, _sortDescending)
             .ToArray();
         if (_nodeRows.SequenceEqual(ordered))
             return;
 
-        var selected = SelectedServers().ToHashSet();
-        var focused = FocusManager.GetFocusedElement(root) as ListViewItem;
-        _suppressSelectionChanged = true;
-        try
-        {
-            for (var i = 0; i < ordered.Length; i++)
-                if (_nodeRows[i] != ordered[i])
-                    _nodeRows.Move(_nodeRows.IndexOf(ordered[i]), i);
-
-            _nodes.SelectedItems.Clear();
-            foreach (var item in _nodeRows)
-                if (item.Tag is Server server && selected.Contains(server))
-                    _nodes.SelectedItems.Add(item);
-        }
-        finally
-        {
-            _suppressSelectionChanged = false;
-        }
-        if (focused != null && _nodeRows.Contains(focused))
-            focused.Focus(FocusState.Keyboard);
+        var focused = (FocusManager.GetFocusedElement(root) as ListViewItem)?.Tag as Server;
+        SyncNodes(ordered);
+        if (focused != null && _nodes.ContainerFromItem(focused) is ListViewItem row)
+            row.Focus(FocusState.Keyboard);
     });
 
     private void OnDelayTestProgressChanged(bool isTesting, int completed, int total) =>
@@ -286,7 +278,7 @@ public sealed partial class NodesPage : Page
 
     private StackPanel BuildDelayTestMenu(Flyout flyout)
     {
-        var visibleCount = _delayLabels.Keys.Count(DelayTestHelper.CanTest);
+        var visibleCount = _nodeRows.Count(DelayTestHelper.CanTest);
         var allCount = Global.Settings.Server.Count(DelayTestHelper.CanTest);
         var scope = new RadioButtons
         {
@@ -347,7 +339,7 @@ public sealed partial class NodesPage : Page
                 TF("Test the current list with {0}", "使用{0}测试当前列表", method));
         }
 
-        _testBtn.IsEnabled = running || _delayLabels.Keys.Any(DelayTestHelper.CanTest);
+        _testBtn.IsEnabled = running || _nodeRows.Any(DelayTestHelper.CanTest);
         _testOptions.Visibility = running ? Visibility.Collapsed : Visibility.Visible;
         if (running && _testOptions.Flyout is { IsOpen: true } flyout)
             flyout.Hide();
@@ -359,7 +351,7 @@ public sealed partial class NodesPage : Page
         servers.Where(DelayTestHelper.CanTest).ToArray();
 
     private Server[] TestableDisplayedServers() =>
-        TestableServers(_nodeRows.Select(item => item.Tag).OfType<Server>());
+        TestableServers(_nodeRows);
 
     private void StartDelayTest(Server[] targets, DelayTestMode? mode = null)
     {
@@ -509,6 +501,60 @@ public sealed partial class NodesPage : Page
             label.Style = style;
     }
 
+    private void RefreshProgress(SubscriptionRefresh? entry)
+    {
+        if (entry == null)
+        {
+            _updateAll.IsEnabled = !SubscriptionUpdates.Busy && Global.Settings.Subscription.Any(s => s.Enable);
+            if (_updateSelected != null)
+                _updateSelected.IsEnabled = !SubscriptionUpdates.Busy && SelectedCategory?.Subscription?.Enable == true;
+            if (SubscriptionUpdates.Busy && SubscriptionUpdates.Batch is { Completed: 0 } batch)
+                foreach (var item in batch.Items)
+                    ShowGroupState(item.Subscription, item);
+            return;
+        }
+
+        var sub = entry.Subscription;
+        ShowGroupState(sub, entry);
+        if (entry.State is RefreshState.Updating or RefreshState.Skipped)
+            return;
+        var current = SelectedCategory;
+        if (current?.Subscription == sub)
+            RefreshSelection(refreshNodes: false);
+        if (!entry.NodesChanged)
+            return;
+
+        _totalNodes.Text = Global.Settings.Server.Count.ToString();
+        if (_groupLabels.TryGetValue(sub, out var group))
+            group.Count.Text = entry.NodeCount.ToString();
+        if (current?.Kind == NodeCategoryKind.All || current?.Subscription == sub)
+            RefreshNodes(incremental: true);
+    }
+
+    private void ShowGroupState(Subscription sub, SubscriptionRefresh? entry)
+    {
+        if (!_groupLabels.TryGetValue(sub, out var group))
+            return;
+        var (label, style, glyph) = entry?.State switch
+        {
+            RefreshState.Updating => (T("Updating", "更新中"), "NetchAccentText", null),
+            RefreshState.Waiting => (T("Waiting", "等待更新"), "NetchSecondaryText", null),
+            _ when sub.UpdateFailed => (T("Update failed", "更新失败"), "NetchErrorText", Icons.Warning),
+            _ when sub.LastImportIssue.Length > 0 => (T("Some nodes skipped", "部分节点已跳过"), "NetchWarningText", Icons.Warning),
+            _ when sub.LastUpdated is { } last => (Format.LastUsed(last.LocalDateTime), "NetchSuccessText", Icons.CheckMark),
+            _ => (T("Not updated", "尚未更新"), "NetchSecondaryText", null)
+        };
+        var caption = Caption(label);
+        caption.Style = Resource<Style>(style);
+        group.Status.Children.Clear();
+        if (entry?.State == RefreshState.Updating)
+            group.Status.Children.Add(new ProgressRing { Width = 13, Height = 13, MinWidth = 0, MinHeight = 0, IsActive = true });
+        else if (glyph != null)
+            group.Status.Children.Add(GlyphIcon(glyph, 11, caption.Foreground));
+        group.Status.Children.Add(caption);
+        AutomationProperties.SetName(group.Status, label);
+    }
+
     private void RefreshCategories(Subscription? selectSubscription = null, string? selectImportedGroup = null, bool selectManual = false)
     {
         var current = SelectedCategory;
@@ -521,7 +567,9 @@ public sealed partial class NodesPage : Page
         var nodes = Global.Settings.Server.ToArray();
         var counts = NodeGroupHelper.CountGroups(nodes);
 
-        var allItem = Category(T("All nodes", "全部节点"), count: nodes.Length.ToString());
+        _groupLabels.Clear();
+        _totalNodes = Caption(nodes.Length.ToString());
+        var allItem = Category(T("All nodes", "全部节点"), countLabel: _totalNodes);
         allItem.Tag = new NodeCategorySelection(NodeCategoryKind.All);
         AddCategory(allItem, 35);
 
@@ -529,18 +577,12 @@ public sealed partial class NodesPage : Page
             _categories.Items.Add(CategoryHeading(T("Subscriptions", "订阅")));
         foreach (var sub in Global.Settings.Subscription)
         {
-            var detail = sub.UpdateFailed ? T("Update failed", "更新失败")
-                : sub.LastUpdated is { } lastUpdated ? Format.LastUsed(lastUpdated.LocalDateTime) : T("Not updated", "尚未更新");
-            var statusStyle = sub.UpdateFailed ? "NetchErrorText" : sub.LastUpdated.HasValue ? "NetchSuccessText" : null;
-            var detailGlyph = sub.UpdateFailed ? Icons.Warning : sub.LastUpdated.HasValue ? Icons.CheckMark : null;
-            if (!sub.UpdateFailed && sub.LastImportIssue.Length > 0)
-            {
-                detail = T("Some nodes skipped", "部分节点已跳过");
-                statusStyle = "NetchWarningText";
-                detailGlyph = Icons.Warning;
-            }
-            var count = counts.Subscriptions.GetValueOrDefault(NodeGroupHelper.NormalizeGroup(sub.Remark));
-            var item = Category(sub.Remark, detail, count.ToString(), statusStyle, detailGlyph);
+            var count = Caption(counts.Subscriptions.GetValueOrDefault(NodeGroupHelper.NormalizeGroup(sub.Remark)).ToString());
+            var status = new StackPanel { Orientation = Orientation.Horizontal, Spacing = 4 };
+            _groupLabels.Add(sub, (count, status));
+            ShowGroupState(sub, SubscriptionUpdates.Busy
+                ? SubscriptionUpdates.Batch?.Items.FirstOrDefault(i => i.Subscription == sub) : null);
+            var item = Category(sub.Remark, countLabel: count, status: status);
             item.Tag = new NodeCategorySelection(NodeCategoryKind.Subscription, sub.Remark, sub);
             item.ContextFlyout = BuildSubscriptionCategoryMenu(sub);
             AddCategory(item, 55.5);
@@ -582,7 +624,7 @@ public sealed partial class NodesPage : Page
 
         _categories.SelectedItem = match ?? _categories.Items[0];
         _updateAll.Visibility = Global.Settings.Subscription.Count > 0 ? Visibility.Visible : Visibility.Collapsed;
-        _updateAll.IsEnabled = !_updatingSubscriptions && Global.Settings.Subscription.Any(s => s.Enable);
+        _updateAll.IsEnabled = !SubscriptionUpdates.Busy && Global.Settings.Subscription.Any(s => s.Enable);
         _refreshing = false;
         RefreshSelection();
     }
@@ -590,7 +632,7 @@ public sealed partial class NodesPage : Page
     private MenuFlyout BuildSubscriptionCategoryMenu(Subscription sub)
     {
         var update = MenuItem(T("Update", "更新"), Icons.Refresh, () => UpdateSubscriptionsAsync(sub, useProxy: false).Forget());
-        update.IsEnabled = !_updatingSubscriptions && sub.Enable;
+        update.IsEnabled = !SubscriptionUpdates.Busy && sub.Enable;
         var menu = IconMenu(
             update,
             MenuItem(T("Rename group", "重命名分组"), Icons.Rename, () => RenameGroupAsync(sub.Remark, isSubscription: true).Forget()),
@@ -598,7 +640,7 @@ public sealed partial class NodesPage : Page
             MenuItem(T("Copy link", "复制链接"), Icons.Copy, () => Copy(sub.Link)),
             new MenuFlyoutSeparator(),
             MenuItem(T("Delete", "删除"), Icons.Delete, () => DeleteSubscriptionAsync(sub).Forget(), destructive: true));
-        menu.Opening += (_, _) => update.IsEnabled = !_updatingSubscriptions && sub.Enable;
+        menu.Opening += (_, _) => update.IsEnabled = !SubscriptionUpdates.Busy && sub.Enable;
         return menu;
     }
 
@@ -677,7 +719,7 @@ public sealed partial class NodesPage : Page
         _categories.Items.Add(item);
     }
 
-    private void RefreshSelection()
+    private void RefreshSelection(bool refreshNodes = true)
     {
         var selection = SelectedCategory;
         var filterLabel = selection?.Kind switch
@@ -712,7 +754,7 @@ public sealed partial class NodesPage : Page
             var update = new SplitButton
             {
                 Content = IconContent(Icons.Refresh, updateLabel),
-                IsEnabled = !_updatingSubscriptions && sub.Enable,
+                IsEnabled = !SubscriptionUpdates.Busy && sub.Enable,
                 Flyout = Menu(
                     (T("Update (direct)", "直连更新"), () => UpdateSubscriptionsAsync(sub, useProxy: false).Forget()),
                     (T("Update via proxy", "通过代理更新"), () => UpdateSubscriptionsAsync(sub, useProxy: true).Forget()))
@@ -774,11 +816,12 @@ public sealed partial class NodesPage : Page
             _subscription.Content = null;
             _updateSelected = null;
         }
-        RefreshNodes();
+        if (refreshNodes)
+            RefreshNodes();
     }
 
     private Server[] SelectedServers() =>
-        _nodes.SelectedItems.OfType<ListViewItem>().Select(item => item.Tag).OfType<Server>().ToArray();
+        _nodes.SelectedItems.OfType<Server>().ToArray();
 
     private void ClearSelection()
     {
@@ -1005,13 +1048,14 @@ public sealed partial class NodesPage : Page
         return menu;
     }
 
-    private void RefreshNodes()
+    private void RefreshNodes(bool incremental = false)
     {
-        if (_testOptions.Flyout is { IsOpen: true } flyout)
+        if (!incremental && _testOptions.Flyout is { IsOpen: true } flyout)
             flyout.Hide();
 
         var selection = SelectedCategory;
-        var nodes = NodeSortHelper.Sort(Global.Settings.Server.ToArray().Where(server =>
+        var filter = _filter.Text;
+        var nodes = NodeSortHelper.Sort(Global.Settings.Server.Where(server =>
         {
             var inCategory = selection?.Kind switch
             {
@@ -1023,74 +1067,112 @@ public sealed partial class NodesPage : Page
                 _ => true
             };
             return inCategory &&
-                   (Format.NodeName(server).Contains(_filter.Text, StringComparison.OrdinalIgnoreCase) ||
-                    (server.Address ?? "").Contains(_filter.Text, StringComparison.OrdinalIgnoreCase));
+                   (filter.Length == 0 || Format.NodeName(server).Contains(filter, StringComparison.OrdinalIgnoreCase) ||
+                    (server.Address ?? "").Contains(filter, StringComparison.OrdinalIgnoreCase));
         }), _sortField, _sortDescending);
 
-        var selected = SelectedServers().ToHashSet();
-        var referenceCounts = SceneService.CountNodeReferences();
-        _suppressSelectionChanged = true;
-        try
+        _referenceCounts = SceneService.CountNodeReferences();
+        var desired = nodes.ToArray();
+        if (incremental)
+            SyncNodes(desired);
+        else
         {
-            _delayLabels.Clear();
-            _nodeRows.Clear();
-            foreach (var server in nodes)
+            var selected = SelectedServers().Select(s => s.Id).ToHashSet();
+            _suppressSelectionChanged = true;
+            try
             {
-                var rowGrid = CreateNodeRowGrid();
-                rowGrid.Children.Add(Text(Format.NodeName(server)));
-
-                var coreName = CoreSelector.GetCoreDisplayName(server);
-                var typePill = server.ConfigType == EConfigType.ExternalCli
-                    ? coreName
-                    : $"{ServerHelper.GetDisplayName(server.ConfigType)} · {coreName}";
-                var pill = Pill(typePill);
-                pill.HorizontalAlignment = HorizontalAlignment.Left;
-                ToolTipService.SetToolTip(pill, typePill);
-                Grid.SetColumn(pill, 1);
-                rowGrid.Children.Add(pill);
-
-                var count = referenceCounts.GetValueOrDefault(server.Id);
-                var scenes = Caption(count == 0 ? "" : TF("{0} scenes", "{0} 个场景", count));
-                scenes.VerticalAlignment = VerticalAlignment.Center;
-                Grid.SetColumn(scenes, 2);
-                rowGrid.Children.Add(scenes);
-
-                var delay = Caption("");
-                delay.FontFamily = new FontFamily("Consolas");
-                delay.TextAlignment = TextAlignment.Right;
-                delay.HorizontalAlignment = HorizontalAlignment.Stretch;
-                delay.VerticalAlignment = VerticalAlignment.Center;
-                var method = Caption("");
-                Grid.SetColumn(method, 3);
-                rowGrid.Children.Add(method);
-                UpdateDelayLabel(server, delay, method);
-                _delayLabels[server] = (delay, method);
-                Grid.SetColumn(delay, 4);
-                rowGrid.Children.Add(delay);
-
-                var item = new ListViewItem
+                _nodeRows.Clear();
+                foreach (var server in desired)
                 {
-                    Tag = server, HorizontalContentAlignment = HorizontalAlignment.Stretch,
-                    Content = rowGrid
-                };
-                item.ContextFlyout = BuildNodeMenu(item, server);
-                Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(item, Format.NodeName(server));
-                item.DoubleTapped += (_, e) =>
-                {
-                    if (_nodes.SelectedItems.Count <= 1 && e.GetPosition(item).X >= 44)
-                        EditNodeAsync(server).Forget();
-                };
-                _nodeRows.Add(item);
-                if (selected.Contains(server))
-                    _nodes.SelectedItems.Add(item);
+                    _nodeRows.Add(server);
+                    if (selected.Contains(server.Id))
+                        _nodes.SelectedItems.Add(server);
+                }
             }
-        }
-        finally
-        {
-            _suppressSelectionChanged = false;
+            finally { _suppressSelectionChanged = false; }
         }
         UpdateDelayTestButtons();
         UpdateBatchBar();
+    }
+
+    private void SyncNodes(Server[] desired)
+    {
+        if (_nodeRows.SequenceEqual(desired))
+            return;
+
+        var selected = SelectedServers().Select(s => s.Id).ToHashSet();
+        _suppressSelectionChanged = true;
+        try
+        {
+            NodeSortHelper.Reconcile(_nodeRows, desired);
+            if (selected.Count > 0)
+            {
+                var retained = SelectedServers().ToHashSet();
+                foreach (var server in desired)
+                    if (selected.Contains(server.Id) && !retained.Contains(server))
+                        _nodes.SelectedItems.Add(server);
+            }
+        }
+        finally { _suppressSelectionChanged = false; }
+    }
+
+    private void BindNode(ListViewBase sender, ContainerContentChangingEventArgs args)
+    {
+        if (args.ItemContainer is not ListViewItem item)
+            return;
+        if (item.Tag is Server previous)
+            _delayLabels.Remove(previous);
+        item.Tag = null;
+        item.ContextFlyout = null;
+        item.DoubleTapped -= EditOnDoubleTap;
+        if (args.InRecycleQueue || args.Item is not Server server ||
+            item.ContentTemplateRoot is not Border host)
+            return;
+
+        var rowGrid = CreateNodeRowGrid();
+        rowGrid.Children.Add(Text(Format.NodeName(server)));
+
+        var coreName = CoreSelector.GetCoreDisplayName(server);
+        var typePill = server.ConfigType == EConfigType.ExternalCli
+            ? coreName
+            : $"{ServerHelper.GetDisplayName(server.ConfigType)} · {coreName}";
+        var pill = Pill(typePill);
+        pill.HorizontalAlignment = HorizontalAlignment.Left;
+        ToolTipService.SetToolTip(pill, typePill);
+        Grid.SetColumn(pill, 1);
+        rowGrid.Children.Add(pill);
+
+        var count = _referenceCounts.GetValueOrDefault(server.Id);
+        var scenes = Caption(count == 0 ? "" : TF("{0} scenes", "{0} 个场景", count));
+        scenes.VerticalAlignment = VerticalAlignment.Center;
+        Grid.SetColumn(scenes, 2);
+        rowGrid.Children.Add(scenes);
+
+        var delay = Caption("");
+        delay.FontFamily = new FontFamily("Consolas");
+        delay.TextAlignment = TextAlignment.Right;
+        delay.HorizontalAlignment = HorizontalAlignment.Stretch;
+        delay.VerticalAlignment = VerticalAlignment.Center;
+        var method = Caption("");
+        Grid.SetColumn(method, 3);
+        rowGrid.Children.Add(method);
+        UpdateDelayLabel(server, delay, method);
+        _delayLabels[server] = (delay, method);
+        Grid.SetColumn(delay, 4);
+        rowGrid.Children.Add(delay);
+
+        host.Child = rowGrid;
+        item.Tag = server;
+        item.ContextFlyout = BuildNodeMenu(item, server);
+        AutomationProperties.SetName(item, Format.NodeName(server));
+        item.DoubleTapped += EditOnDoubleTap;
+    }
+
+    private void EditOnDoubleTap(object sender, DoubleTappedRoutedEventArgs e)
+    {
+        if (sender is ListViewItem { Tag: Server server } item &&
+            _nodes.SelectedItems.Count <= 1 && e.GetPosition(item).X >= 44)
+            EditNodeAsync(server).Forget();
     }
 
     private async Task EditNodeAsync(Server? server, string? type = null)
@@ -1161,90 +1243,7 @@ public sealed partial class NodesPage : Page
             RefreshCategories(subscription);
     }
 
-    private async Task UpdateSubscriptionsAsync(Subscription? single, bool useProxy)
-    {
-        if (_updatingSubscriptions)
-            return;
-        if (single == null && Global.Settings.Subscription.Count == 0)
-            return;
-        if (single != null ? !single.Enable : !Global.Settings.Subscription.Any(s => s.Enable))
-            return;
-
-        _updatingSubscriptions = true;
-        _updateAll.IsEnabled = false;
-        if (_updateSelected != null)
-            _updateSelected.IsEnabled = false;
-        var executed = false;
-        try
-        {
-            if (!useProxy)
-            {
-                if (single != null)
-                    await SubscriptionUtil.UpdateServerAsync(single);
-                else
-                    await SubscriptionUtil.UpdateServersAsync();
-                executed = true;
-            }
-            else
-            {
-                executed = await Session.Current.RunWithProxyAsync(SelectProxyNodeAsync,
-                    proxyUri => single != null
-                        ? SubscriptionUtil.UpdateServerAsync(single, proxyUri)
-                        : SubscriptionUtil.UpdateServersAsync(proxyUri));
-            }
-
-            if (executed)
-                await Configuration.SaveAsync();
-        }
-        catch (Exception e)
-        {
-            Log.Warning(e, "Update subscriptions failed");
-            if (XamlRoot is { } root)
-                await ShowAsync(root, T("Operation failed", "操作失败"), Text(e.Message));
-        }
-        finally
-        {
-            _updatingSubscriptions = false;
-            if (executed)
-            {
-                RefreshCategories();
-            }
-            else
-            {
-                _updateAll.IsEnabled = Global.Settings.Subscription.Any(s => s.Enable);
-                if (_updateSelected != null)
-                    _updateSelected.IsEnabled = SelectedCategory?.Subscription?.Enable ?? false;
-            }
-        }
-    }
-
-    private async Task<Server?> SelectProxyNodeAsync()
-    {
-        if (Global.Settings.Server.Count == 0)
-            throw new InvalidOperationException(T("No nodes available to use as proxy.", "没有可用作代理的节点。"));
-
-        if (XamlRoot is not { } root)
-            return null;
-
-        var nodes = Global.Settings.Server
-            .OrderBy(server => DelayStatus.IsValid(server.Delay) ? server.Delay : int.MaxValue)
-            .ToArray();
-        var preferred = (_nodes.SelectedItem as ListViewItem)?.Tag as Server
-            ?? (Session.Current.CurrentScene is { } scene ? SceneService.FindServer(scene) : null);
-        var index = Math.Max(0, Array.FindIndex(nodes, s => s == preferred));
-        var label = T("Select proxy node", "选择代理节点");
-        var selector = new ComboBox
-        {
-            HorizontalAlignment = HorizontalAlignment.Stretch,
-            ItemsSource = nodes.Select(server => new NodeOption(server)).ToArray(),
-            ItemTemplate = Resource<DataTemplate>("NetchWizardNodeTemplate"),
-            SelectedIndex = index,
-            IsTextSearchEnabled = true
-        };
-        Microsoft.UI.Xaml.Automation.AutomationProperties.SetName(selector, label);
-        var confirmed = await ShowAsync(root, label,
-            Stack(Caption(T("Select a node to use as a temporary proxy for updating subscriptions.", "选择一个节点作为临时代理以更新订阅。")), selector),
-            T("Update", "更新"));
-        return confirmed && selector.SelectedItem is NodeOption option ? option.Server : null;
-    }
+    private Task UpdateSubscriptionsAsync(Subscription? single, bool useProxy) =>
+        SubscriptionUpdates.StartAsync(single == null ? Global.Settings.Subscription : [single],
+            useProxy, _nodes.SelectedItem as Server);
 }

@@ -12,7 +12,6 @@ public partial class App : Application
     private static bool _closeHintShown;
     private static WelcomeWindow? _wizard;
     private DispatcherQueueTimer? _updateTimer;
-    private bool _updatingSubscriptions;
 
     public App()
     {
@@ -81,22 +80,12 @@ public partial class App : Application
         await Downloads.CheckIfDueAsync(probes);
     }
 
-    private async Task UpdateSubscriptionsAsync(bool all)
+    private static Task UpdateSubscriptionsAsync(bool all)
     {
-        if (IsExiting || _updatingSubscriptions)
-            return;
-        _updatingSubscriptions = true;
-        try
-        {
-            var due = Global.Settings.Subscription.Where(s => s.Enable && (all || s.UpdateIntervalHours > 0 &&
-                (s.LastChecked == null || DateTimeOffset.UtcNow - s.LastChecked.Value >= TimeSpan.FromHours(s.UpdateIntervalHours)))).ToArray();
-            foreach (var item in due)
-                await SubscriptionUtil.UpdateServerAsync(item, cancellationToken: ExitToken);
-            if (!IsExiting && due.Length > 0)
-                await Configuration.SaveAsync();
-        }
-        catch (OperationCanceledException) when (IsExiting) { }
-        finally { _updatingSubscriptions = false; }
+        var now = DateTimeOffset.UtcNow;
+        return SubscriptionUpdates.StartAsync(Global.Settings.Subscription.Where(s => all ||
+            s.UpdateIntervalHours > 0 && (s.LastChecked == null ||
+                now - s.LastChecked.Value >= TimeSpan.FromHours(s.UpdateIntervalHours))));
     }
 
     public static void OpenWizard()

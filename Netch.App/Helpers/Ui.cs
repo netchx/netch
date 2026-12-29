@@ -277,35 +277,15 @@ internal static class Ui
         Padding = new Thickness(0, 0, ScrollBarGutter, 0)
     };
 
-    public static ListViewItem Category(string name, string? detail = null, string? count = null, string? detailStyle = null, string? detailGlyph = null)
+    public static ListViewItem Category(string name, string? count = null, TextBlock? countLabel = null, UIElement? status = null)
     {
         var header = Text(name, strong: true);
-        var top = count == null ? (UIElement)header : Split(header, Caption(count));
-        UIElement? detailElement = null;
-        if (detail != null)
-        {
-            var caption = Caption(detail);
-            if (detailStyle != null)
-                caption.Style = Resource<Style>(detailStyle);
-            if (detailGlyph != null)
-            {
-                var icon = GlyphIcon(detailGlyph, 11, caption.Foreground);
-                icon.VerticalAlignment = VerticalAlignment.Center;
-                detailElement = new StackPanel
-                {
-                    Orientation = Orientation.Horizontal,
-                    Spacing = 4,
-                    Children = { icon, caption }
-                };
-            }
-            else
-            {
-                detailElement = caption;
-            }
-        }
+        if (count != null)
+            countLabel = Caption(count);
+        var top = countLabel == null ? (UIElement)header : Split(header, countLabel);
         var item = new ListViewItem
         {
-            Content = detailElement == null ? top : new StackPanel { Spacing = 1, Children = { top, detailElement } },
+            Content = status == null ? top : new StackPanel { Spacing = 1, Children = { top, status } },
             HorizontalContentAlignment = HorizontalAlignment.Stretch
         };
         AutomationProperties.SetName(item, name);

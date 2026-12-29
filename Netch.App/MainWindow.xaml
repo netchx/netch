@@ -15,21 +15,37 @@
             <RowDefinition Height="*" />
         </Grid.RowDefinitions>
 
-        <StackPanel
-            x:Name="AppTitleBar"
-            Padding="12,0,0,0"
-            Orientation="Horizontal"
-            Spacing="8">
-            <Image
-                Width="16"
-                Height="16"
-                VerticalAlignment="Center"
-                Source="ms-appx:///Assets/Netch.png" />
-            <TextBlock
-                VerticalAlignment="Center"
-                Style="{StaticResource CaptionTextBlockStyle}"
-                Text="Netch" />
-        </StackPanel>
+        <Grid>
+            <Grid.ColumnDefinitions>
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="Auto" />
+                <ColumnDefinition Width="*" />
+            </Grid.ColumnDefinitions>
+            <StackPanel
+                Padding="12,0,0,0"
+                Orientation="Horizontal"
+                Spacing="8">
+                <Image
+                    Width="16"
+                    Height="16"
+                    VerticalAlignment="Center"
+                    Source="ms-appx:///Assets/Netch.png" />
+                <TextBlock
+                    VerticalAlignment="Center"
+                    Style="{StaticResource CaptionTextBlockStyle}"
+                    Text="Netch" />
+            </StackPanel>
+            <Button x:Name="SubscriptionStatus" Grid.Column="1" Margin="12,0,0,0"
+                    Padding="9,3" MinHeight="28" VerticalAlignment="Center" Visibility="Collapsed">
+                <Button.Flyout>
+                    <Flyout x:Name="SubscriptionFlyout" Placement="BottomEdgeAlignedLeft">
+                        <StackPanel x:Name="SubscriptionDetails" Width="304" Spacing="10" />
+                    </Flyout>
+                </Button.Flyout>
+            </Button>
+            <!-- Keep the interactive button outside the draggable region. -->
+            <Grid x:Name="AppTitleBar" Grid.Column="2" Background="Transparent" />
+        </Grid>
 
         <NavigationView
             x:Name="NavView"

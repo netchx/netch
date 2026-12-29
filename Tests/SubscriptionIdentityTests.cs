@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Collections.ObjectModel;
 using System.Linq;
 using System.Net;
 using System.Net.Sockets;
@@ -57,6 +58,98 @@ public sealed class SubscriptionIdentityTests
     }
 
     private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    [TestMethod]
+    public Task BatchReportsProgressOncePerItemAndRetriesOnlyCurrentFailures() =>
+        WithSubscriptionAsync(async (listener, sub, old) =>
+        {
+            var failed = new Subscription { Link = sub.Link + "failed", Remark = "Backup" };
+            var removed = new Subscription { Link = sub.Link + "removed", Remark = "Removed" };
+            Netch.Global.Settings.Subscription.Add(failed);
+            var batch = new SubscriptionBatch([sub, failed, sub, removed, new Subscription { Enable = false }], false);
+            var states = new List<(int, RefreshState)>();
+            var notifications = 0;
+            void Notify(string text, bool info) => notifications++;
+            AppEvents.NotificationRequested += Notify;
+            try
+            {
+                var work = batch.RunAsync(null, entry => states.Add((batch.Completed, entry.State)), CancellationToken.None);
+                var first = await listener.GetContextAsync().WaitAsync(Timeout);
+                first.Response.Close(Encoding.UTF8.GetBytes("socks5://n0.example:1080#New"), false);
+                var second = await listener.GetContextAsync().WaitAsync(Timeout);
+                second.Response.StatusCode = 503;
+                second.Response.Close();
+                await work.WaitAsync(Timeout);
+                Assert.AreEqual(0, notifications);
+                Assert.AreEqual(3, batch.Completed);
+                Assert.AreEqual(1, batch.Failed);
+                Assert.AreEqual(1, batch.Updated);
+                Assert.AreEqual("HTTP 503", batch.Items[1].Error);
+                Assert.AreSame(failed, batch.Items.Single(i => i.CanRetry).Subscription);
+                failed.Link += "changed";
+                Assert.IsFalse(batch.Items[1].CanRetry);
+                CollectionAssert.AreEqual(new[] { (0, RefreshState.Updating), (1, RefreshState.Updated),
+                    (1, RefreshState.Updating), (2, RefreshState.Failed), (2, RefreshState.Updating),
+                    (3, RefreshState.Skipped) }, states);
+            }
+            finally { AppEvents.NotificationRequested -= Notify; }
+        });
+
+    [TestMethod]
+    public Task MetadataOnlyRefreshKeepsLiveNodesAndTheirLatency() =>
+        WithSubscriptionAsync(async (listener, sub, old) =>
+        {
+            async Task<bool> Update(string name, int total)
+            {
+                var batch = new SubscriptionBatch([sub], false);
+                var task = batch.RunAsync(null, _ => { }, CancellationToken.None);
+                var ctx = await listener.GetContextAsync().WaitAsync(Timeout);
+                ctx.Response.AddHeader("subscription-userinfo", $"upload=0; download=0; total={total}");
+                ctx.Response.Close(Encoding.UTF8.GetBytes($"socks5://n0.example:1080#A\nsocks5://n1.example:1080#{name}"), false);
+                await task.WaitAsync(Timeout);
+                Assert.AreEqual(1, batch.Updated);
+                return batch.Items.Single().NodesChanged;
+            }
+            var nodes = Netch.Global.Settings.Server;
+            Assert.IsTrue(await Update("B", 40));
+            var a = nodes[0];
+            var b = nodes[1];
+            a.SetDelay(31);
+            Assert.IsFalse(await Update("B", 20));
+            Assert.AreEqual(20UL, sub.TrafficRemaining);
+            Assert.AreSame(a, nodes[0]);
+            Assert.AreSame(b, nodes[1]);
+            Assert.AreEqual(31, nodes[0].Delay);
+            Assert.IsTrue(await Update("C", 10));
+            Assert.AreSame(a, nodes[0]);
+            Assert.AreNotSame(b, nodes[1]);
+            Assert.AreEqual(b.Id, nodes[1].Id);
+            Assert.AreEqual("C", nodes[1].Remarks);
+        });
+
+    [TestMethod]
+    public void ReconcileDoesNotResetTheListOrReplaceUnchangedRows()
+    {
+        var nodes = Enumerable.Range(0, 2000).Select(i => new SocksServer($"n{i}.example", 1080)).ToArray();
+        var rows = new ObservableCollection<Server>(nodes);
+        var changes = 0;
+        rows.CollectionChanged += (_, e) =>
+        {
+            Assert.AreNotEqual(System.Collections.Specialized.NotifyCollectionChangedAction.Reset, e.Action);
+            changes++;
+        };
+        NodeSortHelper.Reconcile(rows, nodes);
+        Assert.AreEqual(0, changes);
+        var replacement = new SocksServer("changed.example", 443) { Id = nodes[13].Id };
+        var expected = nodes.Cast<Server>().ToList();
+        expected[13] = replacement;
+        expected.RemoveAt(20);
+        expected.Insert(24, new SocksServer("added.example", 1080));
+        (expected[0], expected[1]) = (expected[1], expected[0]);
+        NodeSortHelper.Reconcile(rows, expected);
+        CollectionAssert.AreEqual(expected, rows);
+        Assert.AreEqual(4, changes);
+    }
 
     [TestMethod]
     public Task CancelPendingAndQueuedRefreshWithoutRecordingFailure() =>
