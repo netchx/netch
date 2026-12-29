@@ -62,7 +62,7 @@ public class CoreConfigAndValidation
 
         node.Network = "xhttp";
         var xray = V2rayConfigUtils.GenerateClientConfig(node, "127.0.0.1", 19081, dialAddress).outbounds[0];
-        Assert.AreEqual(dialAddress, xray.settings.vnext[0].address);
+        Assert.AreEqual(dialAddress, xray.settings.address);
         Assert.AreEqual(domain, xray.streamSettings.tlsSettings.serverName);
         Assert.AreEqual(domain, xray.streamSettings.xhttpSettings.host);
         Assert.AreEqual(domain, node.Address);
@@ -86,7 +86,7 @@ public class CoreConfigAndValidation
         };
         var dialAddress = security == "none" ? "fd00::1" : "2001:db8::1";
         var outbound = V2rayConfigUtils.GenerateClientConfig(node, "127.0.0.1", 19081, dialAddress).outbounds[0];
-        Assert.AreEqual(dialAddress, outbound.settings.vnext[0].address);
+        Assert.AreEqual(dialAddress, outbound.settings.address);
         var stream = outbound.streamSettings;
         if (security != "none")
             Assert.AreEqual(sni, (stream.tlsSettings ?? stream.realitySettings).serverName);
@@ -580,7 +580,7 @@ public class CoreConfigAndValidation
             StreamSecurity = "reality", PublicKey = "pub", ShortId = "ab", SpiderX = "/sp", Mldsa65Verify = "pq",
             ProtoExtra = { Flow = "xtls-rprx-vision", VlessEncryption = "mlkem768x25519plus.native.0rtt.s" }
         }, "127.0.0.1", 19081);
-        var xrUser = xrayReality.outbounds[0].settings.vnext[0].users[0];
+        var xrUser = xrayReality.outbounds[0].settings;
         Assert.AreEqual("mlkem768x25519plus.native.0rtt.s", xrUser.encryption);
         Assert.AreEqual("xtls-rprx-vision", xrUser.flow);
         Assert.AreEqual("/sp", xrayReality.outbounds[0].streamSettings.realitySettings.spiderX);
@@ -812,7 +812,13 @@ public class CoreConfigAndValidation
                 var xrayServers = new Server[]
                 {
                     new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "xhttp", HeaderType = "packet-up", Extra = """{"xPaddingBytes":"100-200"}""", StreamSecurity = "tls", EchConfigList = "ech-test", EchForceQuery = "full" },
-                    new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "reality", PublicKey = "6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ShortId = "ab", SpiderX = "/sp" }
+                    new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "reality", PublicKey = "6AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", ShortId = "ab", SpiderX = "/sp" },
+                    new VLESSServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "tcp", StreamSecurity = "tls", MuxEnabled = true },
+                    new VMessServer { Address = "127.0.0.1", Port = 443, Password = Uuid, Network = "tcp", MuxEnabled = true, ProtoExtra = { VmessSecurity = "auto" } },
+                    new SocksServer { Address = "127.0.0.1", Port = 1080, Username = "u", Password = "p" },
+                    new HttpServer { Address = "127.0.0.1", Port = 8080, Username = "u", Password = "p" },
+                    new ShadowsocksServer { Address = "127.0.0.1", Port = 443, Password = "pw", ProtoExtra = { SsMethod = "aes-128-gcm" } },
+                    new TrojanServer { Address = "127.0.0.1", Port = 443, Password = "pw", StreamSecurity = "tls" }
                 };
                 for (var i = 0; i < xrayServers.Length; i++)
                 {
@@ -1165,12 +1171,12 @@ public class CoreConfigAndValidation
             Assert.IsNotNull(InvokeMihomoBuild(xhttpInherited));
             xhttpInherited.Extra = "{\"noGRPCHeader\":true}";
             Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(xhttpInherited));
-            Assert.IsFalse(V2rayConfigUtils.GenerateClientConfig(xhttpInherited, "127.0.0.1", 19081).outbounds[0].mux.enabled);
+            Assert.IsNull(V2rayConfigUtils.GenerateClientConfig(xhttpInherited, "127.0.0.1", 19081).outbounds[0].settings.multiplex);
 
             var xhttpExplicit = new VLESSServer { Address = "h", Port = 443, Password = Uuid, Network = "xhttp", StreamSecurity = "tls", MuxEnabled = true };
             Assert.AreEqual(CoreKind.Xray, CoreSelector.SelectCore(xhttpExplicit));
             Assert.IsNull(ServerValidator.Validate(xhttpExplicit));
-            Assert.IsFalse(V2rayConfigUtils.GenerateClientConfig(xhttpExplicit, "127.0.0.1", 19081).outbounds[0].mux.enabled);
+            Assert.IsNull(V2rayConfigUtils.GenerateClientConfig(xhttpExplicit, "127.0.0.1", 19081).outbounds[0].settings.multiplex);
 
             var customXray = new CustomCore
             {
@@ -1190,7 +1196,7 @@ public class CoreConfigAndValidation
                 ProtoExtra = { CustomCoreId = customXray.Id }
             };
             Assert.IsNull(ServerValidator.Validate(tcpCustomXrayInherited));
-            Assert.IsTrue(V2rayConfigUtils.GenerateClientConfig(tcpCustomXrayInherited, "127.0.0.1", 19081).outbounds[0].mux.enabled);
+            Assert.IsTrue(V2rayConfigUtils.GenerateClientConfig(tcpCustomXrayInherited, "127.0.0.1", 19081).outbounds[0].settings.multiplex.xudpMaxInnerConns > 0);
 
             var tcpCustomXray = new VLESSServer
             {
@@ -1202,7 +1208,7 @@ public class CoreConfigAndValidation
                 ProtoExtra = { CustomCoreId = customXray.Id }
             };
             Assert.IsNull(ServerValidator.Validate(tcpCustomXray));
-            Assert.IsTrue(V2rayConfigUtils.GenerateClientConfig(tcpCustomXray, "127.0.0.1", 19081).outbounds[0].mux.enabled);
+            Assert.IsTrue(V2rayConfigUtils.GenerateClientConfig(tcpCustomXray, "127.0.0.1", 19081).outbounds[0].settings.multiplex.xudpMaxInnerConns > 0);
         }
         finally
         {

@@ -369,7 +369,7 @@ public class DelayTest
             StreamSecurity = "tls"
         };
         var xrayXhttpTls = V2rayConfigUtils.GenerateOutbound(xhttpTlsNode, "n0", "1.2.3.4");
-        Assert.AreEqual("1.2.3.4", xrayXhttpTls.settings.vnext![0].address);
+        Assert.AreEqual("1.2.3.4", xrayXhttpTls.settings.address);
         Assert.AreEqual("xhttp.example", xrayXhttpTls.streamSettings.tlsSettings!.serverName);
         Assert.AreEqual("xhttp.example", xrayXhttpTls.streamSettings.xhttpSettings!.host);
 
@@ -383,7 +383,7 @@ public class DelayTest
                 StreamSecurity = "reality",
                 PublicKey = "pub"
             }, "n1", "2.2.2.2");
-        Assert.AreEqual("2.2.2.2", xrayReality.settings.vnext![0].address);
+        Assert.AreEqual("2.2.2.2", xrayReality.settings.address);
         Assert.AreEqual("real.example", xrayReality.streamSettings.realitySettings!.serverName);
 
         var vmess = new VMessServer
@@ -396,7 +396,7 @@ public class DelayTest
             ProtoExtra = { VmessSecurity = "auto" }
         };
         var xrayVmess = V2rayConfigUtils.GenerateOutbound(vmess, "n2", "3.3.3.3");
-        Assert.AreEqual("zero", xrayVmess.settings.vnext![0].users[0].security);
+        Assert.AreEqual("zero", xrayVmess.settings.security);
         Assert.AreEqual("auto", vmess.ProtoExtra.VmessSecurity, "GenerateOutbound must not mutate Server model");
 
         var batchCfg = V2rayConfigUtils.GenerateBatchProbeConfig([("n0", xhttpTlsNode, xrayXhttpTls)], 19090, "sec");

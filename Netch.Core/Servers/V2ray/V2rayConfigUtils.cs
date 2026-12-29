@@ -101,132 +101,53 @@ public static class V2rayConfigUtils
             settings = new Outboundsettings4Ray(),
         };
 
-        var muxEnabled = server.MuxEnabled ?? Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled;
-        GenOutboundMux(outbound);
+        var settings = outbound.settings;
+        settings.address = dialAddress;
+        settings.port = server.Port;
         switch (server)
         {
-            case SocksServer socks:
-            case HttpServer http:
+            case SocksServer or HttpServer:
+                outbound.protocol = server is SocksServer ? "socks" : "http";
+                if (server is SocksServer socks ? socks.Auth() : ((HttpServer)server).Auth())
                 {
-                    outbound.protocol = server is SocksServer ? "socks" : "http";
-                    var authServer = server as dynamic;
-                    outbound.settings.servers = [
-                        new ServersItem4Ray
-                        {
-                            address = dialAddress,
-                            port = server.Port,
-                            users = authServer.Auth() ? [
-                            new SocksUsersItem4Ray
-                            {
-                                    user = server.Username,
-                                    pass = server.Password,
-                                    level = 1
-                            }]: null
-                        }
-                    ];
-                    if (server is HttpServer && server.ProtoExtra.HttpHeaders.IsNotEmpty())
-                        outbound.settings.headers = ProxyHeaders.Parse(server.ProtoExtra.HttpHeaders)
-                            .ToDictionary(pair => pair.Key, pair => pair.Value.Single());
-                    //没有mux选项，强制关闭
-                    GenOutboundMux(outbound);
-                    break;
+                    settings.user = server.Username;
+                    settings.pass = server.Password;
+                    settings.level = 1;
                 }
+                if (server is HttpServer && server.ProtoExtra.HttpHeaders.IsNotEmpty())
+                    settings.headers = ProxyHeaders.Parse(server.ProtoExtra.HttpHeaders)
+                        .ToDictionary(pair => pair.Key, pair => pair.Value.Single());
+                break;
             case VLESSServer vless:
-                {
-                    outbound.protocol = "vless";
-                    outbound.settings.vnext = [
-
-                        new VnextItem4Ray
-                        {
-                            address = dialAddress,
-                            port = server.Port,
-                            users =[
-                                new UsersItem4Ray
-                                {
-                                    id = vless.Password,
-                                    encryption = string.IsNullOrWhiteSpace(vless.ProtoExtra.VlessEncryption) ? Constants.None : vless.ProtoExtra.VlessEncryption
-                                }
-                            ]
-                        }
-                    ];
-
-                    if (!string.IsNullOrWhiteSpace(vless.ProtoExtra.Flow))
-                    {
-                        outbound.settings.vnext[0].users[0].flow = vless.ProtoExtra.Flow;
-                    }
-
-                    GenOutboundMux(outbound, false, muxEnabled);
-                    break;
-                }
+                outbound.protocol = "vless";
+                settings.id = vless.Password;
+                settings.encryption = string.IsNullOrWhiteSpace(vless.ProtoExtra.VlessEncryption)
+                    ? Constants.None : vless.ProtoExtra.VlessEncryption;
+                if (!string.IsNullOrWhiteSpace(vless.ProtoExtra.Flow))
+                    settings.flow = vless.ProtoExtra.Flow;
+                break;
             case VMessServer vmess:
-                {
-                    outbound.protocol = "vmess";
-                    var vmessSecurity = vmess.ProtoExtra.VmessSecurity;
-                    if (vmessSecurity == "auto" && vmess.StreamSecurity is Constants.StreamSecurity or Constants.StreamSecurityReality &&
-                        !Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure)
-                    {
-                        vmessSecurity = "zero";
-                    }
-                    outbound.settings.vnext = [
-                        new VnextItem4Ray
-                        {
-                            address = dialAddress,
-                            port = server.Port,
-                            users = [
-                                new UsersItem4Ray()
-                                {
-                                    id = vmess.Password,
-                                    alterId = vmess.ProtoExtra.AlterId??0,
-                                    security = vmessSecurity
-                                }
-                            ]
-                        }
-                    ];
-
-                    GenOutboundMux(outbound, muxEnabled, muxEnabled);
-                    break;
-                }
+                outbound.protocol = "vmess";
+                settings.id = vmess.Password;
+                settings.security = vmess.ProtoExtra.VmessSecurity;
+                if (settings.security == "auto" && vmess.StreamSecurity is Constants.StreamSecurity or Constants.StreamSecurityReality &&
+                    !Global.Settings.V2RayConfig.CoreBasicItem.DefAllowInsecure)
+                    settings.security = "zero";
+                break;
             case ShadowsocksServer ss:
                 outbound.protocol = "shadowsocks";
-                outbound.settings.servers =
-                [
-                    new ServersItem4Ray
-                    {
-                        address = dialAddress,
-                        port = server.Port,
-                        password = ss.Password,
-                        method = ShadowsocksUtil.NormalizeCipherName(ss.ProtoExtra.SsMethod),
-                        ota = false,
-                        level = 1
-                    }
-                ];
-                //没有mux选项，强制关闭
-                GenOutboundMux(outbound);
+                settings.password = ss.Password;
+                settings.method = ShadowsocksUtil.NormalizeCipherName(ss.ProtoExtra.SsMethod);
+                settings.level = 1;
                 break;
             case TrojanServer trojan:
                 outbound.protocol = "trojan";
-                outbound.settings.servers = [
-
-                    new ServersItem4Ray() // I'm not serious
-                    {
-                        address = dialAddress,
-                        port = server.Port,
-                        password = trojan.Password,
-                        ota = false,
-                        level = 1
-                    }
-                ];
-
-                if (!string.IsNullOrWhiteSpace(trojan.ProtoExtra.Flow))
-                {
-                    outbound.settings.servers[0].flow = trojan.ProtoExtra.Flow;
-                }
-
-                //没有mux选项，强制关闭
-                GenOutboundMux(outbound);
+                settings.password = trojan.Password;
+                settings.level = 1;
                 break;
             case WireGuardServer wg:
                 outbound.protocol = "wireguard";
+                settings.port = null;
                 var address = dialAddress;
                 if (Utils.Utils.IsIpv6(address))
                 {
@@ -250,20 +171,16 @@ public static class V2rayConfigUtils
                 break;
             case Hysteria2Server hysteria2Server:
                 outbound.protocol = "hysteria";
-                outbound.settings.address = dialAddress;
-                outbound.settings.port = server.Port;
                 outbound.settings.version = 2;
                 break;
             case MASQUEServer masque:
                 outbound.protocol = "masque";
-                outbound.settings.address = dialAddress;
-                outbound.settings.port = server.Port;
                 break;
             default:
                 throw new MessageException(i18N.TranslateFormat("Xray does not support node type {0}.", server.ConfigType));
         }
 
-        outbound.streamSettings = GenBoundStreamSettings(server, outbound, !string.IsNullOrWhiteSpace(serverAddress), xhttp?.Extra);
+        outbound.streamSettings = GenBoundStreamSettings(server, !string.IsNullOrWhiteSpace(serverAddress), xhttp?.Extra);
         if (server.ProtoExtra.TcpFastOpen == true || server.ProtoExtra.MultiPathTcp == true)
         {
             outbound.streamSettings.sockopt ??= new Sockopt4Ray();
@@ -271,10 +188,14 @@ public static class V2rayConfigUtils
             outbound.streamSettings.sockopt.tcpMptcp = server.ProtoExtra.MultiPathTcp;
         }
 
+        if (server is VMessServer && outbound.streamSettings.network != "xhttp" &&
+            (server.MuxEnabled ?? Global.Settings.V2RayConfig.CoreBasicItem.MuxEnabled))
+            GenOutboundMux(outbound, server is VLESSServer);
+
         return outbound;
     }
 
-    private static StreamSettings4Ray GenBoundStreamSettings(Server server, Outbounds4Ray outbound,
+    private static StreamSettings4Ray GenBoundStreamSettings(Server server,
         bool preserveDomainFromAddress, JsonElement? xhttpExtra)
     {
         if (server.EchEnabled && string.IsNullOrWhiteSpace(server.EchConfigList))
@@ -486,7 +407,6 @@ public static class V2rayConfigUtils
                     }
 
                     streamSettings.xhttpSettings = xhttpSettings;
-                    GenOutboundMux(outbound);
 
                     break;
                 case nameof(ETransport.grpc):
@@ -626,29 +546,23 @@ public static class V2rayConfigUtils
         return inbound;
     }
 
-    private static void GenOutboundMux(Outbounds4Ray outbound, bool enabledTCP = false, bool enabledUDP = false)
+    private static void GenOutboundMux(Outbounds4Ray outbound, bool udpOnly)
     {
-        try
+        var options = Global.Settings.V2RayConfig.Mux4RayItem;
+        // Xray 26.12 uses zero to disable a pool. VLESS only multiplexes UDP.
+        outbound.settings.multiplex = new Multiplex4Ray
         {
-            outbound.mux = new Mux4Ray();
-            outbound.mux.enabled = false;
-            outbound.mux.concurrency = -1;
-
-            if (enabledTCP)
-            {
-                outbound.mux.enabled = true;
-                outbound.mux.concurrency = Global.Settings.V2RayConfig.Mux4RayItem.Concurrency;
-            }
-            else if (enabledUDP)
-            {
-                outbound.mux.enabled = true;
-                outbound.mux.xudpConcurrency = Global.Settings.V2RayConfig.Mux4RayItem.XudpConcurrency;
-                outbound.mux.xudpProxyUDP443 = Global.Settings.V2RayConfig.Mux4RayItem.XudpProxyUDP443;
-            }
-        }
-        catch (Exception ex)
+            maxInnerConns = udpOnly ? 0 : Math.Max(0, options.Concurrency ?? 8),
+            xudpMaxInnerConns = udpOnly ? Math.Max(0, options.XudpConcurrency ?? 16) : 0,
+            xudpProxyUDP443 = udpOnly ? options.XudpProxyUDP443 : null
+        };
+        // Previously installed Xray 26.11 only reads the top-level mux object.
+        outbound.mux = new Mux4Ray
         {
-            Log.Error(ex.ToString());
-        }
+            enabled = true,
+            concurrency = udpOnly ? -1 : options.Concurrency,
+            xudpConcurrency = udpOnly ? options.XudpConcurrency : null,
+            xudpProxyUDP443 = udpOnly ? options.XudpProxyUDP443 : null
+        };
     }
 }

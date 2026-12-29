@@ -118,8 +118,8 @@ public sealed class ProxyHeaderImportTests
             var node = ShareLink.ParseText(text).Single();
             var xr = V2rayConfigUtils.GenerateOutbound(node).settings;
             Assert.AreEqual("value {literal}", xr.headers["X-Key"]);
-            Assert.AreEqual("a", xr.servers.Single().users.Single().user);
-            Assert.AreEqual("b", xr.servers.Single().users.Single().pass);
+            Assert.AreEqual("a", xr.user);
+            Assert.AreEqual("b", xr.pass);
         }
         var legacy = new HttpServer("proxy.example", 8080) { ProtoExtra = { HttpHeaders = "X-A: one;X-B: two|X-C: three" } };
         Assert.HasCount(3, V2rayConfigUtils.GenerateOutbound(legacy).settings.headers);

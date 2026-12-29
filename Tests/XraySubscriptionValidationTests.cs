@@ -27,7 +27,7 @@ public sealed class XraySubscriptionValidationTests
                          ("CHACHA20-POLY1305", "chacha20-ietf-poly1305"), ("XChaCha20-poly1305", "xchacha20-ietf-poly1305") })
             {
                 var node = ShareLink.ParseText(Ss(source)).Single();
-                Assert.AreEqual(expected, V2rayConfigUtils.GenerateOutbound(node).settings.servers.Single().method);
+                Assert.AreEqual(expected, V2rayConfigUtils.GenerateOutbound(node).settings.method);
             }
             foreach (var link in new[] { Ss("aes-128-ctr"), Ss("none"), Ss("plain"),
                          Ss("aes-128-gcm") + "?plugin=obfs-local%3Bobfs%3Dtls%3Bobfs-host%3Dcdn.example",
@@ -110,6 +110,6 @@ public sealed class XraySubscriptionValidationTests
     public void MissingVmessStreamSecurityDoesNotRequestZero()
     {
         var vmess = new VMessServer { Address = "h.example", Port = 443, Password = Uuid, ProtoExtra = { VmessSecurity = "auto" } };
-        Assert.AreEqual("auto", V2rayConfigUtils.GenerateOutbound(vmess).settings.vnext.Single().users.Single().security);
+        Assert.AreEqual("auto", V2rayConfigUtils.GenerateOutbound(vmess).settings.security);
     }
 }

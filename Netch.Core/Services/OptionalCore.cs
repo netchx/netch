@@ -8,10 +8,10 @@ namespace Netch.Services;
 // First use must work without a release lookup, including when GitHub API access is limited.
 public sealed record OptionalCore(string Name, string Version, string Sha256)
 {
-    public static readonly OptionalCore Xray = new("Xray-core", "26.11.9",
-        "1262522266337b824f07beb8e1375786b437683b3890105469088f8e17e0a69d");
-    public static readonly OptionalCore Singbox = new("sing-box", "1.14.10",
-        "d7511909646e200c4e37ca518755d9c111d890eb41db7314e88c92c5f8005a77");
+    public static readonly OptionalCore Xray = new("Xray-core", "26.12.22",
+        "911102b2e68f91e38c44a54081657c25c586a1f4119a809b68e24c2e382a369d");
+    public static readonly OptionalCore Singbox = new("sing-box", "1.14.12",
+        "9ac21f14aa2b5e7c9f93109959403fcdbce16932af774e134c34f0ee0da89a47");
 
     public static OptionalCore? ForServer(Server server)
     {

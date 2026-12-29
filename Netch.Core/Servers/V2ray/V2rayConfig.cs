@@ -116,14 +116,21 @@ public class Outbounds4Ray
 
     public StreamSettings4Ray streamSettings { get; set; }
 
-    public Mux4Ray mux { get; set; }
+    public Mux4Ray? mux { get; set; }
 }
 
 public class Outboundsettings4Ray
 {
-    public List<VnextItem4Ray>? vnext { get; set; }
-
-    public List<ServersItem4Ray>? servers { get; set; }
+    public string? id { get; set; }
+    public string? encryption { get; set; }
+    public string? flow { get; set; }
+    public string? security { get; set; }
+    public string? method { get; set; }
+    public string? password { get; set; }
+    public string? user { get; set; }
+    public string? pass { get; set; }
+    public int? level { get; set; }
+    public Multiplex4Ray? multiplex { get; set; }
 
     public Dictionary<string, string>? headers { get; set; }
 
@@ -163,43 +170,11 @@ public class WireguardPeer4Ray
     public int? keepAlive { get; set; }
 }
 
-public class VnextItem4Ray
+public class Multiplex4Ray
 {
-    public string address { get; set; }
-
-    public int port { get; set; }
-
-    public List<UsersItem4Ray> users { get; set; }
-}
-
-public class ServersItem4Ray
-{
-    public string email { get; set; }
-
-    public string address { get; set; }
-
-    public string? method { get; set; }
-
-    public bool? ota { get; set; }
-
-    public string? password { get; set; }
-
-    public int port { get; set; }
-
-    public int? level { get; set; }
-
-    public string flow { get; set; }
-
-    public List<SocksUsersItem4Ray> users { get; set; }
-}
-
-public class SocksUsersItem4Ray
-{
-    public string user { get; set; }
-
-    public string pass { get; set; }
-
-    public int? level { get; set; }
+    public int maxInnerConns { get; set; }
+    public int xudpMaxInnerConns { get; set; }
+    public string? xudpProxyUDP443 { get; set; }
 }
 
 public class Mux4Ray
