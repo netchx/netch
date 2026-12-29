@@ -314,8 +314,11 @@ public static class Configuration
         }
     }
 
-    internal static ValueTask<AsyncLock.Releaser> BeginChangeAsync() => _lock.EnterAsync();
+    internal static ValueTask<AsyncLock.Releaser> BeginChangeAsync(CancellationToken cancellationToken = default) =>
+        _lock.EnterAsync(cancellationToken);
 
+    // A UI edit queued behind a refresh must still apply or roll back on the UI thread.
+    [Fody.ConfigureAwait(true)]
     public static async Task ApplyChangeAsync(Action apply, Action restore)
     {
         await using var _ = await BeginChangeAsync();

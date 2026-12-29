@@ -106,11 +106,13 @@ public sealed class NodeImportIssues
     }
 
     /// <summary>Run after group and node core preferences have been applied, before publishing any changes.</summary>
-    public void FilterByCore(List<Server> candidates, Subscription? subscription = null)
+    public void FilterByCore(List<Server> candidates, Subscription? subscription = null,
+        CancellationToken cancellationToken = default)
     {
         var position = 0;
         candidates.RemoveAll(server =>
         {
+            cancellationToken.ThrowIfCancellationRequested();
             var location = _locations[position++];
             try
             {

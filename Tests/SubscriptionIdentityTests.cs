@@ -5,6 +5,7 @@ using System.Net;
 using System.Net.Sockets;
 using System.Text;
 using System.Text.Json;
+using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch.Models;
@@ -19,6 +20,122 @@ namespace Tests;
 public sealed class SubscriptionIdentityTests
 {
     private const string Link = "vless://12345678-1234-4321-b123-123456789abc@node.example:443?security=tls&type=ws&path=/";
+
+    private sealed class RefreshContext(NodeImportIssues issues) : SynchronizationContext
+    {
+        public int? SkippedOnFirstPost { get; private set; }
+
+        public override void Post(SendOrPostCallback callback, object state)
+        {
+            SkippedOnFirstPost ??= issues.Skipped;
+            base.Post(value =>
+            {
+                var previous = Current;
+                SetSynchronizationContext(this);
+                try { callback(value); }
+                finally { SetSynchronizationContext(previous); }
+            }, state);
+        }
+    }
+
+    private static async Task WithSubscriptionAsync(Func<HttpListener, Subscription, Server, Task> run)
+    {
+        using var tcp = new TcpListener(IPAddress.Loopback, 0);
+        tcp.Start();
+        var url = $"http://127.0.0.1:{((IPEndPoint)tcp.LocalEndpoint).Port}/";
+        tcp.Stop();
+        using var listener = new HttpListener();
+        listener.Prefixes.Add(url);
+        listener.Start();
+        var before = Netch.Global.Settings;
+        var sub = new Subscription { Link = url, Remark = "Local" };
+        var old = new SocksServer("n0.example", 1080) { Group = sub.Remark };
+        var settings = new Setting { Subscription = [sub], Server = [old] };
+        Netch.Global.Settings = settings;
+        try { await run(listener, sub, old); }
+        finally { Netch.Global.Settings = before; }
+    }
+
+    private static readonly TimeSpan Timeout = TimeSpan.FromSeconds(10);
+
+    [TestMethod]
+    public Task CancelPendingAndQueuedRefreshWithoutRecordingFailure() =>
+        WithSubscriptionAsync(async (listener, sub, old) =>
+        {
+            var settings = Netch.Global.Settings;
+            using var exit = new CancellationTokenSource();
+            var pending = SubscriptionUtil.UpdateServerAsync(sub, cancellationToken: exit.Token);
+            var slow = await listener.GetContextAsync().WaitAsync(Timeout);
+            using var queued = new CancellationTokenSource();
+            var waiting = SubscriptionUtil.UpdateServerAsync(sub, cancellationToken: queued.Token);
+            queued.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => waiting.WaitAsync(Timeout));
+            Assert.IsFalse(pending.IsCompleted);
+            exit.Cancel();
+            await Assert.ThrowsAsync<OperationCanceledException>(() => pending.WaitAsync(Timeout));
+            slow.Response.Abort();
+            Assert.IsFalse(sub.UpdateFailed);
+            Assert.IsNull(sub.LastChecked);
+            Assert.AreSame(old, settings.Server.Single());
+        });
+
+    [TestMethod]
+    public Task RefreshDiscardsResponseAfterSubscriptionEditOrDeletion() =>
+        WithSubscriptionAsync(async (listener, sub, old) =>
+        {
+            var settings = Netch.Global.Settings;
+            var url = sub.Link;
+            Action[] changes = [() => sub.Enable = false, () => sub.Link += "new",
+                () => sub.Remark = "Moved", () => settings.Subscription.Remove(sub)];
+            foreach (var change in changes)
+            {
+                var refresh = SubscriptionUtil.UpdateServerAsync(sub);
+                var request = await listener.GetContextAsync().WaitAsync(Timeout);
+                change();
+                request.Response.Close(Encoding.UTF8.GetBytes(Link + "new"), false);
+                Assert.AreEqual(0, await refresh.WaitAsync(Timeout));
+                Assert.IsNull(sub.LastChecked);
+                Assert.AreSame(old, settings.Server.Single());
+                sub.Enable = true;
+                sub.Link = url;
+                sub.Remark = "Local";
+            }
+        });
+
+    [TestMethod]
+    public Task LargeRefreshParsesOffUiAndPublishesOnCallerContext() =>
+        WithSubscriptionAsync(async (listener, sub, old) =>
+        {
+            var settings = Netch.Global.Settings;
+            var issues = new NodeImportIssues();
+            var ui = new RefreshContext(issues);
+            var original = SynchronizationContext.Current;
+            Task<int> update;
+            try
+            {
+                SynchronizationContext.SetSynchronizationContext(ui);
+                update = SubscriptionUtil.UpdateCoreAsync(sub, issues: issues);
+            }
+            finally { SynchronizationContext.SetSynchronizationContext(original); }
+
+            var context = await listener.GetContextAsync().WaitAsync(Timeout);
+            var links = Enumerable.Range(0, 2000).Select(i => $"socks5://n{i}.example:1080#Node{i}");
+            var body = string.Join("\n", links.Append("unknown://bad.example:443"));
+            SynchronizationContext publishedOn = null;
+            void Published() => publishedOn = SynchronizationContext.Current;
+            AppEvents.SubscriptionChanged += Published;
+            try
+            {
+                context.Response.Close(Encoding.UTF8.GetBytes(body), false);
+                Assert.AreEqual(2000, await update.WaitAsync(Timeout));
+            }
+            finally { AppEvents.SubscriptionChanged -= Published; }
+            Assert.AreSame(ui, publishedOn);
+            // Even the last line must have been parsed before the UI resumes.
+            Assert.AreEqual(1, ui.SkippedOnFirstPost);
+            Assert.AreEqual(old.Id, settings.Server[0].Id);
+            Assert.IsNotNull(sub.LastUpdated);
+        });
 
     [TestMethod]
     public async Task SharedNetchLinksAndReorderedTwinsCannotStealSceneBindings()

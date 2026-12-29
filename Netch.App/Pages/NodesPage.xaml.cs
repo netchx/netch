@@ -649,9 +649,10 @@ public sealed partial class NodesPage : Page
         if (XamlRoot is null || !await ConfirmDeleteGroupAsync(sub.Remark, groupNodes, isSubscription: true))
             return;
 
-        Global.Settings.Subscription.Remove(sub);
-        foreach (var node in groupNodes)
-            Global.Settings.Server.Remove(node);
+        // An automatic refresh can replace the whole group while the dialog is open.
+        if (!Global.Settings.Subscription.Remove(sub))
+            return;
+        Global.Settings.Server.RemoveAll(s => s.IsSub && NodeGroupHelper.GroupEquals(s.Group, sub.Remark));
         await Configuration.SaveAsync();
         RefreshCategories();
     }

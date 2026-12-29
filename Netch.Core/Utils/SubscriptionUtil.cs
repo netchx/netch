@@ -15,30 +15,34 @@ public static class SubscriptionUtil
         return Task.WhenAll(Global.Settings.Subscription.Select(item => UpdateServerAsync(item, proxyServer)));
     }
 
-    public static Task<int> UpdateServerAsync(Subscription item, string? proxyServer = null) =>
-        UpdateCoreAsync(item, proxyServer);
+    public static Task<int> UpdateServerAsync(Subscription item, string? proxyServer = null,
+        CancellationToken cancellationToken = default) =>
+        UpdateCoreAsync(item, proxyServer, cancellationToken: cancellationToken);
 
     public static Task<int> ImportAsync(Subscription item, string? proposedUserAgent, bool addOnSuccess,
         Func<IReadOnlyList<Server>, Task>? prepareNew = null, NodeImportIssues? issues = null) =>
         UpdateCoreAsync(item, proposedUserAgent: proposedUserAgent, addOnSuccess: addOnSuccess,
             prepareNew: prepareNew, persist: Configuration.WriteSettingsAsync, issues: issues);
 
+    // Override the assembly default so UI callbacks and publication stay on the caller.
+    [Fody.ConfigureAwait(true)]
     internal static async Task<int> UpdateCoreAsync(Subscription item, string? proxyServer = null,
         string? proposedUserAgent = null, bool addOnSuccess = false,
         Func<IReadOnlyList<Server>, Task>? prepareNew = null, Func<Setting, Task>? persist = null,
-        NodeImportIssues? issues = null)
+        NodeImportIssues? issues = null, CancellationToken cancellationToken = default)
     {
         var link = item.Link;
         var originalAgent = item.UserAgent;
+        var group = item.Remark;
         // A new, unpublished draft may wait for the user's core selection. It does not
         // compete with refreshes. The configuration lock still serializes URL and group checks.
-        using var update = addOnSuccess ? null : await UpdateLock.EnterAsync();
+        using var update = addOnSuccess ? null : await UpdateLock.EnterAsync(cancellationToken);
         var requestedAgent = proposedUserAgent ?? originalAgent;
         var userAgent = SubscriptionUserAgents.Resolve(requestedAgent, Global.Settings.SubscriptionUserAgent);
         var checkedAt = DateTimeOffset.UtcNow;
         issues ??= new NodeImportIssues();
         var readingNodes = true;
-        bool IsCurrent() => item.Enable && item.Link == link && item.UserAgent == originalAgent &&
+        bool IsCurrent() => item.Enable && item.Remark == group && item.Link == link && item.UserAgent == originalAgent &&
             userAgent == SubscriptionUserAgents.Resolve(requestedAgent, Global.Settings.SubscriptionUserAgent) &&
             (addOnSuccess ? !Global.Settings.Subscription.Any(s => s.Link == link) : Global.Settings.Subscription.Contains(item));
         try
@@ -46,20 +50,25 @@ public static class SubscriptionUtil
             if (!IsCurrent())
                 return 0;
 
-            var (servers, metadata) = await LoadCandidatesAsync(link, userAgent, proxyServer, issues);
+            // Only the network request and document parsing run here. Resume on the caller's
+            // context for the wizard and for access to the live subscription and node lists.
+            var (servers, metadata) = await Task.Run(
+                () => LoadCandidatesAsync(link, userAgent, proxyServer, issues, cancellationToken), cancellationToken);
+            cancellationToken.ThrowIfCancellationRequested();
             if (addOnSuccess && prepareNew != null && IsCurrent())
                 await prepareNew(servers);
 
-            var group = item.Remark;
             var (remaining, expiration) = metadata.ReadUsage();
             // Match against current local overrides under the same lock as publishing the result.
-            await using (await Configuration.BeginChangeAsync())
+            await using (await Configuration.BeginChangeAsync(cancellationToken))
             {
-                if (!IsCurrent() || item.Remark != group)
+                if (!IsCurrent())
                     return 0;
                 var settings = Global.Settings;
-                var groupName = PrepareGroup(settings, servers, group, link, metadata, addOnSuccess);
-                issues.FilterByCore(servers, item);
+                var groupName = await PrepareGroupAsync(settings, servers, item, metadata, addOnSuccess, issues, cancellationToken);
+                cancellationToken.ThrowIfCancellationRequested();
+                if (!IsCurrent())
+                    return 0;
                 if (servers.Count == 0)
                     throw new InvalidDataException(issues.Summary);
                 readingNodes = false;
@@ -97,7 +106,7 @@ public static class SubscriptionUtil
                     Apply(snapshot, draft);
                     await persist(snapshot);
                     // A deletion from the Nodes page can be waiting for its own save.
-                    if (!IsCurrent() || item.Remark != group)
+                    if (!IsCurrent())
                         return 0;
                 }
                 Apply(settings, item);
@@ -109,12 +118,17 @@ public static class SubscriptionUtil
             AppEvents.Notify(message);
             return servers.Count;
         }
+        catch (OperationCanceledException) when (cancellationToken.IsCancellationRequested)
+        {
+            throw;
+        }
         catch (Exception e) when (readingNodes || persist == null)
         {
-            await using (await Configuration.BeginChangeAsync())
+            await using (await Configuration.BeginChangeAsync(cancellationToken))
             {
                 if (!IsCurrent())
                     return 0;
+                cancellationToken.ThrowIfCancellationRequested();
                 if (requestedAgent == originalAgent)
                 {
                     item.LastChecked = checkedAt;
@@ -128,15 +142,16 @@ public static class SubscriptionUtil
         }
         finally
         {
-            AppEvents.RaiseSubscriptionChanged();
+            if (!cancellationToken.IsCancellationRequested)
+                AppEvents.RaiseSubscriptionChanged();
         }
     }
 
     private static async Task<(List<Server> Servers, SubscriptionMetadata Metadata)> LoadCandidatesAsync(
-        string link, string userAgent, string? proxyServer, NodeImportIssues issues)
+        string link, string userAgent, string? proxyServer, NodeImportIssues issues, CancellationToken cancellationToken)
     {
         using var client = WebUtil.CreateHttpClient(userAgent: userAgent, proxyServer: proxyServer);
-        using var response = await client.GetAsync(link);
+        using var response = await client.GetAsync(link, cancellationToken);
         response.EnsureSuccessStatusCode();
         if (response.StatusCode == HttpStatusCode.PartialContent)
         {
@@ -144,7 +159,7 @@ public static class SubscriptionUtil
             throw new InvalidDataException(issues.Summary);
         }
         var metadata = new SubscriptionMetadata(response);
-        var servers = ShareLink.ParseCandidates(await response.Content.ReadAsStringAsync(), issues, metadata);
+        var servers = ShareLink.ParseCandidates(await response.Content.ReadAsStringAsync(cancellationToken), issues, metadata);
         if (servers.Count == 0)
             throw new InvalidDataException(issues.Summary.Length > 0 ? issues.Summary :
                 i18N.Translate("The subscription contains no supported nodes. Try a different User-Agent."));
@@ -152,27 +167,38 @@ public static class SubscriptionUtil
     }
 
     // Called under the configuration lock, after rechecking the subscription.
-    private static string PrepareGroup(Setting settings, List<Server> servers, string group, string link,
-        SubscriptionMetadata metadata, bool addOnSuccess)
+    private static async Task<string> PrepareGroupAsync(Setting settings, List<Server> servers, Subscription item,
+        SubscriptionMetadata metadata, bool addOnSuccess, NodeImportIssues issues, CancellationToken cancellationToken)
     {
+        var group = item.Remark;
         var groupName = NodeGroupHelper.NormalizeGroup(group);
+        List<Server>? previous = null;
         if (addOnSuccess)
         {
             var automaticName = string.IsNullOrWhiteSpace(group) ||
-                string.Equals(group, new Uri(link).Host, StringComparison.OrdinalIgnoreCase);
+                string.Equals(group, new Uri(item.Link).Host, StringComparison.OrdinalIgnoreCase);
             groupName = NodeGroupHelper.MakeUniqueGroupName(automaticName ? metadata.Title ?? group : group);
         }
         else
         {
-            var previous = settings.Server.Where(server => server.IsSub &&
+            previous = settings.Server.Where(server => server.IsSub &&
                 NodeGroupHelper.GroupEquals(server.Group, groupName)).ToList();
-            InheritIds(previous, servers);
         }
-        foreach (var server in servers)
+
+        // Keep core preferences stable under the configuration lock. The worker only
+        // modifies private lists and new nodes, never the collection displayed by WinUI.
+        var subscription = item.ShallowCopy();
+        await Task.Run(() =>
         {
-            server.Group = groupName;
-            server.IsSub = true;
-        }
+            if (previous != null)
+                InheritIds(previous, servers);
+            foreach (var server in servers)
+            {
+                server.Group = groupName;
+                server.IsSub = true;
+            }
+            issues.FilterByCore(servers, subscription, cancellationToken);
+        }, cancellationToken);
         return groupName;
     }
 
