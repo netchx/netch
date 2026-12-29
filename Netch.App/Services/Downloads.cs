@@ -100,6 +100,7 @@ internal static partial class Downloads
     public static event Action? Changed;
     public static event Action? ProgressChanged;
     public static event Action<DownloadWork>? WorkChanged;
+    public static event Action<string>? RuleApplied;
 
     public static void TogglePause(DownloadTransfer transfer)
     {
@@ -1317,7 +1318,7 @@ internal static partial class Downloads
         return (remote.Except(local).ToArray(), local.Except(remote).ToArray());
     }
 
-    public static async Task SyncAsync(IReadOnlyList<(RuleChange Rule, ConflictAction Action)> selection, Action<string> onApplied)
+    public static async Task SyncAsync(IReadOnlyList<(RuleChange Rule, ConflictAction Action)> selection)
     {
         if (Applying || Checking || App.IsExiting)
             return;
@@ -1394,7 +1395,7 @@ internal static partial class Downloads
                         _manifest.RecordBaseline(rule.Path, blobs);
                         Rules.Remove(rule);
                     }
-                    onApplied(rule.Path);
+                    RuleApplied?.Invoke(rule.Path);
                 }
             }
             finally
@@ -1415,7 +1416,7 @@ internal static partial class Downloads
             var pending = targets.Skip(written).ToArray();
             if (pending.Length > 0)
                 work.Retry = () => SourceKey == source && pending.All(p => Rules.Contains(p.Rule))
-                    ? SyncAsync(pending, _ => { })
+                    ? SyncAsync(pending)
                     : Task.FromException(new InvalidOperationException(Helpers.Ui.T(
                         "Check for updates to load online rules.", "检查更新以读取在线规则。")));
             Record("Mode rules", $"{written}", false, e.Message);

@@ -16,9 +16,33 @@ internal static class SubscriptionUpdates
     public static event Action<SubscriptionRefresh?>? Changed;
     public static event Action? NodesChanged;
 
-    public static Task RetryAsync() => Batch is { } batch
-        ? StartAsync(batch.Items.Where(i => i.CanRetry).Select(i => i.Subscription), batch.ViaProxy)
-        : Task.CompletedTask;
+    public static bool SaveFailed { get; private set; }
+
+    public static async Task RetryAsync()
+    {
+        if (Busy || App.IsExiting || Batch is not { } batch)
+            return;
+        if (!SaveFailed)
+        {
+            await StartAsync(batch.Items.Where(i => i.CanRetry).Select(i => i.Subscription), batch.ViaProxy);
+            return;
+        }
+
+        // The downloaded nodes are already live. Retry the write without fetching them again.
+        Busy = true;
+        try
+        {
+            Changed?.Invoke(null);
+            await Configuration.SaveAsync(throwOnError: true);
+            SaveFailed = false;
+        }
+        finally
+        {
+            Busy = false;
+            if (!App.IsExiting)
+                Changed?.Invoke(null);
+        }
+    }
 
     public static async Task StartAsync(IEnumerable<Subscription> subscriptions, bool viaProxy = false, Server? preferred = null)
     {
@@ -59,12 +83,25 @@ internal static class SubscriptionUpdates
 
         async Task RunAsync(string? proxy)
         {
+            SaveFailed = false;
             Batch = next;
             Changed?.Invoke(null);
             await next.RunAsync(proxy, entry => Changed?.Invoke(entry), App.ExitToken);
             if (App.IsExiting)
                 return;
-            await Configuration.SaveAsync();
+            try
+            {
+                await Configuration.SaveAsync(throwOnError: true);
+            }
+            catch (Exception)
+            {
+                // Configuration already logged the write error.
+                SaveFailed = true;
+                if (!App.IsExiting && App.MainWindow is { AppWindow.IsVisible: false })
+                    AppEvents.Notify(T("Could not save group changes. Check the configuration file and try again.",
+                        "无法保存分组修改，请检查配置文件后重试。"), false);
+                return;
+            }
             if (!App.IsExiting && next.Failed > 0 && App.MainWindow is { AppWindow.IsVisible: false })
                 AppEvents.Notify(TF("Subscriptions: {0} updated, {1} failed.", "订阅更新完成，{0} 个成功，{1} 个失败。",
                     next.Updated, next.Failed), false);

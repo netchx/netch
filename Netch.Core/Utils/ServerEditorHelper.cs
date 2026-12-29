@@ -408,6 +408,69 @@ public static class ServerEditorHelper
         return util.CheckServer(server) ? null : "Check the required protocol fields.";
     }
 
+    // A subscription may replace the row objects while a menu or confirmation is open.
+    // Resolve the selection inside the same configuration lock used by publication.
+    public static Task AssignCoreAsync(IReadOnlyList<Server> selection, string? coreId)
+    {
+        var ids = selection.Select(s => s.Id).ToHashSet();
+        var previous = new List<(Server Node, string? Core)>();
+        return Configuration.ApplyChangeAsync(() =>
+        {
+            var builtIn = CustomCoreHelper.IsBuiltInCoreId(coreId);
+            var core = builtIn ? null : CustomCoreHelper.FindById(coreId);
+            if (!builtIn && !string.IsNullOrWhiteSpace(coreId) && core == null)
+                throw new MessageException(i18N.Translate("The node changed. Reopen the editor and try again."));
+
+            foreach (var node in Global.Settings.Server)
+            {
+                if (!ids.Contains(node.Id) || node.ConfigType == EConfigType.ExternalCli ||
+                    core != null && node.ConfigType != core.Protocol)
+                    continue;
+                previous.Add((node, node.ProtoExtra.CustomCoreId));
+                node.ProtoExtra.CustomCoreId = builtIn ? CustomCoreHelper.BuiltInCoreId : core?.Id;
+            }
+        }, () =>
+        {
+            foreach (var (node, original) in previous)
+                node.ProtoExtra.CustomCoreId = original;
+        });
+    }
+
+    public static Task DeleteNodesAsync(IReadOnlyList<Server> selection, Subscription? subscription = null)
+    {
+        var ids = selection.Select(s => s.Id).ToHashSet();
+        var settings = Global.Settings;
+        var index = -1;
+        var removed = new List<(int Position, Server Node)>();
+        return Configuration.ApplyChangeAsync(() =>
+        {
+            if (subscription != null)
+            {
+                index = settings.Subscription.IndexOf(subscription);
+                if (index < 0)
+                    return;
+                settings.Subscription.RemoveAt(index);
+            }
+
+            var position = 0;
+            settings.Server.RemoveAll(node =>
+            {
+                var remove = subscription == null ? ids.Contains(node.Id) :
+                    node.IsSub && NodeGroupHelper.GroupEquals(node.Group, subscription.Remark);
+                if (remove)
+                    removed.Add((position, node));
+                position++;
+                return remove;
+            });
+        }, () =>
+        {
+            if (index >= 0 && subscription != null)
+                settings.Subscription.Insert(index, subscription);
+            foreach (var (position, node) in removed)
+                settings.Server.Insert(position, node);
+        });
+    }
+
     public static Task SaveNodeAsync(Server server, Server? existing)
     {
         var nodes = Global.Settings.Server;

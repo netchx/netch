@@ -72,13 +72,16 @@ public sealed partial class MainWindow
             _lastBatch = batch;
             _tasks[key] = new TaskItem(key, batch: batch);
         }
-        if (!_tasks.TryGetValue(key, out var task) || !task.Running)
+        if (!_tasks.TryGetValue(key, out var task) || (!task.Running && task.Error == null))
             return;
         if (entry != null && _rows.TryGetValue(task, out var row))
             row.GroupsDirty = true;
         if (!SubscriptionUpdates.Busy)
         {
-            if (batch.Updated + batch.Failed == 0)
+            task.Error = SubscriptionUpdates.SaveFailed
+                ? T("Could not save group changes. Check the configuration file and try again.",
+                    "无法保存分组修改，请检查配置文件后重试。") : null;
+            if (task.Error == null && batch.Updated + batch.Failed == 0)
                 _tasks.Remove(key);
             else
                 task.Ended = Environment.TickCount64;
@@ -210,6 +213,8 @@ public sealed partial class MainWindow
 
     private static TaskInfo Describe(TaskItem item)
     {
+        if (item.Error != null)
+            return new($"{item.Name} · {T("Failed", "失败")}", item.Error);
         if (item.Batch is { } batch)
         {
             var text = item.Running
@@ -218,8 +223,6 @@ public sealed partial class MainWindow
                 : TF("{0} subscriptions updated", "已更新 {0} 个订阅", batch.Updated);
             return new(text, text, 100d * batch.Completed / batch.Items.Count);
         }
-        if (item.Failed)
-            return new($"{item.Name} · {T("Failed", "失败")}", item.Error ?? "");
         if (!item.Running)
             return new($"{item.Name} · {T("Completed", "完成")}", item.Download == null
                 ? TF("Tested {0} nodes ({1} reachable).", "已完成 {0} 个节点测速（{1} 个可用）。",
@@ -301,7 +304,7 @@ public sealed partial class MainWindow
         }
 
         var transfer = item.Running ? item.Download?.Transfer : null;
-        var retry = item.Failed && (item.Batch != null ? !SubscriptionUpdates.Busy && item.Batch.Items.Any(i => i.CanRetry)
+        var retry = item.Failed && (item.Batch != null ? !SubscriptionUpdates.Busy && (item.Error != null || item.Batch.Items.Any(i => i.CanRetry))
             : item.Download is { } work ? work.Retry != null && !Downloads.Applying && !Downloads.Checking
             : !DelayTestHelper.IsTesting && DelayTestHelper.FailedRunTargets.Count > 0);
         var controls = (item.Running, item.Failed, retry, transfer?.CanPause == true, transfer?.IsPaused == true, transfer?.CanCancel == true);
@@ -330,7 +333,7 @@ public sealed partial class MainWindow
                 RenderTasks();
             }));
             if (retry)
-                buttons.Add(Ui.Button(item.Batch != null ? T("Retry failed", "重试失败项") : T("Retry", "重试"),
+                buttons.Add(Ui.Button(item.Batch != null && item.Error == null ? T("Retry failed", "重试失败项") : T("Retry", "重试"),
                     () => RetryTaskAsync(item).Forget(), accent: true));
         }
     }

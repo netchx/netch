@@ -692,12 +692,7 @@ public sealed partial class NodesPage : Page
         if (XamlRoot is null || !await ConfirmDeleteGroupAsync(sub.Remark, groupNodes, isSubscription: true))
             return;
 
-        // An automatic refresh can replace the whole group while the dialog is open.
-        if (!Global.Settings.Subscription.Remove(sub))
-            return;
-        Global.Settings.Server.RemoveAll(s => s.IsSub && NodeGroupHelper.GroupEquals(s.Group, sub.Remark));
-        await Configuration.SaveAsync();
-        RefreshCategories();
+        await DeleteNodesAsync(groupNodes, sub);
     }
 
     private async Task DeleteImportedGroupAsync(string groupName)
@@ -706,10 +701,7 @@ public sealed partial class NodesPage : Page
         if (groupNodes.Length == 0 || XamlRoot is null || !await ConfirmDeleteGroupAsync(groupName, groupNodes, isSubscription: false))
             return;
 
-        foreach (var node in groupNodes)
-            Global.Settings.Server.Remove(node);
-        await Configuration.SaveAsync();
-        RefreshCategories();
+        await DeleteNodesAsync(groupNodes);
     }
 
     private void AddCategory(ListViewItem item, double height)
@@ -916,37 +908,13 @@ public sealed partial class NodesPage : Page
 
     private async Task AssignCustomCoreAsync(IReadOnlyList<Server> targets, string? coreId)
     {
-        var isBuiltIn = CustomCoreHelper.IsBuiltInCoreId(coreId);
-        var hasCustomId = !string.IsNullOrWhiteSpace(coreId) && !isBuiltIn;
-        var core = hasCustomId ? CustomCoreHelper.FindById(coreId) : null;
-        if (hasCustomId && core == null)
-            return;
-
-        var assignedId = isBuiltIn ? CustomCoreHelper.BuiltInCoreId : core?.Id;
-        var snapshot = new List<(Server Server, string? OldId)>(targets.Count);
-        foreach (var server in targets)
-        {
-            if (server.ConfigType == Netch.Enums.EConfigType.ExternalCli)
-                continue;
-            if (core != null && server.ConfigType != core.Protocol)
-                continue;
-
-            snapshot.Add((server, server.ProtoExtra.CustomCoreId));
-            server.ProtoExtra.CustomCoreId = assignedId;
-        }
-
-        if (snapshot.Count == 0)
-            return;
-
         try
         {
-            await Configuration.SaveAsync(throwOnError: true);
+            await ServerEditorHelper.AssignCoreAsync(targets, coreId);
             RefreshNodes();
         }
         catch (Exception e)
         {
-            foreach (var (server, oldId) in snapshot)
-                server.ProtoExtra.CustomCoreId = oldId;
             Log.Warning(e, "Assign custom core failed");
             if (XamlRoot is { } root)
                 await ShowAsync(root, T("Operation failed", "操作失败"), Text(e.Message));
@@ -991,10 +959,22 @@ public sealed partial class NodesPage : Page
         if (servers.Count == 0 || XamlRoot is null || !await ConfirmDeleteAsync(servers))
             return;
 
-        foreach (var server in servers)
-            Global.Settings.Server.Remove(server);
-        await Configuration.SaveAsync();
-        RefreshCategories();
+        await DeleteNodesAsync(servers);
+    }
+
+    private async Task DeleteNodesAsync(IReadOnlyList<Server> servers, Subscription? subscription = null)
+    {
+        try
+        {
+            await ServerEditorHelper.DeleteNodesAsync(servers, subscription);
+            RefreshCategories();
+        }
+        catch (Exception e)
+        {
+            Log.Warning(e, "Delete nodes failed");
+            if (XamlRoot is { } root)
+                await ShowAsync(root, T("Operation failed", "操作失败"), Text(e.Message));
+        }
     }
 
     private MenuFlyoutItem DelayTestMenuItem(Server[] targets, bool selected = false)

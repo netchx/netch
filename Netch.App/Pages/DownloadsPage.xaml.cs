@@ -144,6 +144,7 @@ public sealed partial class DownloadsPage : Page
         _present = true;
         Downloads.Changed += Refresh;
         Downloads.ProgressChanged += UpdateProgress;
+        Downloads.RuleApplied += OnRuleApplied;
         ShowSection(e.Parameter);
         if (e.Parameter is "check") _ = Downloads.CheckAsync();
         _ = Downloads.PopulateInstalledAsync();
@@ -155,10 +156,13 @@ public sealed partial class DownloadsPage : Page
         _present = false;
         Downloads.Changed -= Refresh;
         Downloads.ProgressChanged -= UpdateProgress;
+        Downloads.RuleApplied -= OnRuleApplied;
         _progress = null;
         _progressLabel = null;
         _pauseButton = _cancelButton = null;
     }
+
+    private void OnRuleApplied(string path) => _selectedRules.Remove(path);
 
     private void Refresh()
     {
@@ -947,7 +951,7 @@ public sealed partial class DownloadsPage : Page
         {
             var selected = _selection.Where(entry => entry.Check.IsEnabled && entry.Check.IsChecked == true)
                 .Select(entry => (entry.Rule, Action: entry.Conflict == null ? ConflictAction.Replace : (ConflictAction)entry.Conflict.SelectedIndex)).ToArray();
-            await Downloads.SyncAsync(selected, path => _selectedRules.Remove(path));
+            await Downloads.SyncAsync(selected);
             return;
         }
 
