@@ -130,17 +130,16 @@ internal static partial class Downloads
     public static string RemoteTree { get; private set; } = "";
     public static DateTime? LastChecked { get; private set; }
     public static DateTimeOffset? LastRulesSynchronized => _manifest.Source == SourceKey ? _manifest.SynchronizedAt : null;
-    public static string? RemotePacVersion { get; private set; }
+    public static string? RemotePacVersion => _rules?.ExpiresAt > DateTimeOffset.UtcNow ? _rules.PacTag : null;
     public static string RemotePacReleaseUrl => string.IsNullOrWhiteSpace(RemotePacVersion)
         ? PacRuleService.ReleasesUrl
         : $"{PacRuleService.ReleasesUrl}/tag/{RemotePacVersion}";
     public static DateTimeOffset? LastPacSynchronized => _pacManifest.SynchronizedAt;
-    public static Release? AppRelease { get; private set; }
-    public static Asset? AppAsset { get; private set; }
-    public static Release? EligibleAppRelease =>
-        AppRelease is { } r && (!r.prerelease || Global.Settings.CheckBetaUpdate) ? r : null;
-    public static bool IsAppUpdateAvailable =>
-        _application?.ExpiresAt > DateTimeOffset.UtcNow && EligibleAppRelease is { } release && AppAsset != null && IsNewer(release.tag_name, UpdateChecker.Version);
+    public static AppVersion? SelectedApp => _application?.ExpiresAt > DateTimeOffset.UtcNow
+        ? _application.Select(Global.Settings.CheckBetaUpdate) : null;
+    public static string? FallbackReleaseUrl { get; private set; }
+    public static bool IsAppUpdateAvailable => SelectedApp is { } app && IsNewer(app.Tag, UpdateChecker.Version);
+
     private static (DownloadChannel Channel, DateTimeOffset? BlockedUntil) ApiRoute(DownloadChannel channel, string mirror)
     {
         lock (CacheLock)
@@ -206,7 +205,7 @@ internal static partial class Downloads
                 try
                 {
                     if (Feed.Restore(type) is { } manifest)
-                        ApplyFeed(manifest, true);
+                        ApplyFeed(manifest, cached: true, restoring: true);
                 }
                 catch (Exception e) { Log.Warning(e, "Cannot restore {Type} manifest", type); }
             }
@@ -368,7 +367,14 @@ internal static partial class Downloads
     }
 
     public static UpdateChoice? LatestStable(CorePackage core) =>
-        _cores?.ExpiresAt > DateTimeOffset.UtcNow ? Versions.GetValueOrDefault(core)?.FirstOrDefault() : null;
+        UsableCoreHistory(core)?.FirstOrDefault();
+
+    private static List<UpdateChoice>? UsableCoreHistory(CorePackage core)
+    {
+        var now = DateTimeOffset.UtcNow;
+        return _cores?.ExpiresAt > now && _cores.Cores?.GetValueOrDefault(core.Name)?.CanInstall(now) == true
+            ? Versions.GetValueOrDefault(core) : null;
+    }
 
     public static UpdateChoice? AvailableCore(CorePackage core)
     {
@@ -420,7 +426,7 @@ internal static partial class Downloads
         EnsureCacheLoaded();
         if (_cores == null || _cores.ExpiresAt <= DateTimeOffset.UtcNow)
             await CheckAsync();
-        return Versions.GetValueOrDefault(core) ?? [];
+        return UsableCoreHistory(core) ?? [];
     }
 
     private static async Task<ApiFetchResult> FetchApiCachedAsync(string url, bool officialOnly = false)
@@ -519,7 +525,7 @@ internal static partial class Downloads
         SaveCache();
     }
 
-    private static HttpClient CreateClient(bool isGitHubApi = false)
+    private static HttpClient CreateClient(bool isGitHubApi = false, bool custom = false)
     {
         string? proxy = null;
         if (Global.Settings.DownloadChannel == DownloadChannel.Proxy)
@@ -529,7 +535,9 @@ internal static partial class Downloads
                 throw new InvalidOperationException(Helpers.Ui.T("Connect a scene to use the current proxy.", "请先连接场景，以通过当前代理检查更新或下载。"));
             proxy = WebUtil.BuildSocks5ProxyUri(server);
         }
-        var client = WebUtil.CreateHttpClient(proxyServer: proxy);
+        // Mirror-only requests must not follow a redirect back to an upstream host.
+        var client = WebUtil.CreateHttpClient(proxyServer: proxy,
+            allowAutoRedirect: custom || Global.Settings.DownloadChannel != DownloadChannel.GitHubMirror);
         if (isGitHubApi)
         {
             client.DefaultRequestHeaders.Accept.Clear();
@@ -539,20 +547,15 @@ internal static partial class Downloads
         return client;
     }
 
-    private static Task<T> FetchAsync<T>(string url, Func<string, Task<T>> fetch, CancellationToken token = default)
-    {
-        if (Global.Settings.DownloadChannel == DownloadChannel.GitHubMirror &&
-            (new Uri(url).Host == "www.wintun.net" || !GitHubRateLimitPolicy.TryNormalizeHttpsUrl(Global.Settings.GitHubMirror, out _)))
-            throw new HttpRequestException(i18N.Translate("Update source unavailable."));
-        return GitHubDownload.FetchAsync(url, Global.Settings.DownloadChannel, Global.Settings.GitHubMirror, fetch, token);
-    }
+    private static Task<T> FetchAsync<T>(string url, Func<string, Task<T>> fetch, CancellationToken token = default) =>
+        GitHubDownload.FetchAsync(url, Global.Settings.DownloadChannel, Global.Settings.GitHubMirror, fetch, token);
 
-    private static Task<string> DownloadFileAsync(string url, Stream target, DownloadTransfer transfer, bool custom = false)
+    private static Task DownloadFileAsync(string url, Stream target, DownloadTransfer transfer, long? expectedSize, bool custom = false)
     {
-        async Task<string> DownloadAsync(string address)
+        async Task<bool> DownloadAsync(string address)
         {
             ReportProgress(transfer, new TransferProgress(TransferStage.Connecting));
-            using var client = CreateClient();
+            using var client = CreateClient(custom: custom);
             client.Timeout = TimeSpan.FromMilliseconds(Math.Max(Global.Settings.RequestTimeout, 30000));
             using var response = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, transfer.Token);
             if (response.StatusCode != HttpStatusCode.OK)
@@ -561,10 +564,10 @@ internal static partial class Downloads
             await using var source = await response.Content.ReadAsStreamAsync(transfer.Token);
             target.Position = 0;
             target.SetLength(0);
-            await TransferAsync(source, target, response.Content.Headers.ContentLength, transfer);
-            var origin = new Uri(address).Host;
-            var final = response.RequestMessage?.RequestUri?.Host;
-            return final != null && final != origin ? $"{origin} → {final}" : origin;
+            await transfer.Receiver.CopyAsync(source, target, response.Content.Headers.ContentLength,
+                value => ReportProgress(transfer, new TransferProgress(TransferStage.Downloading, value.Percent,
+                    value.BytesPerSecond, value.BytesReceived, value.TotalBytes)), transfer.Token, expectedSize);
+            return true;
         }
 
         return custom ? DownloadAsync(url) : FetchAsync(url, DownloadAsync, transfer.Token);
@@ -958,8 +961,8 @@ internal static partial class Downloads
 
     }
 
-    public static Task<bool> UpdateApplicationAsync() =>
-        RunTransferAsync(null, UpdateApplicationAsync, retry: UpdateApplicationAsync);
+    public static Task<bool> UpdateApplicationAsync(AppVersion target) =>
+        RunTransferAsync(null, transfer => UpdateApplicationAsync(transfer, target), retry: () => UpdateApplicationAsync(target));
 
     public static Task<bool> UpdatePacRuleAsync(PacRulePreset preset, string? customUrl = null, bool reloadActiveScene = true) =>
         RunTransferAsync(null, transfer => DownloadPacRuleAsync(preset, customUrl, transfer, reloadActiveScene), preset,
@@ -1076,12 +1079,15 @@ internal static partial class Downloads
                 await CheckFeedAsync("rules");
             var manifest = custom ? null : RequireRules();
             var usedTag = manifest?.PacTag;
+            if (PacRuleService.IsRollback(InstalledPacVersion(preset), usedTag))
+                throw MissingTarget();
             var url = custom ? customUrl!.Trim() : $"{PacRuleService.ReleasesUrl}/download/{usedTag}/{file}";
+            var target = manifest?.Pac?.Single(f => f.Name == file);
             using var buffer = new MemoryStream();
-            await DownloadFileAsync(url, buffer, transfer, custom);
+            await DownloadFileAsync(url, buffer, transfer, target?.Size, custom);
             if (manifest != null)
             {
-                manifest.Pac!.Single(f => f.Name == file).Verify(buffer.ToArray());
+                (target ?? throw MissingTarget()).Verify(buffer.ToArray());
                 transfer.ValidateTarget = () => CheckTarget(manifest, _rules);
             }
             buffer.Position = 0;
@@ -1245,14 +1251,14 @@ internal static partial class Downloads
         }
     }
 
-    private static async Task UpdateApplicationAsync(DownloadTransfer transfer)
+    private static async Task UpdateApplicationAsync(DownloadTransfer transfer, AppVersion target)
     {
-        var version = AppRelease?.tag_name ?? "";
+        var version = target.Tag;
         try
         {
-            if (!IsAppUpdateAvailable)
+            if (!IsAppUpdateAvailable || target != SelectedApp)
                 throw MissingTarget();
-            var archive = await DownloadApplicationAsync(transfer, version);
+            var archive = await DownloadApplicationAsync(transfer, target);
             await AppUpdate.RestartAsync(archive, transfer, version, HistoryPath);
         }
         catch (Exception e) when (e is not OperationCanceledException || !transfer.Token.IsCancellationRequested)
@@ -1263,15 +1269,14 @@ internal static partial class Downloads
         }
     }
 
-    private static async Task<string> DownloadApplicationAsync(DownloadTransfer transfer, string version)
+    private static async Task<string> DownloadApplicationAsync(DownloadTransfer transfer, AppVersion app)
     {
-        var asset = AppAsset ?? throw new InvalidOperationException("This release has no WinUI x64 package.");
-        var extension = asset.name.EndsWith(".7z", StringComparison.OrdinalIgnoreCase) ? ".7z" : ".zip";
-        var file = Path.Combine(Path.GetTempPath(), $"Netch-update-{Guid.NewGuid():N}{extension}");
+        var package = app.Package(UpdateChecker.IsSelfContained);
+        var file = Path.Combine(Path.GetTempPath(), $"Netch-update-{Guid.NewGuid():N}.7z");
         try
         {
             await using var target = File.Create(file);
-            await DownloadVerifiedAsync(null, version, asset.browser_download_url, asset.name, target, transfer);
+            await DownloadVerifiedAsync(null, app.Tag, AppUrl(app, package), package.Name, target, transfer);
             return file;
         }
         catch
@@ -1280,11 +1285,6 @@ internal static partial class Downloads
             throw;
         }
     }
-
-    private static Task TransferAsync(Stream source, Stream target, long? total, DownloadTransfer transfer) =>
-        transfer.Receiver.CopyAsync(source, target, total, value => ReportProgress(transfer,
-            new TransferProgress(TransferStage.Downloading, value.Percent, value.BytesPerSecond, value.BytesReceived,
-                value.TotalBytes)), transfer.Token);
 
     internal static void DeleteUpdateFile(string path)
     {

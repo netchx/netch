@@ -35,8 +35,11 @@ public sealed class UpdateStreamTransfer(TimeSpan idleTimeout)
     }
 
     public async Task CopyAsync(Stream source, Stream target, long? total, Action<UpdateStreamProgress> report,
-        CancellationToken token)
+        CancellationToken token, long? expectedSize = null)
     {
+        if (expectedSize != null && total != null && total != expectedSize)
+            throw new InvalidDataException(i18N.Translate("Download size or SHA-256 mismatch."));
+        total ??= expectedSize;
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
         var buffer = new byte[81920];
         var received = 0L;
@@ -83,6 +86,8 @@ public sealed class UpdateStreamTransfer(TimeSpan idleTimeout)
             sample.Start();
             if (count == 0)
                 break;
+            if (expectedSize is { } limit && count > limit - received)
+                throw new InvalidDataException(i18N.Translate("Download size or SHA-256 mismatch."));
             await target.WriteAsync(buffer.AsMemory(0, count), token);
             received += count;
             var elapsed = sample.Elapsed.TotalSeconds;

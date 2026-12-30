@@ -60,6 +60,46 @@ public sealed class UpdateFeedTests
     };
 
     [TestMethod]
+    public async Task MirrorOnlyCannotFallBackToDirectForInvalidRoutes()
+    {
+        var count = 0;
+        Task<int> Fetch(string url) => Task.FromResult(++count);
+        await Assert.ThrowsAsync<HttpRequestException>(() => GitHubDownload.FetchAsync(
+            "https://github.com/netchx/netch/releases", DownloadChannel.GitHubMirror, "", Fetch));
+        await Assert.ThrowsAsync<HttpRequestException>(() => GitHubDownload.FetchAsync(
+            "https://www.wintun.net/builds/wintun-0.14.1.zip", DownloadChannel.GitHubMirror, Mirror, Fetch));
+        Assert.AreEqual(0, count);
+    }
+
+    [TestMethod]
+    public async Task SignedSizeBoundsHeadersAndChunkedTransfers()
+    {
+        var copy = new UpdateStreamTransfer(TimeSpan.FromSeconds(2));
+        using var target = new MemoryStream();
+        using var source = new MemoryStream([1, 2, 3, 4]);
+        await Assert.ThrowsAsync<InvalidDataException>(() => copy.CopyAsync(source, target, 4, _ => { }, default, 3));
+        Assert.AreEqual(0L, source.Position);
+        await Assert.ThrowsAsync<InvalidDataException>(() => copy.CopyAsync(source, target, null, _ => { }, default, 3));
+        Assert.AreEqual(0L, target.Length);
+        source.Position = 0;
+        await copy.CopyAsync(source, target, null, _ => { }, default, 4);
+        Assert.AreEqual(4L, target.Length);
+    }
+
+    [TestMethod]
+    public void StaleHistoryAndPacNeverAuthorizeOlderTargets()
+    {
+        var history = new CoreHistory(now.AddDays(-14), true, []);
+        Assert.IsFalse(history.CanInstall(now));
+        Assert.IsTrue(history.CanInstall(now.AddTicks(-1)));
+        var status = new PacRuleStatus(true, null, true, null, 5);
+        Assert.IsFalse(PacRuleService.IsUpdateAvailable(status, "202612300344", "202612290344"));
+        Assert.IsTrue(PacRuleService.IsRollback("202612300344", "202612290344"));
+        Assert.IsFalse(PacRuleService.IsRollback("202612300344", "202612300344"));
+        Assert.IsFalse(PacRuleService.IsRollback("202612300344", null));
+    }
+
+    [TestMethod]
     public void SelectionAndKeySeparation()
     {
         var signed = Sign(Document);
@@ -101,6 +141,31 @@ public sealed class UpdateFeedTests
         var path = Path.Combine(dir.FullName, "update.json");
         File.WriteAllText(path, File.ReadAllText(path).Replace("\"one\"", "\"two\""));
         await Assert.ThrowsAsync<CryptographicException>(Get);
+    }
+
+    [TestMethod]
+    public async Task RetiredKeyRequiresFullNewerSignedResponse()
+    {
+        var old = new UpdateFeed(dir.FullName, Keys);
+        using var initial = new HttpClient(new Handler(_ => Ok(Sign(Document))));
+        await old.FetchAsync("update", initial, DownloadChannel.Direct, Mirror);
+        using var replacement = ECDsa.Create(ECCurve.NamedCurves.nistP256);
+        var roots = Keys;
+        roots["update"] = new() { ["two"] = Convert.ToBase64String(replacement.ExportSubjectPublicKeyInfo()) };
+        var feed = new UpdateFeed(dir.FullName, roots);
+        Assert.Throws<CryptographicException>(() => feed.Restore("update"));
+        var revision = 2L;
+        using var client = new HttpClient(new Handler(request =>
+        {
+            Assert.AreEqual(0, request.Headers.IfNoneMatch.Count);
+            var data = JsonSerializer.SerializeToUtf8Bytes(Document with { Revision = revision }, SignedEnvelope.Json);
+            return Ok(new SignedEnvelope("two", Convert.ToBase64String(data),
+                Convert.ToBase64String(replacement.SignData(data, HashAlgorithmName.SHA256))));
+        }));
+        await Assert.ThrowsAsync<InvalidDataException>(() => feed.FetchAsync("update", client, DownloadChannel.Direct, Mirror));
+        revision++;
+        await feed.FetchAsync("update", client, DownloadChannel.Direct, Mirror);
+        Assert.AreEqual(3L, feed.Restore("update").Revision);
     }
 
     [TestMethod]

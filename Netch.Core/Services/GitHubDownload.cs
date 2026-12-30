@@ -1,5 +1,6 @@
 using System.Net;
 using Netch.Enums;
+using Netch.Utils;
 
 namespace Netch.Services;
 
@@ -14,7 +15,11 @@ public static class GitHubDownload
             || !Uri.TryCreate(url, UriKind.Absolute, out var uri) || uri.Scheme != Uri.UriSchemeHttps
             || uri.Host is not ("github.com" or "api.github.com" or "raw.githubusercontent.com")
             || !GitHubRateLimitPolicy.TryNormalizeHttpsUrl(mirror, out var prefix))
+        {
+            if (channel == DownloadChannel.GitHubMirror)
+                throw new HttpRequestException(i18N.Translate("Update source unavailable."));
             return await fetch(url);
+        }
 
         if (channel == DownloadChannel.Auto)
         {

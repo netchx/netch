@@ -13,7 +13,11 @@ internal static partial class Downloads
     private static readonly UpdateFeed Feed = new(Path.Combine(Configuration.DataDirectoryFullName, "updates"));
     private static readonly string[] FeedTypes = ["update", "cores", "rules"];
     private static UpdateManifest? _application, _cores, _rules;
-    public static bool FreshRules => _rules?.ExpiresAt > DateTimeOffset.UtcNow && !Errors.ContainsKey("PAC");
+    private static bool _freshRules;
+    public static bool FreshRules => _freshRules && RemotePacVersion != null;
+    public static bool CachedRules => !_freshRules && RemotePacVersion != null;
+    public static bool CachedReleases => !FreshApp && SelectedApp != null ||
+        !FreshCores && _cores?.ExpiresAt > DateTimeOffset.UtcNow;
     public static bool FreshApp { get; private set; }
     public static bool FreshCores { get; private set; }
     public static bool Current => FreshApp && FreshCores && _application?.ExpiresAt > DateTimeOffset.UtcNow &&
@@ -25,8 +29,7 @@ internal static partial class Downloads
         {
             case "update":
                 _application = null;
-                AppRelease = null;
-                AppAsset = null;
+                FallbackReleaseUrl = null;
                 FreshApp = false;
                 break;
             case "cores":
@@ -36,7 +39,7 @@ internal static partial class Downloads
                 break;
             case "rules":
                 _rules = null;
-                RemotePacVersion = null;
+                _freshRules = false;
                 if (ModeRuleSource.IsCurrent(Global.Settings))
                 {
                     Rules = [];
@@ -82,8 +85,7 @@ internal static partial class Downloads
                     if (info.Body != null && JsonSerializer.Deserialize<Release>(info.Body) is { draft: false, prerelease: false } release &&
                         CoreVersion.IsStable(release.tag_name))
                     {
-                        AppRelease = new Release { tag_name = release.tag_name,
-                            html_url = $"https://github.com/netchx/netch/releases/tag/{release.tag_name}" };
+                        FallbackReleaseUrl = $"https://github.com/netchx/netch/releases/tag/{release.tag_name}";
                         message += $" GitHub: {release.tag_name}";
                     }
                 }
@@ -106,13 +108,13 @@ internal static partial class Downloads
         return false;
     }
 
-    private static void ApplyFeed(UpdateManifest manifest, bool cached)
+    private static void ApplyFeed(UpdateManifest manifest, bool cached, bool restoring = false)
     {
         ClearFeed(manifest.Type);
         foreach (var scope in Scopes(manifest.Type))
         {
             Errors.TryRemove(scope, out _);
-            if (cached)
+            if (cached && !restoring)
                 Errors[scope] = i18N.Translate("Showing cached versions. Check again to confirm the latest version.");
         }
 
@@ -120,11 +122,6 @@ internal static partial class Downloads
         {
             case "update":
                 _application = manifest;
-                var app = manifest.Select(Global.Settings.CheckBetaUpdate)!;
-                var file = app.Package(UpdateChecker.IsSelfContained);
-                AppRelease = new Release { tag_name = app.Tag, prerelease = app == manifest.Prerelease,
-                    html_url = app.ReleaseUrl, body = i18N.LangCode.StartsWith("zh", StringComparison.Ordinal) ? app.Zh : app.En };
-                AppAsset = new Asset { name = file.Name, browser_download_url = AppUrl(app, file) };
                 FreshApp = !cached;
                 break;
             case "cores":
@@ -133,7 +130,7 @@ internal static partial class Downloads
                 {
                     if (manifest.Cores!.TryGetValue(core.Name, out var history))
                     {
-                        if (history.Stale && DateTimeOffset.UtcNow - history.CheckedAt > TimeSpan.FromDays(14))
+                        if (!history.CanInstall(DateTimeOffset.UtcNow))
                         {
                             Errors[core.Name] = i18N.Translate("Could not confirm the latest compatible version.");
                             continue;
@@ -148,11 +145,22 @@ internal static partial class Downloads
                 break;
             case "rules":
                 _rules = manifest;
-                RemotePacVersion = manifest.PacTag;
+                _freshRules = !cached;
                 if (ModeRuleSource.IsCurrent(Global.Settings))
                 {
-                    ApplyRuleFiles(manifest.Commit!, manifest.Modes!.Select(m =>
-                        (m.Name.Replace('/', Path.DirectorySeparatorChar), m.Blob!, m.Size)).ToArray());
+                    try
+                    {
+                        ApplyRuleFiles(manifest.Commit!, manifest.Modes!.Select(m =>
+                            (m.Name.Replace('/', Path.DirectorySeparatorChar), m.Blob!, m.Size)).ToArray());
+                    }
+                    catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                    {
+                        // A locked local mode file does not invalidate the signed PAC data.
+                        Rules = [];
+                        RemoteTree = "";
+                        RemoteRuleCount = 0;
+                        Errors["Rules"] = e.Message;
+                    }
                 }
                 break;
         }
@@ -184,15 +192,27 @@ internal static partial class Downloads
     {
         var source = SourceKey;
         var manifest = ModeRuleSource.IsCurrent(Global.Settings) ? RequireRules() : null;
-        var bytes = await FetchAsync(RuleUrl(change.Path), client.GetByteArrayAsync);
+        var file = manifest?.Modes?.SingleOrDefault(m => m.Name == change.Path.Replace('\\', '/') && m.Blob == change.Sha);
+        if (manifest != null && file == null)
+            throw MissingTarget();
+        var bytes = await FetchAsync(RuleUrl(change.Path), async address =>
+        {
+            if (file == null)
+                return await client.GetByteArrayAsync(address, App.ExitToken);
+            using var response = await client.GetAsync(address, HttpCompletionOption.ResponseHeadersRead, App.ExitToken);
+            response.EnsureSuccessStatusCode();
+            await using var stream = await response.Content.ReadAsStreamAsync(App.ExitToken);
+            using var buffer = new MemoryStream();
+            var receiver = new UpdateStreamTransfer(TimeSpan.FromSeconds(30));
+            await receiver.CopyAsync(stream, buffer, response.Content.Headers.ContentLength, _ => { }, App.ExitToken, file.Size);
+            return buffer.ToArray();
+        }, App.ExitToken);
         if (source != SourceKey)
             throw MissingTarget();
         if (manifest != null)
         {
             CheckTarget(manifest, _rules);
-            var file = manifest.Modes!.SingleOrDefault(m => m.Name == change.Path.Replace('\\', '/') && m.Blob == change.Sha)
-                ?? throw MissingTarget();
-            file.Verify(bytes);
+            file!.Verify(bytes);
         }
         return bytes;
     }
@@ -234,7 +254,7 @@ internal static partial class Downloads
                 transfer.ValidateTarget = () =>
                 {
                     CheckTarget(manifest, _cores);
-                    if (history!.Stale && DateTimeOffset.UtcNow - history.CheckedAt > TimeSpan.FromDays(14))
+                    if (history?.CanInstall(DateTimeOffset.UtcNow) != true)
                         throw MissingTarget();
                 };
             hash = pin ?? file?.Sha256 ?? throw MissingTarget();
@@ -243,7 +263,7 @@ internal static partial class Downloads
         if (file != null && file.Name != filename)
             throw MissingTarget();
         transfer.ValidateTarget?.Invoke();
-        await DownloadFileAsync(url, target, transfer);
+        await DownloadFileAsync(url, target, transfer, file?.Size);
         ReportProgress(transfer, new TransferProgress(TransferStage.Verifying));
         if (file != null && target.Length != file.Size)
             throw new InvalidDataException(i18N.Translate("Download size or SHA-256 mismatch."));

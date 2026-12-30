@@ -40,12 +40,14 @@ public static class WebUtil
         return new WebProxy(proxyServer);
     }
 
-    public static HttpClient CreateHttpClient(int? timeout = null, string? userAgent = null, string? proxyServer = null)
+    public static HttpClient CreateHttpClient(int? timeout = null, string? userAgent = null, string? proxyServer = null,
+        bool allowAutoRedirect = true)
     {
         var handler = new HttpClientHandler
         {
             // 自动解压（以前 WebRequest 默认没开）
             AutomaticDecompression = DecompressionMethods.GZip | DecompressionMethods.Deflate,
+            AllowAutoRedirect = allowAutoRedirect,
             UseProxy = !string.IsNullOrWhiteSpace(proxyServer),
             Proxy = !string.IsNullOrWhiteSpace(proxyServer) ? CreateProxy(proxyServer) : null
         };

@@ -1,5 +1,6 @@
 using System.Net;
 using System.Net.Http.Headers;
+using System.Security.Cryptography;
 using System.Text.Json;
 using Netch.Enums;
 
@@ -13,7 +14,7 @@ public sealed class UpdateFeed
     private const string Raw = "https://raw.githubusercontent.com/netchx/NetchX.github.io/main/docs/public/updates/v1/";
     private readonly string _directory;
     private readonly Dictionary<string, Dictionary<string, string>> _keys;
-    private sealed record Entry(SignedEnvelope Envelope, string Address, string? Etag);
+    private sealed record Entry(SignedEnvelope Envelope, string Address, string? Etag, long Revision = 0);
     private readonly record struct Snapshot(Entry Entry, UpdateManifest Manifest);
     private readonly Lock _gate = new();
 
@@ -34,18 +35,29 @@ public sealed class UpdateFeed
         ? Path.Combine(_directory, type + ".json") : throw new ArgumentException(nameof(type));
 
     // The signed payload is also the durable revision floor, even after expiry.
-    private Snapshot? Read(string type)
+    private Snapshot? Read(string type, out long floor, bool refreshing = false)
     {
+        floor = 0;
         var path = CachePath(type);
         if (!File.Exists(path))
             return null;
         var entry = JsonSerializer.Deserialize<Entry>(File.ReadAllBytes(path), SignedEnvelope.Json) ?? throw new JsonException();
-        return new(entry, entry.Envelope.Verify(type, _keys));
+        try
+        {
+            return new(entry, entry.Envelope.Verify(type, _keys));
+        }
+        catch (CryptographicException) when (refreshing && entry.Revision > 0)
+        {
+            // After key retirement, discard the unusable cache and its validators.
+            // Its revision can only restrict a new, independently verified response.
+            floor = entry.Revision;
+            return null;
+        }
     }
 
     public UpdateManifest? Restore(string type)
     {
-        var snapshot = Read(type);
+        var snapshot = Read(type, out _);
         snapshot?.Manifest.EnsureCurrent(DateTimeOffset.UtcNow);
         return snapshot?.Manifest;
     }
@@ -56,12 +68,16 @@ public sealed class UpdateFeed
         lock (_gate)
         {
             document.EnsureCurrent(DateTimeOffset.UtcNow);
-            if (Read(type) is { } previous)
+            entry = entry with { Revision = document.Revision };
+            if (Read(type, out var floor, refreshing: true) is { } previous)
             {
                 document.CheckSuccessor(previous.Manifest, entry.Envelope.Payload == previous.Entry.Envelope.Payload);
                 if (previous.Entry == entry)
                     return document;
             }
+
+            if (document.Revision <= floor)
+                throw new InvalidDataException("A newer signed revision is required to recover the update cache.");
 
             Directory.CreateDirectory(_directory);
             var path = CachePath(type);
@@ -92,12 +108,13 @@ public sealed class UpdateFeed
     public async Task<FeedResult> FetchAsync(string type, HttpClient client, DownloadChannel channel,
         string mirror, CancellationToken token = default)
     {
-        var previous = Read(type);
+        token.ThrowIfCancellationRequested();
+        var previous = Read(type, out _, refreshing: true);
         foreach (var address in Addresses(type, channel, mirror))
         {
             token.ThrowIfCancellationRequested();
             using var request = new HttpRequestMessage(HttpMethod.Get, address);
-            if (previous?.Entry.Address == address &&
+            if (previous?.Entry.Address == address && previous.Value.Manifest.ExpiresAt > DateTimeOffset.UtcNow &&
                 EntityTagHeaderValue.TryParse(previous.Value.Entry.Etag, out var etag))
                 request.Headers.IfNoneMatch.Add(etag);
 

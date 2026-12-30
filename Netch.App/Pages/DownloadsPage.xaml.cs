@@ -204,7 +204,16 @@ public sealed partial class DownloadsPage : Page
                 labels),
             _ => null
         };
-        _notice.Severity = InfoBarSeverity.Warning;
+        var restored = notice == null && !Downloads.Checking && (_tabs.SelectedIndex switch
+        {
+            TabCores => Downloads.CachedReleases,
+            TabRules => ModeRuleSource.IsCurrent(Global.Settings) && Downloads.CachedRules,
+            TabPac => Downloads.CachedRules,
+            _ => false
+        });
+        if (restored)
+            notice = new DownloadNotice("", i18N.Translate("Showing cached versions. Check again to confirm the latest version."), false);
+        _notice.Severity = restored ? InfoBarSeverity.Informational : InfoBarSeverity.Warning;
         _notice.Title = notice?.Title ?? "";
         _notice.Message = notice?.Message ?? "";
         _notice.ActionButton = notice is { ShowDownloadSettingsAction: true } ? _openDownloadSettings : null;
@@ -411,18 +420,19 @@ public sealed partial class DownloadsPage : Page
             MinHeight = 40, Child = TwoColumns(icon, reconnectText, GridLength.Auto)
         };
         var currentVersion = "v" + UpdateChecker.Version;
-        var release = Downloads.EligibleAppRelease;
-        var appAvailable = Downloads.IsAppUpdateAvailable;
+        var release = Downloads.SelectedApp;
+        var releaseUrl = release?.ReleaseUrl ?? Downloads.FallbackReleaseUrl;
+        var appAvailable = release != null && Downloads.IsNewer(release.Tag, UpdateChecker.Version);
         UIElement versionLine = appAvailable
             ? new StackPanel
             {
                 Orientation = Orientation.Horizontal,
                 Spacing = 5,
-                Children = { Caption(currentVersion), GlyphIcon(Icons.ChevronRight, 10, Resource<Brush>("TextFillColorSecondaryBrush")), Caption("v" + release!.tag_name.TrimStart('v', 'V')) }
+                Children = { Caption(currentVersion), GlyphIcon(Icons.ChevronRight, 10, Resource<Brush>("TextFillColorSecondaryBrush")), Caption("v" + release!.Tag) }
             }
             : Caption(currentVersion);
         var appMeta = Stack(Text("Netch", 15, true), versionLine);
-        if (release != null)
+        if (releaseUrl != null)
         {
             var releaseNotes = new HyperlinkButton
             {
@@ -431,16 +441,16 @@ public sealed partial class DownloadsPage : Page
             };
             releaseNotes.Click += async (_, _) =>
             {
-                if (string.IsNullOrEmpty(release.body))
-                    Utils.Utils.Open(release.html_url);
+                if (release == null)
+                    Utils.Utils.Open(releaseUrl);
                 else
                 {
-                    var notes = Text(release.body);
+                    var notes = Text(i18N.LangCode.StartsWith("zh", StringComparison.Ordinal) ? release.Zh : release.En);
                     notes.TextWrapping = TextWrapping.Wrap;
                     notes.TextTrimming = TextTrimming.None;
                     notes.IsTextSelectionEnabled = true;
-                    if (await ShowAsync(XamlRoot, $"Netch {release.tag_name}", Scroll(notes), T("Open release", "打开 Release")))
-                        Utils.Utils.Open(release.html_url);
+                    if (await ShowAsync(XamlRoot, $"Netch {release.Tag}", Scroll(notes), T("Open release", "打开 Release")))
+                        Utils.Utils.Open(releaseUrl);
                 }
             };
             appMeta.Children.Add(releaseNotes);
@@ -454,7 +464,7 @@ public sealed partial class DownloadsPage : Page
         else if (appAvailable)
         {
             var button = AsyncButton(T("Update and restart", "更新并重启"),
-                () => RunUpdateAsync(Downloads.UpdateApplicationAsync), true);
+                () => RunUpdateAsync(() => Downloads.UpdateApplicationAsync(release!)), true);
             button.IsEnabled = canUpdate;
             appButtons.Children.Add(button);
         }
@@ -479,7 +489,8 @@ public sealed partial class DownloadsPage : Page
         card.Padding = new Thickness(13, 10, 13, 10);
         if (Downloads.Rules.Count == 0)
         {
-            var message = Downloads.RemoteRuleCount == 0 || Downloads.Errors.ContainsKey("Rules")
+            var message = Downloads.RemoteRuleCount == 0 || Downloads.Errors.ContainsKey("Rules") ||
+                          ModeRuleSource.IsCurrent(Global.Settings) && !Downloads.FreshRules
                 ? T("Check for updates to load online rules.", "检查更新以读取在线规则。")
                 : T("No rule updates.", "没有可同步的规则。");
             return Body(card, EmptyStateCard(message));
@@ -776,7 +787,8 @@ public sealed partial class DownloadsPage : Page
                     button.IsEnabled = canUpdate;
                     detail.Children.Add(button);
                 }
-                else if (Downloads.FreshRules && !Downloads.IsProxyChannelBlocked)
+                else if (Downloads.FreshRules && !Downloads.IsProxyChannelBlocked &&
+                         !PacRuleService.IsRollback(installedVer, Downloads.RemotePacVersion))
                 {
                     var latest = StatusRow(Icons.CheckMark, T("Latest", "最新"),
                         "NetchSuccessText", Resource<Brush>("SystemFillColorSuccessBrush"), 11);

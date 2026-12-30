@@ -170,6 +170,10 @@ public static class PacRuleService
             out timestamp);
     }
 
+    public static bool IsRollback(string? installedVersion, string? remoteVersion) =>
+        TryParseReleaseTagTimestampUtc(installedVersion, out var installed) &&
+        TryParseReleaseTagTimestampUtc(remoteVersion, out var remote) && remote < installed;
+
     public static bool IsUpdateAvailable(PacRuleStatus status, string? installedVersion, string? remoteVersion)
     {
         ArgumentNullException.ThrowIfNull(status);
@@ -180,7 +184,8 @@ public static class PacRuleService
             return false;
 
         if (!string.IsNullOrWhiteSpace(installedVersion))
-            return !string.Equals(installedVersion.Trim(), remoteVersion.Trim(), StringComparison.OrdinalIgnoreCase);
+            return !IsRollback(installedVersion, remoteVersion) &&
+                   !string.Equals(installedVersion.Trim(), remoteVersion.Trim(), StringComparison.OrdinalIgnoreCase);
 
         if (status.LastWriteTime is { } localWrite && TryParseReleaseTagTimestampUtc(remoteVersion, out var remoteUtc))
             return remoteUtc > localWrite.ToUniversalTime().AddHours(1);
