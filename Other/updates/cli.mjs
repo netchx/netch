@@ -2,8 +2,8 @@ import { execFileSync } from 'node:child_process'
 import assert from 'node:assert/strict'
 import { appendFileSync, readFileSync, statSync } from 'node:fs'
 import { compare, keys, open, preflight, versionPattern } from './manifest.mjs'
-import { api, coreSources, git, latest, repo, request, sha256, url } from './sources.mjs'
-import { publish, publishPair, verifyOnline, verifyRelease } from './sync.mjs'
+import { releaseNotes, api, coreSources, git, latest, repo, request, sha256, url } from './sources.mjs'
+import { checkSchedule, publish, publishPair, verifyOnline, verifyRelease } from './sync.mjs'
 
 const env = process.env
 const [command, input] = process.argv.slice(2)
@@ -48,7 +48,7 @@ switch (command) {
     assert.match(tag, versionPattern)
     assert.equal(git('rev-parse', 'HEAD').toString().trim(), git('rev-parse', 'refs/tags/' + tag + '^{commit}').toString().trim())
     git('merge-base', '--is-ancestor', 'HEAD', 'origin/v2')
-    assert(readFileSync('docs/release-notes/' + tag + '.md', 'utf8').includes('## English Changelog'))
+    releaseNotes(readFileSync('docs/release-notes/' + tag + '.md', 'utf8'), tag)
     assert.deepEqual(keys, JSON.parse(git('show', 'origin/v2:Netch.Core/Resources/update-keys.json')))
     for (const type of ['update', 'cores', 'rules']) {
       const doc = open(type, await online(type))
@@ -87,6 +87,7 @@ switch (command) {
     if (previous) assert(compare(tag, previous.version) > 0, 'Retry metadata instead of publishing a historical tag')
     const notes = readFileSync(prefix + 'release-notes.md', 'utf8').replaceAll('\r\n', '\n').trim()
     const source = git('show', commit + ':docs/release-notes/' + tag + '.md').toString().replaceAll('\r\n', '\n').trim()
+    releaseNotes(source, tag)
     assert(notes.startsWith(source + '\n'))
     const gh = (...args) => execFileSync('gh', ['release', ...args, '--repo', repo], { stdio: 'inherit' })
     const find = async () => (await api('repos/' + repo + '/releases?per_page=100')).find(r => r.tag_name === tag)
@@ -115,6 +116,7 @@ switch (command) {
     break
   }
   case 'monitor':
+    await checkSchedule()
     for (const type of ['update', 'cores', 'rules']) {
       const doc = open(type, await online(type))
       assert(Date.parse(doc.expiresAt) - Date.now() > 3 * 86400000, type + ' expires soon')

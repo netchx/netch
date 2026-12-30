@@ -5,8 +5,8 @@ import { writeFileSync, readFileSync, mkdirSync, mkdtempSync } from 'node:fs'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { open, seal, preflight, day } from './manifest.mjs'
-import { mergeApp } from './sources.mjs'
-import { syncWebsite, syncCores, updatePages, publishPair } from './sync.mjs'
+import { coreSources, git, mergeApp, releaseNotes } from './sources.mjs'
+import { checkSchedule, generate, syncWebsite, syncCores, updatePages, publishPair } from './sync.mjs'
 
 const pair = () => generateKeyPairSync('ec', { namedCurve: 'prime256v1' })
 const encode = key => key.publicKey.export({ type: 'spki', format: 'der' }).toString('base64')
@@ -123,4 +123,63 @@ test('partial draft resumes from the original pair without overwriting published
   release.assets = [{ ...assets[0], digest: 'sha256:changed' }]
   await assert.rejects(run)
   assert.equal(commands.length, 2)
+})
+
+test('scheduled runs reuse existing component feeds and advance only changed data', async () => {
+  const commit = git('rev-parse', 'HEAD').toString().trim()
+  let pacTag = '202612290344'
+  const options = {
+    pem: pem(cores), roots, daily: true,
+    tested: Object.fromEntries(Object.keys(coreSources).map(name => [name, name])),
+    query: name => ({ version: '1.0.0', file: { sha256: name } }),
+    readRules: () => ({ commit, pacTag, pac: [] })
+  }
+  for (const type of ['cores', 'rules']) {
+    const initial = await generate(type, null, options)
+    const again = await generate(type, initial.envelope, { ...options, daily: false })
+    assert.equal(again.envelope, initial.envelope)
+    assert.deepEqual(again.failures, [])
+    assert.equal(again.stable, undefined)
+    if (type === 'rules') {
+      pacTag = '202612300344'
+      const next = await generate(type, again.envelope, options)
+      assert.equal(open(type, next.envelope, roots).revision, 2)
+    }
+  }
+})
+
+test('stable notes must be publishable before creating the release', () => {
+  const notes = readFileSync('docs/release-notes/2.3.1.md', 'utf8')
+  assert(releaseNotes(notes, '2.3.1').zh.startsWith('- '))
+  assert.throws(() => releaseNotes('## English Changelog\\n- Missing Chinese', '2.4.0'))
+  assert.throws(() => releaseNotes(notes.trim() + '\\n- {{ template }}', '2.4.0'))
+})
+
+test('skipped WinTUN probe cannot invalidate the entire core feed on renewal', async () => {
+  const now = Date.now()
+  const candidate = { version: '1.0.0', file: { sha256: 'a' } }
+  const tested = Object.fromEntries(Object.keys(coreSources).map(name => [name, 'a']))
+  const old = await syncCores(null, tested, true, () => candidate, now - 15 * day)
+  const daily = await syncCores(old.body, tested, true, () => candidate, now)
+  assert.equal(daily.body.cores.WinTUN.checkedAt, new Date(now).toISOString())
+  const next = await syncCores(old.body, tested, false, () => candidate, now)
+  assert.equal(next.body.cores.WinTUN.stale, true)
+  assert.equal(next.body.cores.WinTUN.checkedAt, old.body.cores.WinTUN.checkedAt)
+  assert.deepEqual(next.failures, ['WinTUN'])
+})
+
+test('monitor flags failed schedules and checks each retried feed independently', async () => {
+  const now = Date.now()
+  const runs = [{ id: 1, event: 'schedule', created_at: new Date(now).toISOString() }]
+  const jobs = [{ name: 'update', conclusion: 'success' }, { name: 'rules', conclusion: 'failure' },
+    { name: 'cores', conclusion: 'failure' }]
+  const retried = [{ name: 'rules', conclusion: 'success' }, { name: 'cores', conclusion: 'skipped' }]
+  const get = async path => path.endsWith('metadata.yml') ? { state: 'active' } : path.endsWith('/jobs')
+    ? { jobs: path.endsWith('/1/jobs') ? jobs : retried } : { workflow_runs: runs }
+  await assert.rejects(checkSchedule(get, now), /rules sync failed/)
+  runs.unshift({ id: 2, event: 'workflow_dispatch', created_at: new Date(now).toISOString() })
+  await assert.rejects(checkSchedule(get, now), /cores sync failed/)
+  retried[1].conclusion = 'success'
+  await checkSchedule(get, now)
+  await assert.rejects(checkSchedule(get, now + day), /No completed schedule/)
 })

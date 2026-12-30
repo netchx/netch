@@ -5,7 +5,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { isDeepStrictEqual } from 'node:util'
 import { compare, content, day, open, seal, versionPattern } from './manifest.mjs'
-import { api, application, bootstrap, coreSources, git, latest, mergeApp, pacRepo, repo, request, rules, site, tag231, url } from './sources.mjs'
+import { validateBullets, api, application, bootstrap, coreSources, git, latest, mergeApp, pacRepo, repo, request, rules, site, tag231, url } from './sources.mjs'
 
 const folder = 'docs/public/updates/v1'
 const read = path => readFileSync(path, 'utf8')
@@ -23,6 +23,7 @@ export function updatePages(dir, stable, before) {
   }
   const version = stable.version
   assert.match(version, versionPattern)
+  assert(!version.includes('-'))
   function replace(text, pattern, count) {
     let n = 0
     const result = text.replace(pattern, (match, current) => {
@@ -44,8 +45,7 @@ export function updatePages(dir, stable, before) {
       assert.equal(heading[1], before)
       assert(!text.includes('## ' + version + '\n'))
       const notes = stable[lang]
-      assert(notes.split('\n').every(line => line.startsWith('- ') && !/[<>{}\[\]\\]|```|~~~/.test(line)),
-        'Release notes must be simple Markdown bullets')
+      validateBullets(notes)
       return text.slice(0, heading.index) + `## ${version}\n\n${notes}\n\n` + text.slice(heading.index)
     })
   }
@@ -78,7 +78,14 @@ export async function syncCores(old, tested, daily, query = latest, now = Date.n
   let verified = 0
   await Promise.all(Object.keys(coreSources).map(async name => {
     const prev = old?.cores[name]
-    if (name === 'WinTUN' && !daily && prev) return
+    if (name === 'WinTUN' && !daily && prev) {
+      // A skipped daily probe cannot extend an old check across another renewal.
+      if (now - Date.parse(prev.checkedAt) >= 14 * day) {
+        cores[name] = { ...prev, stale: true }
+        failures.push(name)
+      }
+      return
+    }
     try {
       const candidate = await query(name)
       const last = prev?.releases[0]
@@ -95,13 +102,20 @@ export async function syncCores(old, tested, daily, query = latest, now = Date.n
     }
   }))
   assert(verified > 0, 'No verified upstream core data')
-  const unchanged = old && Object.keys(coreSources).every(name =>
+  const previousWinTun = old?.cores.WinTUN
+  const refreshWinTun = daily && previousWinTun && !cores.WinTUN.stale &&
+    now - Date.parse(previousWinTun.checkedAt) >= 10 * day
+  const unchanged = old && !refreshWinTun && Object.keys(coreSources).every(name =>
     cores[name]?.stale === old.cores[name]?.stale && isDeepStrictEqual(cores[name]?.releases, old.cores[name]?.releases))
   return { body: unchanged ? { cores: old.cores } : { cores }, refreshed: { cores }, failures }
 }
 
-async function generate(type, previous, tag, expected, tested, daily, pem) {
-  const doc = previous && open(type, previous, undefined, Date.now(), true)
+async function latestRules() {
+  return rules(await api('repos/' + pacRepo + '/releases/latest'), 'origin/v2')
+}
+
+export async function generate(type, previous, { tag, expected, tested, daily, pem, roots, query, readRules = latestRules }) {
+  const doc = previous && open(type, previous, roots, Date.now(), true)
   const old = doc && content(doc)
   const renew = !doc || Date.parse(doc.expiresAt) - Date.now() <= (type === 'update' ? 21 : 4) * day
   let body, failures = []
@@ -109,23 +123,24 @@ async function generate(type, previous, tag, expected, tested, daily, pem) {
     body = old
     if (tag) body = mergeApp(old, await verifyRelease(tag, expected))
     assert(body, 'Bootstrap 2.3.1 before scheduled renewal')
-    if (renew) {
-      for (const item of [body.stable, body.prerelease].filter(Boolean))
+    if (renew || tag) {
+      for (const item of [body.stable, body.prerelease].filter(item => item && item.tag !== tag))
         assert.deepEqual(await verifyRelease(item.tag, [item.selfContained, item.frameworkDependent], true), item)
     }
   } else if (type === 'rules') {
-    body = rules(await api('repos/' + pacRepo + '/releases/latest'), 'origin/v2')
+    body = await readRules()
     if (old) {
       git('merge-base', '--is-ancestor', old.commit, body.commit)
       assert(body.pacTag >= old.pacTag)
       if (body.pacTag === old.pacTag) assert.deepEqual(body.pac, old.pac)
     }
   } else {
-    const result = await syncCores(old, tested, daily)
+    const result = await syncCores(old, tested, daily, query)
     body = renew ? result.refreshed : result.body
     failures = result.failures
   }
-  const envelope = seal(type, body, previous, pem)
+  const envelope = seal(type, body, previous, pem, roots)
+  if (type !== 'update') return { envelope, failures }
   return { envelope, failures, stable: body.stable, before: old?.stable.version ?? '2.3.1' }
 }
 
@@ -141,7 +156,7 @@ export async function publish(type, tag, expected, tested, daily, pem, token) {
   assert(token && pem, 'Missing environment credentials')
   assert.equal((await api('user', token)).login, 'netchx-org')
   return syncWebsite(type, tag, websiteGit(token),
-    previous => generate(type, previous, tag, expected, tested, daily, pem))
+    previous => generate(type, previous, { tag, expected, tested, daily, pem }))
 }
 
 // Always regenerate from the winning HEAD after a non-fast-forward. Never replay
@@ -176,6 +191,27 @@ export async function syncWebsite(type, tag, remote, build) {
     }
     return { head: changed ? run('rev-parse', 'HEAD') : null, envelope, failures }
   }
+}
+
+// A manual retry can recover one feed without hiding another feed's failure.
+export async function checkSchedule(get = api, now = Date.now()) {
+  const actions = 'repos/' + repo + '/actions/'
+  const workflow = actions + 'workflows/metadata.yml'
+  assert.equal((await get(workflow)).state, 'active', 'Metadata schedule disabled')
+  const runs = await get(workflow + '/runs?branch=v2&status=completed&per_page=100')
+  const recent = runs.workflow_runs.filter(run => now - Date.parse(run.created_at) < day)
+  assert(recent.some(run => run.event === 'schedule'), 'No completed schedule in 24 hours')
+  const pending = new Set(['update', 'cores', 'rules'])
+  for (const run of recent) {
+    const { jobs } = await get(actions + 'runs/' + run.id + '/jobs')
+    for (const { name, conclusion } of jobs) {
+      if (!pending.has(name) || conclusion === 'skipped') continue
+      assert.equal(conclusion, 'success', 'Latest ' + name + ' sync failed in run ' + run.id)
+      pending.delete(name)
+    }
+    if (!pending.size) return
+  }
+  assert.fail('Missing recent sync: ' + [...pending].join(', '))
 }
 
 export async function verifyOnline(type, expected, token, head) {

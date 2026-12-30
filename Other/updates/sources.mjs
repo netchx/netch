@@ -49,6 +49,23 @@ export function asset(release, repository, name, pin) {
   return { name, size: a.size, sha256 }
 }
 
+export function validateBullets(text) {
+  assert(text.split('\n').every(line => line.startsWith('- ') && !/[<>{}\[\]\\]|```|~~~/.test(line)),
+    'Release notes must be simple Markdown bullets')
+}
+
+export function releaseNotes(notes, tag) {
+  const normalized = notes.replaceAll('\r\n', '\n').trim()
+  const parts = normalized.match(/^## 中文更新日志\n+([\s\S]+?)\n+## English Changelog\n+([\s\S]+)$/)
+  assert(parts, 'Missing bilingual release notes')
+  const zh = parts[1].trim(), en = parts[2].trim()
+  if (!tag.includes('-')) {
+    validateBullets(zh)
+    validateBullets(en)
+  }
+  return { normalized, zh, en }
+}
+
 export function application(release, tag, commit, notes, expected) {
   assert.match(tag, versionPattern)
   assert.match(commit, /^[a-f0-9]{40}$/)
@@ -56,9 +73,7 @@ export function application(release, tag, commit, notes, expected) {
   assert.equal(release.assets.length, 2)
   const releaseUrl = `https://github.com/${repo}/releases/tag/${tag}`
   assert.equal(release.html_url, releaseUrl)
-  const normalized = notes.replaceAll('\r\n', '\n').trim()
-  const parts = normalized.match(/^## 中文更新日志\n+([\s\S]+?)\n+## English Changelog\n+([\s\S]+)$/)
-  assert(parts, 'Missing bilingual release notes')
+  const { normalized, zh, en } = releaseNotes(notes, tag)
   const body = release.body.replaceAll('\r\n', '\n')
   assert(body.startsWith(normalized + '\n') && body.includes('## 下载与启动 / Download & Launch'))
   const table = body.split('\n## SHA256\n')
@@ -71,7 +86,7 @@ export function application(release, tag, commit, notes, expected) {
     if (expected) assert.deepEqual(file, expected[i])
     return file
   })
-  return { version: tag, tag, commit, releaseUrl, zh: parts[1].trim(), en: parts[2].trim(),
+  return { version: tag, tag, commit, releaseUrl, zh, en,
     selfContained: files[0], frameworkDependent: files[1] }
 }
 

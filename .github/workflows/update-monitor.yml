@@ -16,8 +16,4 @@ jobs:
       - name: Check schedule and online expiry
         env:
           GH_TOKEN: ${{ github.token }}
-        run: |
-          test "$(gh api repos/netchx/netch/actions/workflows/metadata.yml --jq .state)" = active
-          last=$(gh api 'repos/netchx/netch/actions/workflows/metadata.yml/runs?event=schedule&per_page=1' --jq '.workflow_runs[0].created_at')
-          test -n "$last" && test $(( $(date +%s) - $(date -d "$last" +%s) )) -lt 86400
-          node Other/updates/cli.mjs monitor
+        run: node Other/updates/cli.mjs monitor
