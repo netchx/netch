@@ -24,8 +24,9 @@ internal static class MieruProfileReader
         [ProtoMember(4)] public int? Mtu { get; set; }
         [ProtoMember(5)] public Multiplexing? Multiplexing { get; set; }
         [ProtoMember(6)] public int Handshake { get; set; }
-        [ProtoMember(7)] public byte[]? TrafficPattern { get; set; }
-        [ProtoMember(8)] public byte[]? Dialer { get; set; }
+        // These are embedded messages. Keep occurrences in wire order so unknown fields survive merging.
+        [ProtoMember(7)] public List<byte[]> TrafficPatternParts { get; } = [];
+        [ProtoMember(8)] public List<byte[]> DialerParts { get; } = [];
     }
 
     [ProtoContract]
@@ -84,10 +85,16 @@ internal static class MieruProfileReader
         Each(config.Profiles, "profile", data =>
         {
             var profile = Read<Profile>(data);
-            if (profile.Dialer is { Length: > 0 })
+            if (profile.DialerParts.Any(part => part.Length > 0))
                 throw new SubscriptionParseException(SubscriptionIssueKind.UnsupportedOption, "dialer", "Mieru proxy chaining is unsupported.");
             if (profile.User is not { Name.Length: > 0, Password.Length: > 0 } user)
                 throw new SubscriptionParseException(SubscriptionIssueKind.MissingField, "user", "Mieru requires a username and a usable password.");
+            byte[] pattern = profile.TrafficPatternParts switch
+            {
+                [] => [],
+                [var single] => single,
+                var fragments => fragments.SelectMany(part => part).ToArray()
+            };
             var extra = new ProtocolExtraItem
             {
                 MieruProfile = profile.Name,
@@ -103,7 +110,7 @@ internal static class MieruProfileReader
                     0 => null, 1 => "HANDSHAKE_STANDARD", 2 => "HANDSHAKE_NO_WAIT",
                     _ => throw MieruUtil.Invalid("handshake-mode", "Unknown Mieru handshake mode.")
                 },
-                MieruTrafficPattern = profile.TrafficPattern is { Length: > 0 } pattern ? Convert.ToBase64String(pattern) : null
+                MieruTrafficPattern = pattern.Length > 0 ? Convert.ToBase64String(pattern) : null
             };
             Each(profile.Servers, "server", server =>
             {

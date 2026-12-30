@@ -15,8 +15,6 @@ namespace Netch.Controllers;
 
 public class NFController : IModeController
 {
-    private Redirector _mode = null!;
-    private RedirectorConfig _rdrConfig = null!;
     private static readonly object RuleSync = new();
     private SceneRoutePlan? _plan;
     private IReadOnlyDictionary<int, ushort> _ports = new Dictionary<int, ushort>();
@@ -34,7 +32,7 @@ public class NFController : IModeController
 
     public string Name => "Redirector";
 
-    public Redirector CurrentMode => _mode;
+    public Redirector? CurrentMode { get; private set; }
     internal bool CanHandleNewProcess(string pattern) => _plan?.CanHandleNewProcess(pattern) ?? true;
 
     public ModeFeature Features => ModeFeature.SupportIPv6 | ModeFeature.SupportSocks5Auth;
@@ -44,28 +42,27 @@ public class NFController : IModeController
         if (mode is not Redirector processMode)
             throw new InvalidOperationException();
 
-        _mode = processMode;
-        _rdrConfig = Global.Settings.Redirector;
+        var defaults = Global.Settings.Redirector;
 
         CheckDriver();
 
-        Dial(NameList.AIO_FILTERLOOPBACK, _mode.FilterLoopback);
-        Dial(NameList.AIO_FILTERINTRANET, _mode.FilterIntranet);
-        Dial(NameList.AIO_FILTERPARENT, _mode.FilterParent ?? _rdrConfig.FilterParent);
-        Dial(NameList.AIO_FILTERICMP, _mode.FilterICMP ?? _rdrConfig.FilterICMP);
-        if (_mode.FilterICMP ?? _rdrConfig.FilterICMP)
-            Dial(NameList.AIO_ICMPING, (_mode.FilterICMP != null ? _mode.ICMPDelay ?? 10 : _rdrConfig.ICMPDelay).ToString());
+        Dial(NameList.AIO_FILTERLOOPBACK, processMode.FilterLoopback);
+        Dial(NameList.AIO_FILTERINTRANET, processMode.FilterIntranet);
+        Dial(NameList.AIO_FILTERPARENT, processMode.FilterParent ?? defaults.FilterParent);
+        Dial(NameList.AIO_FILTERICMP, processMode.FilterICMP ?? defaults.FilterICMP);
+        if (processMode.FilterICMP ?? defaults.FilterICMP)
+            Dial(NameList.AIO_ICMPING, (processMode.FilterICMP != null ? processMode.ICMPDelay ?? 10 : defaults.ICMPDelay).ToString());
 
-        Dial(NameList.AIO_FILTERTCP, _mode.FilterTCP ?? _rdrConfig.FilterTCP);
-        Dial(NameList.AIO_FILTERUDP, _mode.FilterUDP ?? _rdrConfig.FilterUDP);
+        Dial(NameList.AIO_FILTERTCP, processMode.FilterTCP ?? defaults.FilterTCP);
+        Dial(NameList.AIO_FILTERUDP, processMode.FilterUDP ?? defaults.FilterUDP);
 
         // DNS
-        Dial(NameList.AIO_FILTERDNS, _mode.FilterDNS ?? _rdrConfig.FilterDNS);
-        Dial(NameList.AIO_DNSONLY, _mode.HandleOnlyDNS ?? _rdrConfig.HandleOnlyDNS);
-        Dial(NameList.AIO_DNSPROX, (_mode.DNSProxy ?? _rdrConfig.DNSProxy) && _plan is not { DnsRoute: 0 });
-        if (_mode.FilterDNS ?? _rdrConfig.FilterDNS)
+        Dial(NameList.AIO_FILTERDNS, processMode.FilterDNS ?? defaults.FilterDNS);
+        Dial(NameList.AIO_DNSONLY, processMode.HandleOnlyDNS ?? defaults.HandleOnlyDNS);
+        Dial(NameList.AIO_DNSPROX, (processMode.DNSProxy ?? defaults.DNSProxy) && _plan is not { DnsRoute: 0 });
+        if (processMode.FilterDNS ?? defaults.FilterDNS)
         {
-            var dnsStr = _mode.FilterDNS != null ? _mode.DNSHost : _rdrConfig.DNSHost;
+            var dnsStr = processMode.FilterDNS != null ? processMode.DNSHost : defaults.DNSHost;
 
             dnsStr = dnsStr.ValueOrDefault() ?? $"{Constants.DefaultPrimaryDNS}:53";
 
@@ -90,12 +87,13 @@ public class NFController : IModeController
         Dial(NameList.AIO_TRACKUNMATCHED, ConnectionTrackerService.Instance.TrackUnmatched);
 
         // Mode Rule (preserving active hot-rule overlay on suspend/resume)
+        CurrentMode = processMode;
         HotReloadRules(ConnectionTrackerService.Instance.PendingHotRules);
 
         if (!await InitAsync())
             throw new MessageException("Redirector start failed.");
 
-        ConnectionTrackerService.Instance.OnSessionStarted(this, _mode);
+        ConnectionTrackerService.Instance.OnSessionStarted(this, processMode);
     }
 
     public async Task StopAsync()
@@ -109,7 +107,8 @@ public class NFController : IModeController
     {
         lock (RuleSync)
         {
-            var (handle, bypass, handleIps, bypassIps) = overlay.BuildEffectiveRules(_mode);
+            var mode = CurrentMode ?? throw new InvalidOperationException("No process mode is loaded.");
+            var (handle, bypass, handleIps, bypassIps) = overlay.BuildEffectiveRules(mode);
             var groups = _plan == null ? null :
                 BuildGroups(_plan, handle, _savedRouteRules.Entries.Concat(overlay.Entries));
             DialRuleSnapshot(handle, bypass, handleIps, bypassIps, groups);
@@ -167,7 +166,7 @@ public class NFController : IModeController
                 foreach (var edit in saved)
                     if (edit.Kind is HotRuleKind.HandleIp or HotRuleKind.BypassIp)
                         _savedRouteRules.Add(edit.Kind, edit.Pattern);
-            _mode = updatedBase;
+            CurrentMode = updatedBase;
         }
     }
 

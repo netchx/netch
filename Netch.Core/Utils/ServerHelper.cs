@@ -23,7 +23,10 @@ public static class ServerHelper
             .GetExportedTypes()
             .Where(type => type.GetInterfaces().Contains(typeof(IServerUtil)));
 
-        ServerUtilDictionary = serversUtilsTypes.Select(t => (IServerUtil)Activator.CreateInstance(t)!).ToDictionary(util => util.TypeName);
+        ServerUtilDictionary = serversUtilsTypes
+            .Select(t => Activator.CreateInstance(t) as IServerUtil
+                         ?? throw new InvalidOperationException($"Could not create server utility {t.FullName}."))
+            .ToDictionary(util => util.TypeName);
     }
 
     public static Dictionary<string, IServerUtil> ServerUtilDictionary { get; }

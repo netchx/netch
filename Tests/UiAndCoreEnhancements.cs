@@ -28,6 +28,20 @@ public class UiAndCoreEnhancements
         public override string Name => "test-guard";
     }
 
+    private sealed class MissingArgumentText
+    {
+        public override string? ToString() => null;
+    }
+
+    [TestMethod]
+    public void ShareArgumentsPreserveFlagsAndRejectValuesWithoutText()
+    {
+        Assert.AreEqual("--destination 127.0.0.1:1080 --preset uu",
+            Arguments.Format(["--destination", "127.0.0.1:1080", "--preset uu", SpecialArgument.Flag,
+                "--username", null, "--password", " "]));
+        Assert.ThrowsExactly<FormatException>(() => Arguments.Format(["--port", new MissingArgumentText()]));
+    }
+
     [TestMethod]
     public void LogLineParserNormalizesAllCoresAndPreservesContinuationLevel()
     {

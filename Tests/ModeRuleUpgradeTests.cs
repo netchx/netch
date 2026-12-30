@@ -48,6 +48,23 @@ public class ModeRuleUpgradeTests
     }
 
     [TestMethod]
+    public void JsonModeAcceptsNamesAndNumbersAndRejectsInvalidTypes()
+    {
+        using var fixture = new UpgradeFixture();
+        var path = fixture.Mode("test.json");
+        foreach (var token in new[] { "1", "\"ShareMode\"" })
+        {
+            fixture.PutMode("test.json", $"{{\"type\":{token}}}");
+            Assert.IsInstanceOfType<ShareMode>(ModeHelper.LoadMode(path, fixture.ModeRoot));
+        }
+        foreach (var token in new[] { "null", "999", "\"unknown\"" })
+        {
+            fixture.PutMode("test.json", $"{{\"type\":{token}}}");
+            Assert.ThrowsExactly<JsonException>(() => ModeHelper.LoadMode(path, fixture.ModeRoot));
+        }
+    }
+
+    [TestMethod]
     public void RuleBlobsTreatOptionalFinalNewlineAsEquivalent()
     {
         using var fixture = new UpgradeFixture();

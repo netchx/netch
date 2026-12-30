@@ -22,7 +22,8 @@ public class ServerConverterWithTypeDiscriminator : JsonConverter<Server>
             throw new JsonException("Server ConfigType is missing or invalid.");
 
         var type = ServerHelper.GetTypeByTypeName(typeName);
-        return (Server)jsonElement.Deserialize(type)!;
+        return jsonElement.Deserialize(type) as Server
+               ?? throw new JsonException($"Could not deserialize a {typeName} server.");
     }
 
     public override void Write(Utf8JsonWriter writer, Server value, JsonSerializerOptions options)

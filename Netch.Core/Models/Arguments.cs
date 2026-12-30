@@ -30,7 +30,8 @@ public static class Arguments
                     continue;
                 default:
                     tokens.Add(key);
-                    tokens.Add(valueObj.ToString()!);
+                    tokens.Add(valueObj.ToString() ??
+                        throw new FormatException($"argument value at array index {i + 1} cannot be formatted"));
                     break;
             }
         }

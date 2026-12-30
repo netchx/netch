@@ -21,7 +21,7 @@ public class ModeConverterWithTypeDiscriminator : JsonConverter<Mode>
         var modeTypeEnum = modeTypeToken.ValueKind switch
         {
             JsonValueKind.Number => (ModeType)modeTypeToken.GetInt32(),
-            JsonValueKind.String => Enum.Parse<ModeType>(modeTypeToken.GetString()!),
+            JsonValueKind.String when Enum.TryParse<ModeType>(modeTypeToken.GetString(), out var type) => type,
             _ => throw new JsonException()
         };
 
@@ -31,7 +31,7 @@ public class ModeConverterWithTypeDiscriminator : JsonConverter<Mode>
             ModeType.TunMode => typeof(TunMode),
             ModeType.ShareMode => typeof(ShareMode),
             ModeType.WebProxyMode => typeof(WebProxyMode),
-            _ => throw new ArgumentOutOfRangeException()
+            _ => throw new JsonException("Unknown mode type.")
         };
 
         return (Mode?)jsonElement.Deserialize(modeType, options);

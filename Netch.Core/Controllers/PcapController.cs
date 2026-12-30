@@ -11,9 +11,6 @@ namespace Netch.Controllers;
 
 public class PcapController : Guard, IModeController
 {
-    private ShareMode _mode = null!;
-    private SocksServer _server = null!;
-
     public PcapController() : base("pcap2socks.exe", encoding: Encoding.UTF8)
     {
         AppEvents.OpenShareModeLog();
@@ -31,19 +28,17 @@ public class PcapController : Guard, IModeController
             throw new InvalidOperationException();
 
         await CoreVersion.RequireStableAsync(ExecutablePath);
-        _server = server;
-        _mode = shareMode;
 
         var outboundNetworkInterface = NetworkInterfaceUtils.GetBest();
 
         var arguments = new List<object?>
         {
             "--interface", $@"\Device\NPF_{outboundNetworkInterface.Id}",
-            "--destination", $"{await _server.AutoResolveHostnameAsync()}:{_server.Port}",
-            _mode.Argument, SpecialArgument.Flag
+            "--destination", $"{await server.AutoResolveHostnameAsync()}:{server.Port}",
+            shareMode.Argument, SpecialArgument.Flag
         };
 
-        if (_server.Auth())
+        if (server.Auth())
             arguments.AddRange(new[]
             {
                 "--username", server.Username,

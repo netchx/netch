@@ -86,6 +86,26 @@ public sealed class RecoveryTests
     }
 
     [TestMethod]
+    [DataRow("""{"SubscribeLink":null}""", "")]
+    [DataRow("""{"SubscribeLink":[{"Remark":"Legacy"}]}""", "Legacy")]
+    [DataRow("""{"Subscription":[{"Remark":"Current"}],"SubscribeLink":[{"Remark":"Legacy"}]}""", "Current")]
+    public async Task LegacySubscriptionFallbackSurvivesReload(string json, string expected)
+    {
+        Bootstrap.PrepareDataDirectories(_root.FullName);
+        File.WriteAllText(SettingsPath, json);
+        var settings = await Configuration.LoadSettingsAsync(SettingsPath);
+        await Configuration.WriteSettingsAsync(settings, SettingsPath);
+        var reloaded = await Configuration.LoadSettingsAsync(SettingsPath);
+        if (expected.Length == 0)
+            Assert.IsEmpty(reloaded.Subscription);
+        else
+        {
+            Assert.HasCount(1, reloaded.Subscription);
+            Assert.AreEqual(expected, reloaded.Subscription[0].Remark);
+        }
+    }
+
+    [TestMethod]
     public async Task InvalidBackupIsPreservedInsteadOfCreatingDefaults()
     {
         Bootstrap.PrepareDataDirectories(_root.FullName);

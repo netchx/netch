@@ -21,6 +21,17 @@ namespace Tests;
 public class ProcessConnectionAndIpFilterTests
 {
     [TestMethod]
+    public void ProcessRulesNeedALoadedModeAndTrackTheCommittedBase()
+    {
+        var controller = new NFController();
+        Assert.IsNull(controller.CurrentMode);
+        Assert.ThrowsExactly<InvalidOperationException>(() => controller.HotReloadRules(new HotRuleOverlay()));
+        var updated = new Redirector { Handle = ["game.exe"] };
+        controller.CommitBaseModeUpdate(updated, []);
+        Assert.AreSame(updated, controller.CurrentMode);
+    }
+
+    [TestMethod]
     public void RedirectorSelfBypassRulesMatchOnlyAppBinAndSelectedCore()
     {
         const string root = @"D:\Apps\Netch";

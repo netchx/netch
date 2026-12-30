@@ -243,8 +243,8 @@ public class Setting
     {
         set
         {
-            if (Subscription == null! || !Subscription.Any())
-                Subscription = value.Deserialize<List<Subscription>>()!;
+            if (Subscription is not { Count: > 0 } && value.Deserialize<List<Subscription>>() is { } legacy)
+                Subscription = legacy;
         }
     }
 

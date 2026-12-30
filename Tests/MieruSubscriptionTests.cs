@@ -186,6 +186,24 @@ public sealed class MieruSubscriptionTests
     }
 
     [TestMethod]
+    public void RepeatedEmbeddedMessagesKeepAllTrafficFieldsAndCannotEraseADialer()
+    {
+        var endpoint = Endpoint("node.example", Field(3, [8, 80, 16, 2]));
+        var link = Link([
+            .. Profile("dial", [.. endpoint, .. Field(8, [8, 1]), .. Field(8, [])]),
+            .. Profile("ok", [.. Field(7, [8, 1]), .. endpoint, .. Field(7, [26, 2, 16, 42]),
+                .. Field(7, []), .. Field(8, [])])
+        ]);
+
+        var node = ShareLink.ParseText(link, out var skipped).Single();
+        Assert.AreEqual(1, skipped);
+        Assert.AreEqual("ok", node.ProtoExtra.MieruProfile);
+        var pattern = Convert.ToBase64String(new byte[] { 8, 1, 26, 2, 16, 42 });
+        Assert.AreEqual(pattern, node.ProtoExtra.MieruTrafficPattern);
+        Assert.AreEqual(pattern, ShareLink.ParseText(ShareLink.GetShareLink(node)).Single().ProtoExtra.MieruTrafficPattern);
+    }
+
+    [TestMethod]
     public void MalformedNestedMessagesAndUnsupportedDialersAreIsolated()
     {
         var tcp = Field(3, [8, 81, 16, 2]);
