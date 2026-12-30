@@ -21,12 +21,14 @@ public static class Configuration
 
     private static readonly AsyncLock _lock = new();
 
-    private static readonly JsonSerializerOptions JsonSerializerOptions = Global.NewCustomJsonSerializerOptions();
+    private static readonly NodeJson Json;
 
     static Configuration()
     {
-        JsonSerializerOptions.Converters.Add(new ServerConverterWithTypeDiscriminator());
-        JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
+        var options = Global.NewCustomJsonSerializerOptions();
+        options.Converters.Add(new ServerConverterWithTypeDiscriminator());
+        options.Converters.Add(new JsonStringEnumConverter());
+        Json = new NodeJson(options);
     }
 
     public static async Task LoadAsync()
@@ -87,7 +89,7 @@ public static class Configuration
 
             await using (var fs = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
             {
-                settings = await JsonSerializer.DeserializeAsync<Setting>(fs, JsonSerializerOptions)
+                settings = await JsonSerializer.DeserializeAsync(fs, Json.Setting)
                     ?? throw new JsonException("Missing configuration.");
             }
 
@@ -326,7 +328,7 @@ public static class Configuration
         var tempFile = path + ".tmp";
         await using (var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
         {
-            await JsonSerializer.SerializeAsync(fileStream, settings, JsonSerializerOptions);
+            await JsonSerializer.SerializeAsync(fileStream, settings, Json.Setting);
         }
 
         if (File.Exists(path))

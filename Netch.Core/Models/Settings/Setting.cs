@@ -243,7 +243,7 @@ public class Setting
     {
         set
         {
-            if (Subscription is not { Count: > 0 } && value.Deserialize<List<Subscription>>() is { } legacy)
+            if (Subscription is not { Count: > 0 } && value.Deserialize(NodeJson.Default.ListSubscription) is { } legacy)
                 Subscription = legacy;
         }
     }

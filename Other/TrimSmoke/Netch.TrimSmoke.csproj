@@ -1,0 +1,19 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <PropertyGroup>
+    <OutputType>Exe</OutputType>
+    <TargetFramework>net10.0-windows10.0.19041.0</TargetFramework>
+    <RuntimeIdentifier>win-x64</RuntimeIdentifier>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <IsPackable>false</IsPackable>
+    <AppBin>$(MSBuildThisFileDirectory)..\..\Netch.App\bin\x64\Release</AppBin>
+  </PropertyGroup>
+  <!-- No project references: the harness must not root code in the application's linker graph. -->
+  <ItemGroup>
+    <Reference Include="$(AppBin)\Netch.Core.dll" Private="false" />
+    <Reference Include="$(AppBin)\Netch.App.dll" Private="false" />
+    <Reference Include="$(AppBin)\QRCoder.dll" Private="false" />
+    <Reference Include="$(AppBin)\System.Management.dll" Private="false" />
+    <Reference Include="$(AppBin)\Microsoft.Win32.TaskScheduler.dll" Private="false" />
+    <Reference Include="$(AppBin)\WindowsFirewallHelper.dll" Private="false" />
+  </ItemGroup>
+</Project>

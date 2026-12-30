@@ -878,7 +878,7 @@ public sealed class ConnectionTrackerService
                     var json = Interops.Redirector.GetConnectionsJson();
                     if (!string.IsNullOrEmpty(json))
                     {
-                        var dump = JsonSerializer.Deserialize<ProcessConnectionsDump>(json);
+                        var dump = JsonSerializer.Deserialize(json, CoreJson.Default.ProcessConnectionsDump);
                         if (dump != null)
                         {
                             lock (_stateLock)
@@ -896,7 +896,7 @@ public sealed class ConnectionTrackerService
                     if (string.IsNullOrEmpty(evJson))
                         break;
 
-                    var batch = JsonSerializer.Deserialize<ProcessConnectionEventBatch>(evJson);
+                    var batch = JsonSerializer.Deserialize(evJson, CoreJson.Default.ProcessConnectionEventBatch);
                     if (batch == null)
                         break;
 

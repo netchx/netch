@@ -263,7 +263,7 @@ public static class SystemProxyStateStore
         var temp = path + ".tmp";
         try
         {
-            File.WriteAllText(temp, JsonSerializer.Serialize(state, Global.NewCustomJsonSerializerOptions()));
+            File.WriteAllText(temp, JsonSerializer.Serialize(state, CoreJson.Local.SystemProxyRecoveryState));
             File.Move(temp, path, overwrite: true);
         }
         finally
@@ -348,8 +348,7 @@ public static class SystemProxyStateStore
         SystemProxyRecoveryState? state;
         try
         {
-            state = JsonSerializer.Deserialize<SystemProxyRecoveryState>(File.ReadAllText(path),
-                Global.NewCustomJsonSerializerOptions());
+            state = JsonSerializer.Deserialize(File.ReadAllText(path), CoreJson.Local.SystemProxyRecoveryState);
             if (state?.Previous == null || string.IsNullOrWhiteSpace(state.AppliedEndpoint) ||
                 !(string.Equals(state.AppliedKind, "Global", StringComparison.OrdinalIgnoreCase) ||
                   string.Equals(state.AppliedKind, "Pac", StringComparison.OrdinalIgnoreCase)))

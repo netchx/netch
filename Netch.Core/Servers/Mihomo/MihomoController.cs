@@ -278,7 +278,7 @@ public sealed class MihomoController : Guard, IServerController
     {
         var directory = Directory.CreateDirectory(Path.Combine(Global.NetchDir, "data"));
         var path = Path.Combine(Global.NetchDir, Constants.TempConfig);
-        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(config, Global.NewCustomJsonSerializerOptions()));
+        await File.WriteAllTextAsync(path, JsonSerializer.Serialize(config, ProxyConfigJson.Instance.DictionaryStringObject));
         var arguments = $"-d \"{directory.FullName}\" -f \"{path}\"";
         await CheckConfigAsync(arguments);
         return arguments;

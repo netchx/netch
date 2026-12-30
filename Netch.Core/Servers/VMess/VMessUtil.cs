@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
@@ -49,7 +50,7 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             alpn = item.Alpn,
             fp = item.Fingerprint,
             insecure = item.AllowInsecure switch { true => "1", false => "0", _ => null },
-            extra = item.Extra.IsNotEmpty() ? JsonSerializer.SerializeToElement(item.Extra) : null,
+            extra = item.Extra.IsNotEmpty() ? JsonSerializer.SerializeToElement(item.Extra, CoreJson.Default.String) : null,
             pbk = item.PublicKey.IsNotEmpty() ? item.PublicKey : null,
             supportX25519Mlkem768 = item.ProtoExtra.RealitySupportX25519Mlkem768 switch { true => "1", false => "0", _ => null },
             mtu = item.ProtoExtra.Kcp?.Mtu?.ToString(System.Globalization.CultureInfo.InvariantCulture),
@@ -62,7 +63,7 @@ public class VMessUtil : ServerUtilBase, IServerUtil
             pcs = item.CertSha.IsNotEmpty() ? item.CertSha : null
         };
 
-        var url = JsonUtils.Serialize(vmessQRCode);
+        var url = JsonSerializer.Serialize(vmessQRCode, VmessJson.Export.VmessQRCode);
         url = Utils.Utils.Base64Encode(url);
         url = $"{Constants.ProtocolShares[EConfigType.VMess]}{url}";
 
@@ -96,7 +97,9 @@ public class VMessUtil : ServerUtilBase, IServerUtil
         result = result[Constants.ProtocolShares[EConfigType.VMess].Length..];
         result = Utils.Utils.Base64Decode(result);
 
-        var vmessQRCode = JsonUtils.Deserialize<VmessQRCode>(result);
+        VmessQRCode? vmessQRCode;
+        try { vmessQRCode = JsonSerializer.Deserialize(result, VmessJson.Default.VmessQRCode); }
+        catch (JsonException) { return null; }
         if (vmessQRCode == null)
         {
             return null;
@@ -218,4 +221,12 @@ public class VMessUtil : ServerUtilBase, IServerUtil
 
         return item;
     }
+}
+
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata,
+    PropertyNameCaseInsensitive = true, ReadCommentHandling = JsonCommentHandling.Skip)]
+[JsonSerializable(typeof(VmessQRCode))]
+internal partial class VmessJson : JsonSerializerContext
+{
+    internal static readonly VmessJson Export = new(Global.NewCustomJsonSerializerOptions());
 }

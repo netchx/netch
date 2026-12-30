@@ -14,7 +14,7 @@ public sealed class UpdateFeed
     private const string Raw = "https://raw.githubusercontent.com/netchx/NetchX.github.io/main/docs/public/updates/v1/";
     private readonly string _directory;
     private readonly Dictionary<string, Dictionary<string, string>> _keys;
-    private sealed record Entry(SignedEnvelope Envelope, string Address, string? Etag, long Revision = 0);
+    internal sealed record Entry(SignedEnvelope Envelope, string Address, string? Etag, long Revision = 0);
     private readonly record struct Snapshot(Entry Entry, UpdateManifest Manifest);
     private readonly Lock _gate = new();
 
@@ -22,7 +22,7 @@ public sealed class UpdateFeed
     {
         _directory = directory;
         using var stream = typeof(UpdateFeed).Assembly.GetManifestResourceStream("Netch.UpdateKeys") ?? throw new IOException();
-        _keys = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(stream) ?? throw new JsonException();
+        _keys = JsonSerializer.Deserialize(stream, CoreJson.Default.UpdateKeys) ?? throw new JsonException();
     }
 
     internal UpdateFeed(string directory, Dictionary<string, Dictionary<string, string>> keys)
@@ -41,7 +41,7 @@ public sealed class UpdateFeed
         var path = CachePath(type);
         if (!File.Exists(path))
             return null;
-        var entry = JsonSerializer.Deserialize<Entry>(File.ReadAllBytes(path), SignedEnvelope.Json) ?? throw new JsonException();
+        var entry = JsonSerializer.Deserialize(File.ReadAllBytes(path), SignedUpdateJson.Default.Entry) ?? throw new JsonException();
         try
         {
             return new(entry, entry.Envelope.Verify(type, _keys));
@@ -84,7 +84,7 @@ public sealed class UpdateFeed
             var temp = path + "." + Guid.NewGuid().ToString("N");
             try
             {
-                File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(entry, SignedEnvelope.Json));
+                File.WriteAllBytes(temp, JsonSerializer.SerializeToUtf8Bytes(entry, SignedUpdateJson.Default.Entry));
                 File.Move(temp, path, true);
             }
             finally { File.Delete(temp); }
@@ -132,7 +132,7 @@ public sealed class UpdateFeed
                 {
                     response.EnsureSuccessStatusCode();
                     var bytes = await response.Content.ReadAsByteArrayAsync(token);
-                    var envelope = JsonSerializer.Deserialize<SignedEnvelope>(bytes, SignedEnvelope.Json) ?? throw new JsonException();
+                    var envelope = JsonSerializer.Deserialize(bytes, SignedUpdateJson.Default.SignedEnvelope) ?? throw new JsonException();
                     entry = new(envelope, address, response.Headers.ETag?.ToString());
                 }
             }

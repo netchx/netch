@@ -1,5 +1,6 @@
 using System;
 using System.Diagnostics;
+using System.Text.Json;
 using System.Threading;
 using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
@@ -8,6 +9,16 @@ namespace Tests;
 
 internal static class CoreSchemaCheck
 {
+    public static string Serialize(object config)
+    {
+        var json = JsonSerializer.Serialize(config, Netch.ProxyConfigJson.Instance.Object);
+        using var legacy = JsonDocument.Parse(JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions()));
+        using var generated = JsonDocument.Parse(json);
+        Assert.IsTrue(JsonElement.DeepEquals(legacy.RootElement, generated.RootElement),
+            "Generated core configuration differs from the reflection serializer.");
+        return json;
+    }
+
     public static async Task RunAsync(string executable, string arguments, string label, int timeoutMs = 15000)
     {
         using var timeout = new CancellationTokenSource(timeoutMs);

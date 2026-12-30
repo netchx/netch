@@ -267,7 +267,7 @@ public class NodeEditors
         vless.Extra = """{"xPaddingBytes":"100-1000"}""";
         var saved = Save(vless);
         var config = V2rayConfigUtils.GenerateClientConfig(saved, "127.0.0.1", 19081);
-        WriteConfig("VLESS-Xray", JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions()));
+        WriteConfig("VLESS-Xray", CoreSchemaCheck.Serialize(config));
 
         saved.EchConfigList = "AQIDBA==";
         saved.EchForceQuery = "full";
@@ -867,7 +867,7 @@ public class NodeEditors
             controller.Socks5LocalPort = 19081;
             config = typeof(SingboxController).GetMethod("BuildConfig", PrivateInstance).Invoke(controller, [profile, null]);
         }
-        return JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions());
+        return CoreSchemaCheck.Serialize(config);
     }
 
     private static void WriteConfig(string name, string content)

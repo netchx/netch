@@ -44,7 +44,7 @@ public static class ServerEditorHelper
     public static Server CreateDefault(IServerUtil util)
     {
         ArgumentNullException.ThrowIfNull(util);
-        if (Activator.CreateInstance(util.ServerType) is not Server server)
+        if (NodeJson.Default.GetTypeInfo(util.ServerType)?.CreateObject?.Invoke() is not Server server)
             throw new InvalidOperationException($"Could not create server for {util.TypeName}.");
 
         switch (server.ConfigType)

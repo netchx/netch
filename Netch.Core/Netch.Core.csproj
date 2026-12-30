@@ -41,6 +41,7 @@
 
   <ItemGroup>
     <Using Include="Serilog" />
+    <InternalsVisibleTo Include="Netch.TrimSmoke" />
   </ItemGroup>
 
   <ItemGroup>

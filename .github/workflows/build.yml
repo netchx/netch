@@ -57,12 +57,18 @@ jobs:
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v3
 
-      - name: Build
+      - name: Build and test the trimmed runtime
         shell: pwsh
+        env:
+          DOTNET_CLI_UI_LANGUAGE: en-US
+          TrimmerSingleWarn: 'false'
         run: |
           $assets = @{}
-          .\build.ps1 -Configuration Release -OutputPath release -UseCache -DownloadedAssets $assets
+          $log = Join-Path $env:RUNNER_TEMP 'netch-publish.log'
+          .\build.ps1 -Configuration Release -OutputPath release -UseCache -DownloadedAssets $assets | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw 'WinUI self-contained build failed.' }
+          .\Other\TrimSmoke\Warnings.ps1 -LogPath $log
+          .\Other\TrimSmoke\Run.ps1 -Package release
           .\build.ps1 -Configuration Release -OutputPath artifacts/release-framework-dependent -SelfContained $false -UseCache -DownloadedAssets $assets
           if ($LASTEXITCODE -ne 0) { throw 'WinUI framework-dependent build failed.' }
 

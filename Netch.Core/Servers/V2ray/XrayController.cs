@@ -47,7 +47,7 @@ public sealed class XrayController : Guard, IServerController
         var config = V2rayConfigUtils.GenerateClientConfig(server, this.LocalAddress(), this.Socks5LocalPort(), serverAddress);
         await using (var fileStream = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read))
         {
-            await JsonSerializer.SerializeAsync(fileStream, config, Global.NewCustomJsonSerializerOptions());
+            await JsonSerializer.SerializeAsync(fileStream, config, ProxyConfigJson.Instance.V2rayConfig);
         }
 
         await StartGuardAsync($"run -c \"{configPath}\"");

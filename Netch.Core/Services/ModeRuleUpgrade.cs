@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization.Metadata;
 using Netch.Models;
 using Netch.Models.Modes;
 using Netch.Utils;
@@ -11,10 +12,9 @@ public static class ModeRuleUpgrade
     private const string StateFileName = "state.json";
     private const string StagedDirectoryName = "converted";
     private const string OriginalDirectoryName = "original";
-    private static readonly JsonSerializerOptions JsonOptions = Global.NewCustomJsonSerializerOptions();
 
     internal sealed record Bundle(ModeRuleManifest Manifest, Dictionary<string, string> Paths);
-    private sealed record UpgradeState(Dictionary<string, string> Paths, List<string> Created,
+    internal sealed record UpgradeState(Dictionary<string, string> Paths, List<string> Created,
         bool HadManifest, bool Committed = false, bool Archived = false);
 
     public static Task<IReadOnlyDictionary<string, string>?> ApplyAsync() =>
@@ -29,7 +29,7 @@ public static class ModeRuleUpgrade
         var dataRoot = Path.Combine(root, "data");
         var backup = Path.Combine(dataRoot, BackupDirectoryName);
         var statePath = Path.Combine(backup, StateFileName);
-        var state = Read<UpgradeState>(statePath);
+        var state = Read(statePath, CoreJson.Local.UpgradeState);
 
         // The settings replacement commits the migration. The journal covers both sides of that write.
         if (state != null && !settings.ModeRulesMigrated)
@@ -58,7 +58,7 @@ public static class ModeRuleUpgrade
         if (!ModeRuleSource.IsCurrent(settings) && !ModeRuleSource.IsLegacy(settings))
             return state?.Paths.ToDictionary(StringComparer.OrdinalIgnoreCase);
 
-        var bundle = Read<Bundle>(Path.Combine(root, "bin", ModeRuleSource.UpgradeFileName));
+        var bundle = Read(Path.Combine(root, "bin", ModeRuleSource.UpgradeFileName), CoreJson.Local.Bundle);
         if (bundle == null)
             return state?.Paths.ToDictionary(StringComparer.OrdinalIgnoreCase);
 
@@ -73,7 +73,7 @@ public static class ModeRuleUpgrade
 
         var isLegacySource = ModeRuleSource.IsLegacy(settings);
         ModeRuleManifest? oldManifest = null;
-        try { oldManifest = Read<ModeRuleManifest>(manifestPath); }
+        try { oldManifest = Read(manifestPath, CoreJson.Local.ModeRuleManifest); }
         catch (JsonException ex) { Log.Warning(ex, "Read {Path}", manifestPath); }
         if (!isLegacySource && (oldManifest?.Source == ModeRuleSource.Key ||
             !aliases.Keys.Any(path => File.Exists(Path.Combine(modeRoot, path)))))
@@ -151,7 +151,7 @@ public static class ModeRuleUpgrade
             }
 
             committed = new UpgradeState(paths, created, hadManifest);
-            Write(statePath, committed);
+            Write(statePath, committed, CoreJson.Local.UpgradeState);
             prepared = committed;
             foreach (var relative in created)
             {
@@ -159,7 +159,7 @@ public static class ModeRuleUpgrade
                 var bytes = File.ReadAllBytes(Path.Combine(backup, StagedDirectoryName, relative));
                 WriteBytes(target, bytes, overwrite: false);
             }
-            Write(manifestPath, nextManifest);
+            Write(manifestPath, nextManifest, CoreJson.Local.ModeRuleManifest);
 
             ReplaceScenePaths(settings, paths);
             UseNewSource(settings);
@@ -255,7 +255,7 @@ public static class ModeRuleUpgrade
         if (!state.Committed)
         {
             state = state with { Committed = true };
-            Write(statePath, state);
+            Write(statePath, state, CoreJson.Local.UpgradeState);
         }
         foreach (var (oldId, newId) in state.Paths)
         {
@@ -269,7 +269,7 @@ public static class ModeRuleUpgrade
             File.Move(source, destination);
         }
         var archived = state with { Archived = true };
-        Write(statePath, archived);
+        Write(statePath, archived, CoreJson.Local.UpgradeState);
         foreach (var relative in state.Created)
             File.Delete(Path.Combine(backup, StagedDirectoryName, relative));
         return archived;
@@ -298,11 +298,11 @@ public static class ModeRuleUpgrade
         }
     }
 
-    private static T? Read<T>(string path) where T : class =>
-        File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path), JsonOptions) : null;
+    private static T? Read<T>(string path, JsonTypeInfo<T> type) where T : class =>
+        File.Exists(path) ? JsonSerializer.Deserialize(File.ReadAllText(path), type) : null;
 
-    private static void Write<T>(string path, T value) =>
-        WriteBytes(path, JsonSerializer.SerializeToUtf8Bytes(value, JsonOptions));
+    private static void Write<T>(string path, T value, JsonTypeInfo<T> type) =>
+        WriteBytes(path, JsonSerializer.SerializeToUtf8Bytes(value, type));
 
     private static void WriteBytes(string path, byte[] bytes, bool overwrite = true)
     {

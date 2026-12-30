@@ -146,13 +146,20 @@ public static class ShareLink
         return text.Substring(0, endIndex);
     }
 
+    // Share links use numeric protocol IDs and compact JSON, unlike settings.json.
+    private static readonly NodeJson LinkJson = CreateLinkJson();
+
+    private static NodeJson CreateLinkJson()
+    {
+        var options = Global.NewCustomJsonSerializerOptions();
+        options.WriteIndented = false;
+        options.Converters.Add(new ServerConverterWithTypeDiscriminator());
+        return new NodeJson(options);
+    }
+
     private static Server ParseNetchUri(string text)
     {
-        var server = JsonSerializer.Deserialize<Server>(URLSafeBase64Decode(text["Netch://".Length..]),
-            new JsonSerializerOptions
-            {
-                Converters = { new ServerConverterWithTypeDiscriminator() }
-            });
+        var server = JsonSerializer.Deserialize(URLSafeBase64Decode(text["Netch://".Length..]), LinkJson.Server);
         if (server is ExternalCliServer)
             throw new FormatException(i18N.Translate("External CLI nodes cannot be imported from share links."));
         if (server == null || server.Address.IsNullOrWhiteSpace() || server.Port is < 1 or > ushort.MaxValue)
@@ -175,9 +182,7 @@ public static class ShareLink
             NaiveUtil.ClearLegacyTlsOverrides(clone);
         clone.Id = null;
         clone.ProtoExtra = clone.ProtoExtra with { CustomCoreId = null };
-        var jsonSerializerOptions = Global.NewCustomJsonSerializerOptions();
-        jsonSerializerOptions.WriteIndented = false;
-        return "Netch://" + URLSafeBase64Encode(JsonSerializer.Serialize<object>(clone, jsonSerializerOptions));
+        return "Netch://" + URLSafeBase64Encode(JsonSerializer.Serialize(clone, LinkJson.Server));
     }
 
     #region Utils

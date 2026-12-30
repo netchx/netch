@@ -772,7 +772,7 @@ public class CoreConfigAndValidation
                 {
                     var server = mihomoServers[i];
                     var path = Path.Combine(temp.FullName, $"mihomo-{i}-{server.ConfigType}.json");
-                    File.WriteAllText(path, JsonSerializer.Serialize(InvokeMihomoBuild(server), Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+                    File.WriteAllText(path, CoreSchemaCheck.Serialize(InvokeMihomoBuild(server)), utf8NoBom);
                     await CoreSchemaCheck.RunAsync(mihomoExe, $"-t -d \"{temp.FullName}\" -f \"{path}\"", $"mihomo {server.ConfigType} #{i}");
                 }
             }
@@ -802,7 +802,7 @@ public class CoreConfigAndValidation
                 {
                     var server = singboxServers[i];
                     var path = Path.Combine(temp.FullName, $"singbox-{i}-{server.ConfigType}.json");
-                    File.WriteAllText(path, JsonSerializer.Serialize(InvokeSingboxBuild(server), Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+                    File.WriteAllText(path, CoreSchemaCheck.Serialize(InvokeSingboxBuild(server)), utf8NoBom);
                     await CoreSchemaCheck.RunAsync(singboxExe, $"check -c \"{path}\"", $"sing-box {server.ConfigType} #{i}");
                 }
             }
@@ -825,7 +825,7 @@ public class CoreConfigAndValidation
                 {
                     var path = Path.Combine(temp.FullName, $"xray-{i}.json");
                     var cfg = V2rayConfigUtils.GenerateClientConfig(xrayServers[i], "127.0.0.1", 19081);
-                    File.WriteAllText(path, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+                    File.WriteAllText(path, CoreSchemaCheck.Serialize(cfg), utf8NoBom);
                     await CoreSchemaCheck.RunAsync(xrayExe, $"run -test -c \"{path}\"", $"xray #{i}");
                 }
             }
@@ -840,7 +840,7 @@ public class CoreConfigAndValidation
         MihomoConfig.Build(server, "127.0.0.1", "127.0.0.1", 19081);
 
     private static JsonDocument BuildMihomoJson(Server server) =>
-        JsonDocument.Parse(JsonSerializer.Serialize(InvokeMihomoBuild(server), Netch.Global.NewCustomJsonSerializerOptions()));
+        JsonDocument.Parse(CoreSchemaCheck.Serialize(InvokeMihomoBuild(server)));
 
     private static object InvokeSingboxBuild(Server server, string serverAddress = null)
     {
@@ -859,7 +859,7 @@ public class CoreConfigAndValidation
     }
 
     private static JsonDocument BuildSingboxJson(Server server, string serverAddress = null) =>
-        JsonDocument.Parse(JsonSerializer.Serialize(InvokeSingboxBuild(server, serverAddress), Netch.Global.NewCustomJsonSerializerOptions()));
+        JsonDocument.Parse(CoreSchemaCheck.Serialize(InvokeSingboxBuild(server, serverAddress)));
 
     private static string FindRepoRoot()
     {

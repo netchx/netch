@@ -32,8 +32,8 @@ public static class ReleaseIntegrity
                 !response.OfficialGitHub || response.Source is not ("" or "proxy"))
                 continue;
             var release = suffix == "/latest"
-                ? JsonSerializer.Deserialize<Release>(response.Body)
-                : JsonSerializer.Deserialize<List<Release>>(response.Body)?.FirstOrDefault(r => r.tag_name == tag);
+                ? JsonSerializer.Deserialize(response.Body, CoreJson.Default.Release)
+                : JsonSerializer.Deserialize(response.Body, CoreJson.Default.ListRelease)?.FirstOrDefault(r => r.tag_name == tag);
             if (release == null || release.tag_name != tag || release.assets?.Any(a => a.name == filename) != true)
                 continue;
             var candidate = ExpectedHash(release, tag, filename, application);

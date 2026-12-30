@@ -146,7 +146,7 @@ public class ServerUtilBase
     private static string FormatXhttpExtra(string? value, bool indented)
     {
         if (JsonUtils.ParseJson(value) is not { } node) return value ?? string.Empty;
-        return JsonUtils.Serialize(node, new JsonSerializerOptions
+        return node.ToJsonString(new JsonSerializerOptions
         {
             WriteIndented = indented,
             Encoder = JavaScriptEncoder.UnsafeRelaxedJsonEscaping

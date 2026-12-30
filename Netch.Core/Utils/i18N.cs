@@ -63,7 +63,7 @@ public static class i18N
         if (builtIn is not (null or "en-US"))
         {
             var text = EmbedUtils.GetEmbedText($"Netch.Resources.{builtIn}");
-            var dictionary = JsonSerializer.Deserialize<Dictionary<string, string>>(text);
+            var dictionary = JsonSerializer.Deserialize(text, CoreJson.Default.DictionaryStringString);
             if (dictionary != null)
                 foreach (var (key, translation) in dictionary)
                     table[key] = translation;
@@ -74,7 +74,7 @@ public static class i18N
         {
             try
             {
-                var overrides = JsonSerializer.Deserialize<Dictionary<string, string>>(File.ReadAllText(external));
+                var overrides = JsonSerializer.Deserialize(File.ReadAllText(external), CoreJson.Default.DictionaryStringString);
                 if (overrides != null)
                     foreach (var (key, translation) in overrides)
                         if (!string.IsNullOrWhiteSpace(translation) && PreservesFormat(key, translation))

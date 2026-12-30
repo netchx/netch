@@ -43,7 +43,7 @@ public sealed class UpdateFeedTests
 
     private SignedEnvelope Sign(UpdateManifest manifest)
     {
-        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, SignedEnvelope.Json);
+        var bytes = JsonSerializer.SerializeToUtf8Bytes(manifest, SignedUpdateJson.Default.UpdateManifest);
         return new("one", Convert.ToBase64String(bytes), Convert.ToBase64String(key.SignData(bytes, HashAlgorithmName.SHA256)));
     }
 
@@ -55,7 +55,7 @@ public sealed class UpdateFeedTests
 
     private static HttpResponseMessage Ok(SignedEnvelope data) => new()
     {
-        Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(data, SignedEnvelope.Json)),
+        Content = new ByteArrayContent(JsonSerializer.SerializeToUtf8Bytes(data, SignedUpdateJson.Default.SignedEnvelope)),
         Headers = { ETag = new("\"v2\"") }
     };
 
@@ -158,7 +158,7 @@ public sealed class UpdateFeedTests
         using var client = new HttpClient(new Handler(request =>
         {
             Assert.AreEqual(0, request.Headers.IfNoneMatch.Count);
-            var data = JsonSerializer.SerializeToUtf8Bytes(Document with { Revision = revision }, SignedEnvelope.Json);
+            var data = JsonSerializer.SerializeToUtf8Bytes(Document with { Revision = revision }, SignedUpdateJson.Default.UpdateManifest);
             return Ok(new SignedEnvelope("two", Convert.ToBase64String(data),
                 Convert.ToBase64String(replacement.SignData(data, HashAlgorithmName.SHA256))));
         }));
@@ -225,7 +225,7 @@ public sealed class UpdateFeedTests
         var envelopes = new Dictionary<string, SignedEnvelope>();
         foreach (var doc in new[] { Document, cores, rules })
         {
-            var data = JsonSerializer.SerializeToUtf8Bytes(doc, SignedEnvelope.Json);
+            var data = JsonSerializer.SerializeToUtf8Bytes(doc, SignedUpdateJson.Default.UpdateManifest);
             var signer = doc.Type == "update" ? key : components;
             envelopes.Add(doc.Type, new("one", Convert.ToBase64String(data),
                 Convert.ToBase64String(signer.SignData(data, HashAlgorithmName.SHA256))));
@@ -292,7 +292,7 @@ public sealed class UpdateFeedTests
             Assert.IsNotNull(root);
             var vector = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root.FullName, "Tests", "UpdateVector.json")));
             var testKeys = vector.RootElement.GetProperty("public").Deserialize<Dictionary<string, Dictionary<string, string>>>();
-            var app = vector.RootElement.GetProperty("update").Deserialize<SignedEnvelope>(SignedEnvelope.Json);
+            var app = vector.RootElement.GetProperty("update").Deserialize(SignedUpdateJson.Default.SignedEnvelope);
             Assert.AreEqual("2.3.1", app.Verify("update", testKeys).Stable.Version);
             vector.Dispose();
             return;
@@ -300,7 +300,7 @@ public sealed class UpdateFeedTests
         var keys = JsonSerializer.Deserialize<Dictionary<string, Dictionary<string, string>>>(
             File.ReadAllText(Path.Combine(path, "public.json")));
         var signed = new[] { "update", "cores", "rules" }.ToDictionary(type => type, type =>
-            JsonSerializer.Deserialize<SignedEnvelope>(File.ReadAllText(Path.Combine(path, type + ".json")), SignedEnvelope.Json));
+            JsonSerializer.Deserialize(File.ReadAllText(Path.Combine(path, type + ".json")), SignedUpdateJson.Default.SignedEnvelope));
         await CheckRound(keys, signed);
         Assert.AreEqual("2.3.1", signed["update"].Verify("update", keys).Stable.Version);
         Assert.AreEqual(6, signed["cores"].Verify("cores", keys).Cores.Count);

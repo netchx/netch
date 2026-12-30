@@ -408,7 +408,14 @@ public static class CoreDelayTester
         {
             ["mode"] = "rule",
             ["ipv6"] = true,
-            ["listeners"] = new[] { new { name = "probe", type = "socks", listen = "127.0.0.1", port, udp, proxy = "upstream" } },
+            ["listeners"] = new Dictionary<string, object?>[]
+            {
+                new()
+                {
+                    ["name"] = "probe", ["type"] = "socks", ["listen"] = "127.0.0.1",
+                    ["port"] = port, ["udp"] = udp, ["proxy"] = "upstream"
+                }
+            },
             ["proxies"] = proxies,
             ["rules"] = new[] { "MATCH,REJECT" }
         };
@@ -437,7 +444,7 @@ public static class CoreDelayTester
             if (!useStdin)
             {
                 await using var fs = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read);
-                await JsonSerializer.SerializeAsync(fs, configObject, Global.NewCustomJsonSerializerOptions(), ct);
+                await JsonSerializer.SerializeAsync(fs, configObject, ProxyConfigJson.Instance.Object, ct);
             }
 
             var arguments = coreKind switch
@@ -485,7 +492,7 @@ public static class CoreDelayTester
             if (useStdin)
             {
                 await using var input = process.StandardInput.BaseStream;
-                await JsonSerializer.SerializeAsync(input, configObject, Global.NewCustomJsonSerializerOptions(), ct);
+                await JsonSerializer.SerializeAsync(input, configObject, ProxyConfigJson.Instance.Object, ct);
             }
             var startResult = await WaitForCoreReadyAsync(coreKind, process, ct, observe);
             await onStarted(startResult);

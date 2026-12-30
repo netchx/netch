@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Globalization;
 using Netch.Models;
 using Netch.Utils;
@@ -138,7 +139,7 @@ internal static class MieruProfileReader
         return nodes;
     }
 
-    private static T Read<T>(byte[] data)
+    private static T Read<[DynamicallyAccessedMembers(DynamicallyAccessedMemberTypes.All)] T>(byte[] data)
     {
         try { return Serializer.Deserialize<T>(data.AsMemory()); }
         catch (Exception e) when (e is ProtoException or IOException or OverflowException or ArgumentException or InvalidOperationException)

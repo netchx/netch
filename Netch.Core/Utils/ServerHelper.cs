@@ -1,7 +1,7 @@
-using System.Reflection;
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
+using Netch.Servers;
 
 namespace Netch.Utils;
 
@@ -19,14 +19,15 @@ public static class ServerHelper
 
     static ServerHelper()
     {
-        var serversUtilsTypes = Assembly.GetExecutingAssembly()
-            .GetExportedTypes()
-            .Where(type => type.GetInterfaces().Contains(typeof(IServerUtil)));
-
-        ServerUtilDictionary = serversUtilsTypes
-            .Select(t => Activator.CreateInstance(t) as IServerUtil
-                         ?? throw new InvalidOperationException($"Could not create server utility {t.FullName}."))
-            .ToDictionary(util => util.TypeName);
+        IServerUtil[] protocols =
+        [
+            new HttpUtil(), new SocksUtil(), new ShadowsocksUtil(), new ShadowsocksRUtil(),
+            new VLESSUtil(), new Hysteria2Util(), new TrojanUtil(), new VMessUtil(), new WireGuardUtil(),
+            new TUICUtil(), new AnyTLSUtil(), new NaiveUtil(), new MASQUEUtil(), new ShadowTLSUtil(),
+            new SSHUtil(), new TrustTunnelUtil(), new MieruUtil(), new ShadowQUICUtil(),
+            new AmneziaWGUtil(), new ExternalCliUtil()
+        ];
+        ServerUtilDictionary = protocols.ToDictionary(util => util.TypeName);
     }
 
     public static Dictionary<string, IServerUtil> ServerUtilDictionary { get; }

@@ -502,10 +502,10 @@ public static class V2rayConfigUtils
                             request["headers"] is not JsonObject headers)
                             throw new InvalidOperationException("Invalid embedded HTTP request.");
                         request["method"] = http.Method;
-                        request["path"] = JsonSerializer.SerializeToNode(http.Paths);
+                        request["path"] = JsonSerializer.SerializeToNode(http.Paths, CoreJson.Default.ListString);
                         http.Headers.TryAdd("User-Agent", [useragent]);
                         foreach (var (name, values) in http.Headers)
-                            headers[name] = JsonSerializer.SerializeToNode(values);
+                            headers[name] = JsonSerializer.SerializeToNode(values, CoreJson.Default.ListString);
                         tcpSettings.header.request = request;
 
                         streamSettings.tcpSettings = tcpSettings;

@@ -159,7 +159,7 @@ internal sealed class VmessAlpnConverter : JsonConverter<string>
     public override string Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
         if (reader.TokenType == JsonTokenType.String) return reader.GetString() ?? "";
-        var protocols = JsonSerializer.Deserialize<string[]>(ref reader, options);
+        var protocols = JsonSerializer.Deserialize(ref reader, CoreJson.Default.StringArray);
         if (protocols == null || protocols.Any(p => string.IsNullOrWhiteSpace(p) || p.Contains(',') || p.Any(char.IsControl)))
             throw new JsonException();
         return string.Join(',', protocols.Select(p => p.Trim()));

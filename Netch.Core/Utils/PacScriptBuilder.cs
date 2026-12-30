@@ -293,7 +293,7 @@ public static partial class PacScriptBuilder
         var invertBase = mode.PacPreset == PacRulePreset.BypassChina;
 
         var sb = new StringBuilder(4096);
-        sb.Append("var proxy = ").Append(JsonSerializer.Serialize(effectiveProxy)).Append(";\n");
+        sb.Append("var proxy = ").Append(JsonSerializer.Serialize(effectiveProxy, CoreJson.Default.String)).Append(";\n");
         sb.Append("var direct = \"DIRECT\";\n");
         sb.Append("var bypassLan = ").Append(mode.BypassLan ? "true" : "false").Append(";\n");
         sb.Append("var invertBase = ").Append(invertBase ? "true" : "false").Append(";\n");
@@ -526,7 +526,7 @@ public static partial class PacScriptBuilder
                 if (!first)
                     sb.Append(',');
                 first = false;
-                sb.Append(JsonSerializer.Serialize(domain)).Append(":1");
+                sb.Append(JsonSerializer.Serialize(domain, CoreJson.Default.String)).Append(":1");
             }
             sb.Append("};\n");
             return;
@@ -567,7 +567,7 @@ public static partial class PacScriptBuilder
         if (singles.Count > 0)
             packed[string.Empty] = FrontCodeJoin(singles);
 
-        sb.Append("var ").Append(variableName).Append(" = decodeDomains(").Append(JsonSerializer.Serialize(packed)).Append(");\n");
+        sb.Append("var ").Append(variableName).Append(" = decodeDomains(").Append(JsonSerializer.Serialize(packed, CoreJson.Default.DictionaryStringString)).Append(");\n");
     }
 
     private static string FrontCodeJoin(List<string> items)
@@ -604,7 +604,7 @@ public static partial class PacScriptBuilder
     private static void AppendRegexList(StringBuilder sb, string variableName, IReadOnlyList<string> patterns)
     {
         sb.Append("var ").Append(variableName).Append(" = ");
-        sb.Append(JsonSerializer.Serialize(patterns));
+        sb.Append(JsonSerializer.Serialize(patterns, CoreJson.Default.IReadOnlyListString));
         sb.Append(";\n");
     }
 

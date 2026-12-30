@@ -1,4 +1,5 @@
 using System.Text.Json;
+using System.Text.Json.Serialization;
 using Netch.Models;
 using Netch.Utils;
 
@@ -6,7 +7,7 @@ namespace Netch.Servers;
 
 // Xray builds downloadSettings as a second stream. Read just the fields needed
 // to validate it, keeping the original JSON (including extension fields) intact.
-internal static class XrayStreamOptions
+internal static partial class XrayStreamOptions
 {
     private sealed record StreamOptions(string? Network, string? Method, string? Security, string? Address,
         ushort? Port, TlsOptions? TlsSettings, RealityOptions? RealitySettings);
@@ -15,7 +16,9 @@ internal static class XrayStreamOptions
     private sealed record RealityOptions(string? Fingerprint, string? ServerName, string? PublicKey,
         string? Password, string? ShortId, string? SpiderX);
 
-    private static readonly JsonSerializerOptions JsonOptions = new() { PropertyNameCaseInsensitive = true };
+    [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, PropertyNameCaseInsensitive = true)]
+    [JsonSerializable(typeof(StreamOptions))]
+    private partial class StreamJson : JsonSerializerContext;
 
     internal static string Network(string? network, string? method) =>
         (method ?? network ?? "tcp").ToLowerInvariant();
@@ -28,7 +31,7 @@ internal static class XrayStreamOptions
 
     internal static bool IsValidDownload(JsonElement value)
     {
-        if (value.ValueKind != JsonValueKind.Object || value.Deserialize<StreamOptions>(JsonOptions) is not { } stream)
+        if (value.ValueKind != JsonValueKind.Object || value.Deserialize(StreamJson.Default.StreamOptions) is not { } stream)
             return false;
 
         var network = Network(stream.Network, stream.Method);

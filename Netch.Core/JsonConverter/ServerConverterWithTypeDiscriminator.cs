@@ -10,7 +10,7 @@ public class ServerConverterWithTypeDiscriminator : JsonConverter<Server>
 {
     public override Server Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        var jsonElement = JsonSerializer.Deserialize<JsonElement>(ref reader);
+        var jsonElement = JsonElement.ParseValue(ref reader);
         var configType = jsonElement.GetProperty("ConfigType");
         var typeName = configType.ValueKind switch
         {
@@ -22,12 +22,12 @@ public class ServerConverterWithTypeDiscriminator : JsonConverter<Server>
             throw new JsonException("Server ConfigType is missing or invalid.");
 
         var type = ServerHelper.GetTypeByTypeName(typeName);
-        return jsonElement.Deserialize(type) as Server
+        return jsonElement.Deserialize(type, NodeJson.Default) as Server
                ?? throw new JsonException($"Could not deserialize a {typeName} server.");
     }
 
     public override void Write(Utf8JsonWriter writer, Server value, JsonSerializerOptions options)
     {
-        JsonSerializer.Serialize<object>(writer, value, options);
+        JsonSerializer.Serialize(writer, value, options.GetTypeInfo(value.GetType()));
     }
 }

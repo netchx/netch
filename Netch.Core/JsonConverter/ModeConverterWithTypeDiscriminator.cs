@@ -12,7 +12,7 @@ public class ModeConverterWithTypeDiscriminator : JsonConverter<Mode>
 {
     public override Mode? Read(ref Utf8JsonReader reader, Type typeToConvert, JsonSerializerOptions options)
     {
-        var jsonElement = JsonSerializer.Deserialize<JsonElement>(ref reader);
+        var jsonElement = JsonElement.ParseValue(ref reader);
 
         var modeTypePropertyName = JsonNamingPolicy.CamelCase.ConvertName(nameof(Mode.Type));
         if (!jsonElement.TryGetProperty(modeTypePropertyName, out var modeTypeToken))
@@ -34,11 +34,11 @@ public class ModeConverterWithTypeDiscriminator : JsonConverter<Mode>
             _ => throw new JsonException("Unknown mode type.")
         };
 
-        return (Mode?)jsonElement.Deserialize(modeType, options);
+        return (Mode?)jsonElement.Deserialize(options.GetTypeInfo(modeType));
     }
 
     public override void Write(Utf8JsonWriter writer, Mode value, JsonSerializerOptions options)
     {
-        JsonSerializer.Serialize<object>(writer, value, options);
+        JsonSerializer.Serialize(writer, value, options.GetTypeInfo(value.GetType()));
     }
 }

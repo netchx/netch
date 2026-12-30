@@ -88,7 +88,8 @@ public sealed class ModeRuleManifest
     public DateTimeOffset? SynchronizedAt { get; set; }
 
     // Mixed line endings cannot be reconstructed from a tree SHA alone.
-    public Dictionary<string, string> MixedLineEndings { get; init; } = new();
+    // Generated JSON constructors pass null for init-only members missing from old manifests.
+    public Dictionary<string, string> MixedLineEndings { get; init => field = value ?? []; } = [];
 
     public bool Matches(ModeRuleBlobs local, string sha) =>
         local.Raw == sha || local.Matches(MixedLineEndings.GetValueOrDefault(sha, sha));
@@ -106,6 +107,10 @@ public sealed class ModeRuleManifest
     public Dictionary<string, string> Blobs
     {
         get => _blobs;
-        init => _blobs = new(value, StringComparer.OrdinalIgnoreCase);
+        init
+        {
+            if (value != null)
+                _blobs = new(value, StringComparer.OrdinalIgnoreCase);
+        }
     }
 }

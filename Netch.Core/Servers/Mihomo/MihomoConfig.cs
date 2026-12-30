@@ -22,7 +22,10 @@ internal static class MihomoConfig
             ["mode"] = "rule",
             ["ipv6"] = true,
             ["profile"] = BuildProfile(),
-            ["listeners"] = new[] { new { name = "netch", type = "mixed", listen, port = port.ToString(), udp = true } },
+            ["listeners"] = new Dictionary<string, object?>[]
+            {
+                new() { ["name"] = "netch", ["type"] = "mixed", ["listen"] = listen, ["port"] = port.ToString(), ["udp"] = true }
+            },
             ["proxies"] = new[] { BuildProxy(server, upstream) },
             ["rules"] = new[] { "MATCH,upstream", "MATCH,REJECT" }
         };
@@ -48,16 +51,19 @@ internal static class MihomoConfig
             ["mode"] = "rule",
             ["ipv6"] = true,
             ["profile"] = BuildProfile(),
-            ["listeners"] = new[]
+            ["listeners"] = new Dictionary<string, object?>[]
             {
-                new
+                new()
                 {
-                    name = "probe",
-                    type = "socks",
-                    listen = "127.0.0.1",
-                    port = listenPort,
-                    udp = false,
-                    users = entries.Select(e => new { username = e.Tag, password = secret }).ToArray()
+                    ["name"] = "probe",
+                    ["type"] = "socks",
+                    ["listen"] = "127.0.0.1",
+                    ["port"] = listenPort,
+                    ["udp"] = false,
+                    ["users"] = entries.Select(e => new Dictionary<string, string>
+                    {
+                        ["username"] = e.Tag, ["password"] = secret
+                    }).ToArray()
                 }
             },
             ["proxies"] = entries.Select(e => e.Proxy).ToArray(),
@@ -376,7 +382,10 @@ internal static class MihomoConfig
                 proxy["network"] = "http";
                 var request = SubscriptionTransport.ReadTcpHttp(server) ??
                     throw new MessageException(i18N.Translate("Check the transport settings."));
-                proxy["http-opts"] = new { method = request.Method, path = request.Paths, headers = request.Headers };
+                proxy["http-opts"] = new Dictionary<string, object?>
+                {
+                    ["method"] = request.Method, ["path"] = request.Paths, ["headers"] = request.Headers
+                };
                 break;
             case "ws" or "httpupgrade":
                 proxy["network"] = "ws";
@@ -401,7 +410,7 @@ internal static class MihomoConfig
                 break;
             case "http" or "h2" when server is not TrojanServer:
                 proxy["network"] = "h2";
-                proxy["h2-opts"] = new { host = Utils.Utils.String2List(host) ?? [authority], path };
+                proxy["h2-opts"] = new Dictionary<string, object?> { ["host"] = Utils.Utils.String2List(host) ?? [authority], ["path"] = path };
                 break;
             case "grpc" when server.HeaderType != Constants.GrpcMultiMode && host.IsNullOrEmpty():
                 proxy["network"] = "grpc";
@@ -470,7 +479,10 @@ internal static class MihomoConfig
                 break;
             case "obfs-local" or "simple-obfs":
                 proxy["plugin"] = "obfs";
-                proxy["plugin-opts"] = new { mode = Option("obfs") ?? "http", host = Option("obfs-host") ?? pluginHost };
+                proxy["plugin-opts"] = new Dictionary<string, string>
+                {
+                    ["mode"] = Option("obfs") ?? "http", ["host"] = Option("obfs-host") ?? pluginHost
+                };
                 break;
             case "v2ray-plugin" when Option("mode") is null or "websocket":
                 if (Option("certRaw") != null)
@@ -659,7 +671,7 @@ internal static class MihomoConfig
             proxy["skip-cert-verify"] = false;
         }
         if (!string.IsNullOrWhiteSpace(server.EchConfigList))
-            proxy["ech-opts"] = new { enable = true, config = server.EchConfigList.Trim() };
+            proxy["ech-opts"] = new Dictionary<string, object?> { ["enable"] = true, ["config"] = server.EchConfigList.Trim() };
         else if (server.EchEnabled)
         {
             var ech = new Dictionary<string, object?> { ["enable"] = true };

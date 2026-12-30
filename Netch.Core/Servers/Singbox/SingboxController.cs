@@ -53,7 +53,7 @@ public sealed class SingboxController : Guard, IServerController
         Directory.CreateDirectory(Path.Combine(Global.NetchDir, "data"));
         await using (var fileStream = new FileStream(configPath, FileMode.Create, FileAccess.Write, FileShare.Read))
         {
-            await JsonSerializer.SerializeAsync(fileStream, config, Global.NewCustomJsonSerializerOptions());
+            await JsonSerializer.SerializeAsync(fileStream, config, ProxyConfigJson.Instance.DictionaryStringObject);
         }
 
         Log.Information("Starting sing-box for {ConfigType}: {Address}:{Port}", server.ConfigType, server.Address, server.Port);
@@ -77,8 +77,10 @@ public sealed class SingboxController : Guard, IServerController
 
     protected override void OnStartFailed() { }
 
-    private static object BuildLocalDnsConfig() =>
-        new { servers = new[] { new { type = "local", tag = "bootstrap" } } };
+    private static Dictionary<string, object?> BuildLocalDnsConfig() => new()
+    {
+        ["servers"] = new Dictionary<string, string>[] { new() { ["type"] = "local", ["tag"] = "bootstrap" } }
+    };
 
     private Dictionary<string, object?> BuildConfig(Server server, string? serverAddress)
     {
@@ -633,7 +635,11 @@ public sealed class SingboxController : Guard, IServerController
         if (!string.IsNullOrWhiteSpace(server.EchConfigList))
         {
             var echConfig = Convert.FromBase64String(server.EchConfigList);
-            tls["ech"] = new { enabled = true, config = System.Security.Cryptography.PemEncoding.WriteString("ECH CONFIGS", echConfig).Split('\n') };
+            tls["ech"] = new Dictionary<string, object?>
+            {
+                ["enabled"] = true,
+                ["config"] = System.Security.Cryptography.PemEncoding.WriteString("ECH CONFIGS", echConfig).Split('\n')
+            };
         }
         else if (server.EchEnabled)
         {
@@ -657,7 +663,7 @@ public sealed class SingboxController : Guard, IServerController
 
         var fp = reality ? ServerHelper.GetRealityFingerprint(server) : server.Fingerprint;
         if (fp.IsNotEmpty() && fp != "none")
-            tls["utls"] = new { enabled = true, fingerprint = fp };
+            tls["utls"] = new Dictionary<string, object?> { ["enabled"] = true, ["fingerprint"] = fp };
         return tls;
     }
 

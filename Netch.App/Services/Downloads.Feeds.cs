@@ -82,7 +82,7 @@ internal static partial class Downloads
                     var info = await FetchApiCachedAsync("https://api.github.com/repos/netchx/netch/releases/latest", officialOnly: true);
                     if (info.RateLimitError != null)
                         message += " " + info.RateLimitError;
-                    if (info.Body != null && JsonSerializer.Deserialize<Release>(info.Body) is { draft: false, prerelease: false } release &&
+                    if (info.Body != null && JsonSerializer.Deserialize(info.Body, DownloadJson.Default.Release) is { draft: false, prerelease: false } release &&
                         CoreVersion.IsStable(release.tag_name))
                     {
                         FallbackReleaseUrl = $"https://github.com/netchx/netch/releases/tag/{release.tag_name}";

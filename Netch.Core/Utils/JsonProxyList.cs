@@ -666,7 +666,7 @@ internal static class JsonProxyList
         foreach (var key in XhttpOptions.DirectFields)
             if (transport.Take(key) is { } value && extra == null)
                 direct.Add(key, value);
-        return extra?.GetRawText() ?? JsonSerializer.Serialize(direct);
+        return extra?.GetRawText() ?? JsonSerializer.Serialize(direct, CoreJson.Default.DictionaryStringJsonElement);
     }
 
     private static string ReadHeader(Fields transport, Server? tcp = null)

@@ -47,7 +47,7 @@
     <TrimMode>partial</TrimMode>
     <!-- WMI, Task Scheduler and Windows Firewall use runtime COM interop. -->
     <BuiltInComInteropSupport>true</BuiltInComInteropSupport>
-    <!-- Settings, node converters and release metadata still use reflection. -->
+    <!-- Retain reflection support for third-party libraries under partial trimming. -->
     <JsonSerializerIsReflectionEnabledByDefault>true</JsonSerializerIsReflectionEnabledByDefault>
   </PropertyGroup>
 
@@ -63,6 +63,7 @@
 
   <ItemGroup>
     <Using Include="Serilog" />
+    <InternalsVisibleTo Include="Netch.TrimSmoke" />
   </ItemGroup>
 
   <ItemGroup>

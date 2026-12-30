@@ -3,6 +3,8 @@ using System.IO.Compression;
 using System.Net;
 using System.Text;
 using System.Text.Json;
+using System.Text.Json.Serialization;
+using System.Text.Json.Serialization.Metadata;
 using Netch.Controllers;
 using Netch.Enums;
 using Netch.Models;
@@ -149,7 +151,7 @@ internal static partial class Downloads
     private static DateTimeOffset? RateLimitResetUtc =>
         ApiRoute(Global.Settings.DownloadChannel, Global.Settings.GitHubMirror).BlockedUntil;
     public static bool IsApiRateLimited => RateLimitResetUtc is { } reset && reset > DateTimeOffset.UtcNow;
-    public static List<DownloadEntry> History { get; } = ReadJson<List<DownloadEntry>>(HistoryPath) ?? [];
+    public static List<DownloadEntry> History { get; } = ReadJson(HistoryPath, DownloadJson.Default.ListDownloadEntry) ?? [];
     public static bool Checking { get; private set; }
     public static bool Applying { get; private set; }
     public static bool IsProxyChannelBlocked =>
@@ -170,12 +172,24 @@ internal static partial class Downloads
     private static string SourceKey => ModeRuleSource.IsCurrent(Global.Settings)
         ? ModeRuleSource.Key
         : $"{Global.Settings.ModeRepository}/{Global.Settings.ModeBranch}/{Global.Settings.ModeRepositoryPath}";
-    private static ModeRuleManifest _manifest = ReadJson<ModeRuleManifest>(BaseRulesPath) ?? new();
-    private static PacManifest _pacManifest = ReadJson<PacManifest>(PacManifestPath) ?? new();
+    private static ModeRuleManifest _manifest = ReadJson(BaseRulesPath, DownloadJson.Default.ModeRuleManifest) ?? new();
+    private static PacManifest _pacManifest = ReadJson(PacManifestPath, DownloadJson.Default.PacManifest) ?? new();
+
+    [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true)]
+    [JsonSerializable(typeof(List<DownloadEntry>))]
+    [JsonSerializable(typeof(ModeRuleManifest))]
+    [JsonSerializable(typeof(PacManifest))]
+    [JsonSerializable(typeof(Release))]
+    private partial class DownloadJson : JsonSerializerContext;
+
     private sealed record PacManifest
     {
         public DateTimeOffset? SynchronizedAt { get; set; }
-        public Dictionary<string, string> Versions { get; init; } = new(StringComparer.OrdinalIgnoreCase);
+        public Dictionary<string, string> Versions
+        {
+            get;
+            set => field = value == null ? new(StringComparer.OrdinalIgnoreCase) : new(value, StringComparer.OrdinalIgnoreCase);
+        } = new(StringComparer.OrdinalIgnoreCase);
     }
 
     public static string? FormatRateLimitError()
@@ -645,7 +659,7 @@ internal static partial class Downloads
             changed = true;
         }
         if (changed)
-            WriteJson(BaseRulesPath, _manifest);
+            WriteJson(BaseRulesPath, _manifest, DownloadJson.Default.ModeRuleManifest);
     }
 
     private static List<RuleChange> ApplyRulesTreeJson(string json)
@@ -703,7 +717,7 @@ internal static partial class Downloads
             }
         }
         Rules = next;
-        WriteJson(BaseRulesPath, _manifest);
+        WriteJson(BaseRulesPath, _manifest, DownloadJson.Default.ModeRuleManifest);
         return candidates;
     }
 
@@ -851,7 +865,7 @@ internal static partial class Downloads
                 if (written > 0)
                 {
                     _manifest.SynchronizedAt = DateTimeOffset.UtcNow;
-                    try { WriteJson(BaseRulesPath, _manifest); }
+                    try { WriteJson(BaseRulesPath, _manifest, DownloadJson.Default.ModeRuleManifest); }
                     finally { ModeService.Instance.Load(completeSceneDefaults: true); }
                 }
             }
@@ -1107,7 +1121,7 @@ internal static partial class Downloads
                 _pacManifest.Versions.Remove(file);
             _pacManifest.SynchronizedAt = DateTimeOffset.UtcNow;
             Directory.CreateDirectory(Path.GetDirectoryName(PacManifestPath)!);
-            WriteJson(PacManifestPath, _pacManifest);
+            WriteJson(PacManifestPath, _pacManifest, DownloadJson.Default.PacManifest);
 
             var versionLabel = !string.IsNullOrWhiteSpace(customUrl) ? "custom" : usedTag ?? PacRuleService.Branch;
             Record($"PAC · {file}", versionLabel, true, $"{rules.RuleCount:N0} rules");
@@ -1299,21 +1313,21 @@ internal static partial class Downloads
     {
         History.Insert(0, new DownloadEntry(DateTime.Now, name, version, ok, message));
         if (History.Count > 100) History.RemoveAt(History.Count - 1);
-        try { WriteJson(HistoryPath, History); }
+        try { WriteJson(HistoryPath, History, DownloadJson.Default.ListDownloadEntry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Log.Warning(e, "Could not save download history");
         }
     }
 
-    private static T? ReadJson<T>(string path)
+    private static T? ReadJson<T>(string path, JsonTypeInfo<T> type)
     {
-        try { return File.Exists(path) ? JsonSerializer.Deserialize<T>(File.ReadAllText(path)) : default; }
+        try { return File.Exists(path) ? JsonSerializer.Deserialize(File.ReadAllText(path), type) : default; }
         catch (JsonException e) { Log.Warning(e, "Read {Path}", path); return default; }
     }
 
-    private static void WriteJson<T>(string path, T value) =>
-        WriteBytes(path, JsonSerializer.SerializeToUtf8Bytes(value, new JsonSerializerOptions { WriteIndented = true }));
+    private static void WriteJson<T>(string path, T value, JsonTypeInfo<T> type) =>
+        WriteBytes(path, JsonSerializer.SerializeToUtf8Bytes(value, type));
 
     private static void WriteBytes(string path, byte[] content)
     {

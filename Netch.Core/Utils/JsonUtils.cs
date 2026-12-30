@@ -1,3 +1,4 @@
+using System.Diagnostics.CodeAnalysis;
 using System.Text.Encodings.Web;
 using System.Text.Json;
 using System.Text.Json.Nodes;
@@ -7,6 +8,9 @@ namespace Netch.Utils;
 
 public class JsonUtils
 {
+    // Legacy callers can supply arbitrary types. Keep the trim warning at the public API boundary.
+    private const string ReflectionWarning = "Arbitrary JSON types require reflection. Use a generated JsonTypeInfo for trimmed apps.";
+
     private static readonly JsonSerializerOptions _defaultDeserializeOptions = new()
     {
         PropertyNameCaseInsensitive = true,
@@ -38,6 +42,7 @@ public class JsonUtils
     /// <typeparam name="T"></typeparam>
     /// <param name="obj"></param>
     /// <returns></returns>
+    [RequiresUnreferencedCode(ReflectionWarning)]
     public static T? DeepCopy<T>(T? obj)
     {
         if (obj is null)
@@ -53,6 +58,7 @@ public class JsonUtils
     /// <typeparam name="T"></typeparam>
     /// <param name="strJson"></param>
     /// <returns></returns>
+    [RequiresUnreferencedCode(ReflectionWarning)]
     public static T? Deserialize<T>(string? strJson)
     {
         try
@@ -92,9 +98,11 @@ public class JsonUtils
     }
 
     // Both legacy presets write indented JSON, including when callers pass indented: false.
+    [RequiresUnreferencedCode(ReflectionWarning)]
     public static string Serialize(object? obj, bool indented = true, bool nullValue = false) =>
         Serialize(obj, nullValue ? _nullValueSerializeOptions : _defaultSerializeOptions);
 
+    [RequiresUnreferencedCode(ReflectionWarning)]
     public static string Serialize(object? obj, JsonSerializerOptions? options)
     {
         if (obj == null)
@@ -116,6 +124,7 @@ public class JsonUtils
     /// </summary>
     /// <param name="obj"></param>
     /// <returns></returns>
+    [RequiresUnreferencedCode(ReflectionWarning)]
     public static JsonNode? SerializeToNode(object? obj, JsonSerializerOptions? options = null)
     {
         return JsonSerializer.SerializeToNode(obj, options);

@@ -5,20 +5,22 @@ using Netch.Models.Modes;
 using Netch.Models.Modes.ProcessMode;
 using Netch.Models.Modes.ShareMode;
 using Netch.Models.Modes.TunMode;
+using Netch.Models.Modes.WebProxyMode;
 using Netch.Services;
 
 namespace Netch.Utils;
 
 public static class ModeHelper
 {
-    private static readonly JsonSerializerOptions JsonSerializerOptions = Global.NewCustomJsonSerializerOptions();
+    private static readonly ModeJson Json;
 
     static ModeHelper()
     {
-        JsonSerializerOptions.Converters.Add(new ModeConverterWithTypeDiscriminator());
-        JsonSerializerOptions.Converters.Add(new JsonStringEnumConverter());
-        JsonSerializerOptions.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
-        JsonSerializerOptions.DefaultIgnoreCondition = JsonIgnoreCondition.Never;
+        var options = Global.NewCustomJsonSerializerOptions();
+        options.Converters.Add(new ModeConverterWithTypeDiscriminator());
+        options.PropertyNamingPolicy = JsonNamingPolicy.CamelCase;
+        options.DefaultIgnoreCondition = JsonIgnoreCondition.Never;
+        Json = new ModeJson(options);
     }
 
     public static Mode LoadMode(string file) =>
@@ -39,12 +41,12 @@ public static class ModeHelper
     private static Mode LoadJsonMode(string file)
     {
         using var fs = new FileStream(file, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true);
-        var mode = JsonSerializer.Deserialize<Mode>(fs, JsonSerializerOptions) ?? throw new ArgumentNullException();
+        var mode = JsonSerializer.Deserialize(fs, Json.Mode) ?? throw new ArgumentNullException();
         mode.FullName = file;
         return mode;
     }
 
-    internal static byte[] SerializeMode(Mode mode) => JsonSerializer.SerializeToUtf8Bytes(mode, JsonSerializerOptions);
+    internal static byte[] SerializeMode(Mode mode) => JsonSerializer.SerializeToUtf8Bytes(mode, Json.Mode);
 
     public static void WriteFile(this Mode mode)
     {
@@ -52,7 +54,7 @@ public static class ModeHelper
         try
         {
             using (var fs = new FileStream(temporary, FileMode.Create, FileAccess.Write, FileShare.None))
-                JsonSerializer.Serialize(fs, mode, JsonSerializerOptions);
+                JsonSerializer.Serialize(fs, mode, Json.Mode);
             File.Move(temporary, mode.FullName, overwrite: true);
         }
         finally
@@ -211,3 +213,11 @@ public static class ModeHelper
         return mode;
     }
 }
+
+[JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, UseStringEnumConverter = true)]
+[JsonSerializable(typeof(Mode))]
+[JsonSerializable(typeof(Redirector))]
+[JsonSerializable(typeof(TunMode))]
+[JsonSerializable(typeof(ShareMode))]
+[JsonSerializable(typeof(WebProxyMode))]
+internal partial class ModeJson : JsonSerializerContext;

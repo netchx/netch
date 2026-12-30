@@ -66,7 +66,7 @@ public sealed class MihomoRoutesTests
     {
         var sample = ChainedSample();
         var config = MihomoConfig.BuildRoutes(sample.Plan, sample.FirstHops, "127.0.0.1", 42000, sample.Ports);
-        using var document = JsonDocument.Parse(JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions()));
+        using var document = JsonDocument.Parse(CoreSchemaCheck.Serialize(config));
         var root = document.RootElement;
 
         Assert.AreEqual("rule", root.GetProperty("mode").GetString());
@@ -168,7 +168,7 @@ public sealed class MihomoRoutesTests
         var ports = new Dictionary<int, ushort> { [1] = 42101, [2] = 42102, [3] = 42103 };
 
         var config = MihomoConfig.BuildRoutes(plan, firstHops, "0.0.0.0", 42100, ports);
-        using var document = JsonDocument.Parse(JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions()));
+        using var document = JsonDocument.Parse(CoreSchemaCheck.Serialize(config));
         var root = document.RootElement;
         var proxies = root.GetProperty("proxies").EnumerateArray().ToArray();
         Assert.HasCount(3, proxies);
@@ -208,7 +208,7 @@ public sealed class MihomoRoutesTests
             42200,
             new Dictionary<int, ushort> { [4] = 42201 });
 
-        using var document = JsonDocument.Parse(JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions()));
+        using var document = JsonDocument.Parse(CoreSchemaCheck.Serialize(config));
         var rules = document.RootElement.GetProperty("rules").EnumerateArray().Select(rule => rule.GetString()).ToArray();
         CollectionAssert.AreEqual(new[]
         {
@@ -331,7 +331,7 @@ public sealed class MihomoRoutesTests
             var configPath = Path.Combine(temp.FullName, "config.json");
             await File.WriteAllTextAsync(
                 configPath,
-                JsonSerializer.Serialize(config, Netch.Global.NewCustomJsonSerializerOptions()),
+                CoreSchemaCheck.Serialize(config),
                 new UTF8Encoding(false));
             await CoreSchemaCheck.RunAsync(
                 mihomoExe,

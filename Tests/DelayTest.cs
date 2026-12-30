@@ -522,7 +522,7 @@ public class DelayTest
                 };
                 var cfg = MihomoConfig.BuildBatchProbeConfig(entries, 19081, "secret123");
                 var path = Path.Combine(temp.FullName, "mihomo-batch.json");
-                File.WriteAllText(path, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+                File.WriteAllText(path, CoreSchemaCheck.Serialize(cfg), utf8NoBom);
                 await CoreSchemaCheck.RunAsync(mihomoExe, $"-t -d \"{temp.FullName}\" -f \"{path}\"", "mihomo batch");
             }
 
@@ -540,7 +540,7 @@ public class DelayTest
                 };
                 var cfg = SingboxController.BuildBatchProbeConfig(entries, 19082, "secret123");
                 var path = Path.Combine(temp.FullName, "singbox-batch.json");
-                File.WriteAllText(path, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+                File.WriteAllText(path, CoreSchemaCheck.Serialize(cfg), utf8NoBom);
                 await CoreSchemaCheck.RunAsync(singboxExe, $"check -c \"{path}\"", "sing-box batch");
             }
 
@@ -554,7 +554,7 @@ public class DelayTest
                 };
                 var cfg = V2rayConfigUtils.GenerateBatchProbeConfig(entries, 19083, "secret123");
                 var path = Path.Combine(temp.FullName, "xray-batch.json");
-                File.WriteAllText(path, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+                File.WriteAllText(path, CoreSchemaCheck.Serialize(cfg), utf8NoBom);
                 await CoreSchemaCheck.RunAsync(xrayExe, $"run -test -c \"{path}\"", "xray batch");
             }
         }
@@ -768,7 +768,7 @@ public class DelayTest
     {
         var sampleSocks = new SocksServer("127.0.0.1", 1080);
         var buildCfg = MihomoConfig.Build(sampleSocks, "127.0.0.1", "127.0.0.1", AllocateClosedPort());
-        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(buildCfg, Netch.Global.NewCustomJsonSerializerOptions())))
+        using (var doc = JsonDocument.Parse(CoreSchemaCheck.Serialize(buildCfg)))
         {
             var profile = doc.RootElement.GetProperty("profile");
             Assert.IsFalse(profile.GetProperty("store-selected").GetBoolean());
@@ -776,7 +776,7 @@ public class DelayTest
         }
 
         var batchCfg = MihomoConfig.BuildBatchProbeConfig([("n0", sampleSocks, "127.0.0.1")], AllocateClosedPort(), "secret123");
-        using (var doc = JsonDocument.Parse(JsonSerializer.Serialize(batchCfg, Netch.Global.NewCustomJsonSerializerOptions())))
+        using (var doc = JsonDocument.Parse(CoreSchemaCheck.Serialize(batchCfg)))
         {
             var profile = doc.RootElement.GetProperty("profile");
             Assert.IsFalse(profile.GetProperty("store-selected").GetBoolean());
@@ -794,7 +794,7 @@ public class DelayTest
         try
         {
             var cleanCfgPath = Path.Combine(cleanDir.FullName, "build.json");
-            await File.WriteAllTextAsync(cleanCfgPath, JsonSerializer.Serialize(buildCfg, Netch.Global.NewCustomJsonSerializerOptions()), utf8NoBom);
+            await File.WriteAllTextAsync(cleanCfgPath, CoreSchemaCheck.Serialize(buildCfg), utf8NoBom);
             await CoreSchemaCheck.RunAsync(mihomoExe, $"-t -d \"{cleanDir.FullName}\" -f \"{cleanCfgPath}\"", "mihomo build");
 
             using var cleanProc = new Process
@@ -1002,7 +1002,7 @@ public class DelayTest
             _ => throw new ArgumentOutOfRangeException(nameof(coreKind))
         };
 
-        await File.WriteAllTextAsync(configPath, JsonSerializer.Serialize(cfg, Netch.Global.NewCustomJsonSerializerOptions()), new UTF8Encoding(false), ct);
+        await File.WriteAllTextAsync(configPath, CoreSchemaCheck.Serialize(cfg), new UTF8Encoding(false), ct);
 
         using var process = new Process
         {
