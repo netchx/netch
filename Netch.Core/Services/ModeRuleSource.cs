@@ -92,7 +92,7 @@ public sealed class ModeRuleManifest
     public Dictionary<string, string> MixedLineEndings { get; init => field = value ?? []; } = [];
 
     public bool Matches(ModeRuleBlobs local, string sha) =>
-        local.Raw == sha || local.Matches(MixedLineEndings.GetValueOrDefault(sha, sha));
+        !string.IsNullOrEmpty(sha) && (local.Raw == sha || local.Matches(MixedLineEndings.GetValueOrDefault(sha, sha)));
 
     public void RecordBaseline(string path, ModeRuleBlobs remote)
     {
@@ -103,14 +103,10 @@ public sealed class ModeRuleManifest
             MixedLineEndings[sha] = normalized;
     }
 
-    private Dictionary<string, string> _blobs = new(StringComparer.OrdinalIgnoreCase);
     public Dictionary<string, string> Blobs
     {
-        get => _blobs;
-        init
-        {
-            if (value != null)
-                _blobs = new(value, StringComparer.OrdinalIgnoreCase);
-        }
-    }
+        get;
+        // Keep the bundled path so hot rules default to a copy. An empty hash never permits replacement.
+        init => field = CoreJson.RestoreCacheIndex(value, string.Empty);
+    } = new(StringComparer.OrdinalIgnoreCase);
 }

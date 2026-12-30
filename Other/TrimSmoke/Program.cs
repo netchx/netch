@@ -87,6 +87,21 @@ var keys = vector.RootElement.GetProperty("public").Deserialize(CoreJson.Default
 var envelope = vector.RootElement.GetProperty("update").Deserialize(SignedUpdateJson.Default.SignedEnvelope);
 Check(envelope.Verify("update", keys).Stable.Version == "2.3.1", "Signed update fixture");
 
+var modePath = ModeService.Instance.GetRelativePath(modes[0].FullName);
+using (var history = new FileStream("data/downloads.json", FileMode.Open, FileAccess.Read, FileShare.None))
+using (var pacState = new FileStream(Path.Combine("data/pac", ModeService.ManifestFileName), FileMode.Open, FileAccess.Read, FileShare.None))
+using (var ruleState = new FileStream(Path.Combine("mode", ModeService.ManifestFileName), FileMode.Open, FileAccess.Read, FileShare.None))
+{
+    Check(Downloads.History.Count == 0 && Downloads.LastPacSynchronized == null, "Locked download files");
+    Check(Downloads.Origin(modePath) == ModeOrigin.Modified, "Locked mode baseline");
+}
+Check(Downloads.Origin(modePath) == ModeOrigin.Bundled, "Mode baseline after unlocking");
+var conflicting = new ModeRuleManifest
+{
+    Source = ModeRuleSource.Key,
+    Blobs = new() { [modePath.ToUpperInvariant()] = "old", [modePath.ToLowerInvariant()] = "new" }
+};
+Check(Downloads.Origin(modePath, conflicting) == ModeOrigin.Modified, "Ambiguous mode baseline");
 Check(Downloads.History.Single().Version == "sample" && Downloads.LastPacSynchronized != null, "Download history and PAC state");
 Check(Downloads.InstalledPacVersion(PacRulePreset.GfwList, new PacRuleStatus(true, null, true, null, 0)) == null,
     "Legacy PAC state without versions");

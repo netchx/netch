@@ -13,7 +13,7 @@ $log = [IO.Path]::GetTempFileName()
 ./Other/TrimSmoke/Run.ps1 -Package $output
 ```
 
-`Warnings.ps1` 对照 `warnings.txt` 检查依赖和运行时的详细警告。每行记录允许次数、警告编号和来源方法。能定位目标方法时，`->` 后面是目标方法。新增位置和次数增加都需要审查。若增量构建跳过链接步骤导致日志为空，先执行 `dotnet clean Netch.App/Netch.App.csproj -c Release -p:Platform=x64`，再重新构建。
+`Warnings.ps1` 对照 `warnings.txt` 检查依赖和运行时的详细警告。每行记录允许次数、警告编号和来源方法。`->` 后面是目标方法。新增位置、目标变化和次数增加都需要审查。Netch 自身的警告和未展开的汇总警告不能加入基线。若增量构建跳过链接步骤导致日志为空，先执行 `dotnet clean Netch.App/Netch.App.csproj -c Release -p:Platform=x64`，再重新构建。
 
 升级依赖后，检查新增警告在 Netch 中的调用路径。优先修复项目代码，或升级到已修复的依赖。仅将已经审查过的外部警告纳入基线，删除不再触发的条目。
 

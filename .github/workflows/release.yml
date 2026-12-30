@@ -133,8 +133,19 @@ jobs:
           if ((Get-Command .\build.ps1).Parameters.ContainsKey('DownloadedAssets')) {
             $commonArgs.DownloadedAssets = @{}
           }
-          .\build.ps1 @commonArgs -OutputPath 'release-self-contained' -SelfContained $true
+          # A manual rebuild can target a tag from before the trim checks were introduced.
+          $checkTrim = Test-Path -LiteralPath '.\Other\TrimSmoke' -PathType Container
+          if ($checkTrim) {
+            $env:DOTNET_CLI_UI_LANGUAGE = 'en-US'
+            $env:TrimmerSingleWarn = 'false'
+          }
+          $log = Join-Path $env:RUNNER_TEMP 'netch-publish.log'
+          .\build.ps1 @commonArgs -OutputPath 'release-self-contained' -SelfContained $true | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw 'WinUI self-contained build failed.' }
+          if ($checkTrim) {
+            .\Other\TrimSmoke\Warnings.ps1 -LogPath $log
+            .\Other\TrimSmoke\Run.ps1 -Package release-self-contained
+          }
           .\build.ps1 @commonArgs -OutputPath 'release-framework-dependent' -SelfContained $false
           if ($LASTEXITCODE -ne 0) { throw 'WinUI framework-dependent build failed.' }
 

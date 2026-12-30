@@ -363,9 +363,9 @@ public sealed class UpdateCacheStore(string filePath)
                 var json = File.ReadAllText(FilePath);
                 var state = JsonSerializer.Deserialize(json, Json.UpdateCacheState) ?? new UpdateCacheState();
                 state.OtherRateLimits ??= [];
-                state.ApiResponses = new Dictionary<string, CachedApiResponse>(state.ApiResponses ?? [], StringComparer.OrdinalIgnoreCase);
-                state.CoreLatest = new Dictionary<string, CachedUpdateEntry>(state.CoreLatest ?? [], StringComparer.OrdinalIgnoreCase);
-                state.CoreHistory = new Dictionary<string, CachedCoreHistory>(state.CoreHistory ?? [], StringComparer.OrdinalIgnoreCase);
+                state.ApiResponses = CoreJson.RestoreCacheIndex(state.ApiResponses);
+                state.CoreLatest = CoreJson.RestoreCacheIndex(state.CoreLatest);
+                state.CoreHistory = CoreJson.RestoreCacheIndex(state.CoreHistory);
                 return state;
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)

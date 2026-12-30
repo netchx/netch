@@ -375,6 +375,7 @@ public sealed partial class ModesPage : Page
         var group = (_groups.SelectedItem as ListViewItem)?.Tag as string;
         var selectedIds = SelectedModes().Select(SceneService.GetModeId).ToHashSet(StringComparer.OrdinalIgnoreCase);
         var referenceCounts = SceneService.CountModeReferences();
+        var manifest = Downloads.RulesManifest;
         _suppressSelectionChanged = true;
         try
         {
@@ -387,7 +388,7 @@ public sealed partial class ModesPage : Page
                     !MatchesModeRules(mode, query))
                     continue;
                 var path = SceneService.GetModeId(mode);
-                var origin = Downloads.Origin(path);
+                var origin = Downloads.Origin(path, manifest);
                 if (_source.SelectedIndex > 0 && _source.SelectedIndex - 1 != (int)origin)
                     continue;
                 var count = referenceCounts.GetValueOrDefault(path.Trim());

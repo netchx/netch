@@ -35,9 +35,9 @@ try {
     Copy-Item -LiteralPath "$Package\mode" -Destination "$run\mode" -Recurse
     Copy-Item -LiteralPath "$repo\Tests\UpdateVector.json" -Destination $run
     $modes = @(Get-ChildItem -LiteralPath "$repo\Storage\mode-v2" -Recurse -File -Filter '*.json').Count
-    # Downloads reads these files when its static fields are initialized.
+    # The smoke host locks these files on first read, then verifies that retry loads the original data.
     New-Item -ItemType Directory -Path "$run\data\pac" -Force | Out-Null
-    '[{"Time":"2026-01-01T00:00:00Z","Name":"Netch","Version":"sample","Success":true}]' |
+    '[null,{"Time":"2026-01-01T00:00:00Z","Name":"Netch","Version":"sample","Success":true}]' |
         Set-Content -LiteralPath "$run\data\downloads.json" -Encoding UTF8
     '{"SynchronizedAt":"2026-01-01T00:00:00Z"}' |
         Set-Content -LiteralPath "$run\data\pac\.manifest.json" -Encoding UTF8

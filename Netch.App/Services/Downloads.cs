@@ -131,12 +131,13 @@ internal static partial class Downloads
     public static int RemoteRuleCount { get; private set; }
     public static string RemoteTree { get; private set; } = "";
     public static DateTime? LastChecked { get; private set; }
-    public static DateTimeOffset? LastRulesSynchronized => _manifest.Source == SourceKey ? _manifest.SynchronizedAt : null;
+    public static DateTimeOffset? LastRulesSynchronized =>
+        RulesManifest is { } manifest && manifest.Source == SourceKey ? manifest.SynchronizedAt : null;
     public static string? RemotePacVersion => _rules?.ExpiresAt > DateTimeOffset.UtcNow ? _rules.PacTag : null;
     public static string RemotePacReleaseUrl => string.IsNullOrWhiteSpace(RemotePacVersion)
         ? PacRuleService.ReleasesUrl
         : $"{PacRuleService.ReleasesUrl}/tag/{RemotePacVersion}";
-    public static DateTimeOffset? LastPacSynchronized => _pacManifest.SynchronizedAt;
+    public static DateTimeOffset? LastPacSynchronized => PacState?.SynchronizedAt;
     public static AppVersion? SelectedApp => _application?.ExpiresAt > DateTimeOffset.UtcNow
         ? _application.Select(Global.Settings.CheckBetaUpdate) : null;
     public static string? FallbackReleaseUrl { get; private set; }
@@ -151,7 +152,7 @@ internal static partial class Downloads
     private static DateTimeOffset? RateLimitResetUtc =>
         ApiRoute(Global.Settings.DownloadChannel, Global.Settings.GitHubMirror).BlockedUntil;
     public static bool IsApiRateLimited => RateLimitResetUtc is { } reset && reset > DateTimeOffset.UtcNow;
-    public static List<DownloadEntry> History { get; } = ReadJson(HistoryPath, DownloadJson.Default.ListDownloadEntry) ?? [];
+    public static IReadOnlyList<DownloadEntry> History => LoadHistory() ?? [];
     public static bool Checking { get; private set; }
     public static bool Applying { get; private set; }
     public static bool IsProxyChannelBlocked =>
@@ -172,8 +173,15 @@ internal static partial class Downloads
     private static string SourceKey => ModeRuleSource.IsCurrent(Global.Settings)
         ? ModeRuleSource.Key
         : $"{Global.Settings.ModeRepository}/{Global.Settings.ModeBranch}/{Global.Settings.ModeRepositoryPath}";
-    private static ModeRuleManifest _manifest = ReadJson(BaseRulesPath, DownloadJson.Default.ModeRuleManifest) ?? new();
-    private static PacManifest _pacManifest = ReadJson(PacManifestPath, DownloadJson.Default.PacManifest) ?? new();
+    private static List<DownloadEntry>? _history;
+    internal static ModeRuleManifest? RulesManifest
+    {
+        get => field ??= ReadJson(BaseRulesPath, DownloadJson.Default.ModeRuleManifest);
+        private set;
+    }
+    private static PacManifest? PacState => field ??= ReadJson(PacManifestPath, DownloadJson.Default.PacManifest);
+
+    private static IOException CacheUnavailable() => new(i18N.Translate("Cannot read or save the update cache."));
 
     [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata, WriteIndented = true)]
     [JsonSerializable(typeof(List<DownloadEntry>))]
@@ -188,7 +196,7 @@ internal static partial class Downloads
         public Dictionary<string, string> Versions
         {
             get;
-            set => field = value == null ? new(StringComparer.OrdinalIgnoreCase) : new(value, StringComparer.OrdinalIgnoreCase);
+            set => field = PacRuleService.RestoreVersions(value);
         } = new(StringComparer.OrdinalIgnoreCase);
     }
 
@@ -371,7 +379,7 @@ internal static partial class Downloads
         if (PacRuleService.GetFileName(preset) is not { } file)
             return null;
 
-        return status.IsUserUpdated && _pacManifest.Versions.TryGetValue(file, out var version) ? version : null;
+        return status.IsUserUpdated ? PacState?.Versions.GetValueOrDefault(file) : null;
     }
 
     public static bool IsPacUpdateAvailable(PacRulePreset preset)
@@ -638,6 +646,7 @@ internal static partial class Downloads
     private static async Task CheckMixedEndingsAsync(List<RuleChange> candidates, string source)
     {
         using var client = CreateClient();
+        var manifest = RulesManifest ?? throw CacheUnavailable();
         var changed = false;
         foreach (var rule in candidates)
         {
@@ -654,12 +663,12 @@ internal static partial class Downloads
             var remote = new ModeRuleBlobs(content);
             if (remote.Raw != rule.Sha || !LocalBlobs(rule.Path).Matches(remote.Normalized))
                 continue;
-            _manifest.RecordBaseline(rule.Path, remote);
+            manifest.RecordBaseline(rule.Path, remote);
             Rules.Remove(rule);
             changed = true;
         }
         if (changed)
-            WriteJson(BaseRulesPath, _manifest, DownloadJson.Default.ModeRuleManifest);
+            WriteJson(BaseRulesPath, manifest, DownloadJson.Default.ModeRuleManifest);
     }
 
     private static List<RuleChange> ApplyRulesTreeJson(string json)
@@ -685,26 +694,27 @@ internal static partial class Downloads
     {
         if (files.Length == 0)
             throw new InvalidDataException("No mode files were found in the configured source.");
+        var manifest = RulesManifest ?? throw CacheUnavailable();
+        if (manifest.Source != SourceKey)
+            RulesManifest = manifest = new ModeRuleManifest { Source = SourceKey };
         RemoteTree = tree;
         RemoteRuleCount = files.Length;
         var next = new List<RuleChange>();
-        if (_manifest.Source != SourceKey)
-            _manifest = new ModeRuleManifest { Source = SourceKey };
         var candidates = new List<RuleChange>();
         foreach (var (path, sha, size) in files)
         {
             var localBlobs = LocalBlobs(path);
-            if (_manifest.Matches(localBlobs, sha))
+            if (manifest.Matches(localBlobs, sha))
             {
                 if (localBlobs.Raw == sha)
-                    _manifest.RecordBaseline(path, localBlobs);
+                    manifest.RecordBaseline(path, localBlobs);
                 else
-                    _manifest.Blobs[path] = sha;
+                    manifest.Blobs[path] = sha;
                 continue;
             }
 
-            _manifest.Blobs.TryGetValue(path, out var baseline);
-            var local = baseline != null && _manifest.Matches(localBlobs, baseline) ? baseline : localBlobs.Raw;
+            manifest.Blobs.TryGetValue(path, out var baseline);
+            var local = baseline != null && manifest.Matches(localBlobs, baseline) ? baseline : localBlobs.Raw;
             var kind = Classify(local, sha, baseline);
             if (kind.HasValue)
             {
@@ -717,7 +727,7 @@ internal static partial class Downloads
             }
         }
         Rules = next;
-        WriteJson(BaseRulesPath, _manifest, DownloadJson.Default.ModeRuleManifest);
+        WriteJson(BaseRulesPath, manifest, DownloadJson.Default.ModeRuleManifest);
         return candidates;
     }
 
@@ -728,14 +738,19 @@ internal static partial class Downloads
         return local == baseline ? RuleChangeKind.Updated : RuleChangeKind.Conflict;
     }
 
-    public static ModeOrigin Origin(string path)
+    public static ModeOrigin Origin(string path) => Origin(path, RulesManifest);
+
+    internal static ModeOrigin Origin(string path, ModeRuleManifest? manifest)
     {
         if (Rules.FirstOrDefault(change => change.Path.Equals(path, StringComparison.OrdinalIgnoreCase)) is { } rule)
             return rule.Kind == RuleChangeKind.Conflict ? ModeOrigin.Modified : ModeOrigin.Update;
-        if (_manifest.Source == SourceKey && _manifest.Blobs.TryGetValue(path, out var baseline))
+        // With no readable baseline the hot-rule editor must default to saving a copy.
+        if (manifest == null)
+            return ModeOrigin.Modified;
+        if (manifest.Source == SourceKey && manifest.Blobs.TryGetValue(path, out var baseline))
         {
             var localBlobs = LocalBlobs(path);
-            return _manifest.Matches(localBlobs, baseline) ? ModeOrigin.Bundled : ModeOrigin.Modified;
+            return manifest.Matches(localBlobs, baseline) ? ModeOrigin.Bundled : ModeOrigin.Modified;
         }
         return ModeOrigin.Custom;
     }
@@ -792,6 +807,7 @@ internal static partial class Downloads
             WorkChanged?.Invoke(work);
             Changed?.Invoke();
             using var client = CreateClient();
+            var manifest = RulesManifest ?? throw CacheUnavailable();
             var ready = new List<(RuleChange Rule, ConflictAction Action, byte[] Content, ModeRuleBlobs Blobs)>();
             foreach (var (rule, action) in targets)
             {
@@ -854,7 +870,7 @@ internal static partial class Downloads
                     work.RuleCompleted = ++written;
                     if (action == ConflictAction.Replace)
                     {
-                        _manifest.RecordBaseline(rule.Path, blobs);
+                        manifest.RecordBaseline(rule.Path, blobs);
                         Rules.Remove(rule);
                     }
                     RuleApplied?.Invoke(rule.Path);
@@ -864,8 +880,8 @@ internal static partial class Downloads
             {
                 if (written > 0)
                 {
-                    _manifest.SynchronizedAt = DateTimeOffset.UtcNow;
-                    try { WriteJson(BaseRulesPath, _manifest, DownloadJson.Default.ModeRuleManifest); }
+                    manifest.SynchronizedAt = DateTimeOffset.UtcNow;
+                    try { WriteJson(BaseRulesPath, manifest, DownloadJson.Default.ModeRuleManifest); }
                     finally { ModeService.Instance.Load(completeSceneDefaults: true); }
                 }
             }
@@ -1088,6 +1104,7 @@ internal static partial class Downloads
 
         try
         {
+            var pac = PacState ?? throw CacheUnavailable();
             var custom = !string.IsNullOrWhiteSpace(customUrl);
             if (!custom && (_rules == null || _rules.ExpiresAt <= DateTimeOffset.UtcNow))
                 await CheckFeedAsync("rules");
@@ -1116,12 +1133,12 @@ internal static partial class Downloads
                 }), transfer.Token);
 
             if (!string.IsNullOrWhiteSpace(usedTag))
-                _pacManifest.Versions[file] = usedTag;
+                pac.Versions[file] = usedTag;
             else
-                _pacManifest.Versions.Remove(file);
-            _pacManifest.SynchronizedAt = DateTimeOffset.UtcNow;
+                pac.Versions.Remove(file);
+            pac.SynchronizedAt = DateTimeOffset.UtcNow;
             Directory.CreateDirectory(Path.GetDirectoryName(PacManifestPath)!);
-            WriteJson(PacManifestPath, _pacManifest, DownloadJson.Default.PacManifest);
+            WriteJson(PacManifestPath, pac, DownloadJson.Default.PacManifest);
 
             var versionLabel = !string.IsNullOrWhiteSpace(customUrl) ? "custom" : usedTag ?? PacRuleService.Branch;
             Record($"PAC · {file}", versionLabel, true, $"{rules.RuleCount:N0} rules");
@@ -1311,19 +1328,39 @@ internal static partial class Downloads
 
     private static void Record(string name, string version, bool ok, string? message = null)
     {
-        History.Insert(0, new DownloadEntry(DateTime.Now, name, version, ok, message));
-        if (History.Count > 100) History.RemoveAt(History.Count - 1);
-        try { WriteJson(HistoryPath, History, DownloadJson.Default.ListDownloadEntry); }
+        if (LoadHistory() is not { } history)
+            return;
+        history.Insert(0, new DownloadEntry(DateTime.Now, name, version, ok, message));
+        if (history.Count > 100) history.RemoveRange(100, history.Count - 100);
+        try { WriteJson(HistoryPath, history, DownloadJson.Default.ListDownloadEntry); }
         catch (Exception e) when (e is IOException or UnauthorizedAccessException)
         {
             Log.Warning(e, "Could not save download history");
         }
     }
 
-    private static T? ReadJson<T>(string path, JsonTypeInfo<T> type)
+    private static List<DownloadEntry>? LoadHistory()
     {
-        try { return File.Exists(path) ? JsonSerializer.Deserialize(File.ReadAllText(path), type) : default; }
-        catch (JsonException e) { Log.Warning(e, "Read {Path}", path); return default; }
+        if (_history == null)
+        {
+            _history = ReadJson(HistoryPath, DownloadJson.Default.ListDownloadEntry);
+            _history?.RemoveAll(item => item == null);
+        }
+        return _history;
+    }
+
+    // Only a missing or malformed cache can start empty. A read error must be retried
+    // before writing, especially for the PAC version floor and local rule conflicts.
+    private static T? ReadJson<T>(string path, JsonTypeInfo<T> type) where T : class, new()
+    {
+        try { return JsonSerializer.Deserialize(File.ReadAllText(path), type) ?? new T(); }
+        catch (Exception e) when (e is FileNotFoundException or DirectoryNotFoundException) { return new T(); }
+        catch (JsonException e) { Log.Warning(e, "Read {Path}", path); return new T(); }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning(e, "Cannot read {Path}", path);
+            return null;
+        }
     }
 
     private static void WriteJson<T>(string path, T value, JsonTypeInfo<T> type) =>

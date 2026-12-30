@@ -67,6 +67,7 @@ jobs:
           $log = Join-Path $env:RUNNER_TEMP 'netch-publish.log'
           .\build.ps1 -Configuration Release -OutputPath release -UseCache -DownloadedAssets $assets | Tee-Object -FilePath $log
           if ($LASTEXITCODE -ne 0) { throw 'WinUI self-contained build failed.' }
+          .\Other\TrimSmoke\Warnings.Tests.ps1
           .\Other\TrimSmoke\Warnings.ps1 -LogPath $log
           .\Other\TrimSmoke\Run.ps1 -Package release
           .\build.ps1 -Configuration Release -OutputPath artifacts/release-framework-dependent -SelfContained $false -UseCache -DownloadedAssets $assets

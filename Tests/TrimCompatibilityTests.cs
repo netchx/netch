@@ -106,6 +106,69 @@ public sealed class TrimCompatibilityTests
     }
 
     [TestMethod]
+    [DataRow("202612221000", "202612301000")]
+    [DataRow("202612301000", "202612221000")]
+    [DataRow("202612301000", "unknown")]
+    [DataRow("unknown", "202612301000")]
+    public void PacFileAliasesKeepTheNewestValidVersion(string first, string second)
+    {
+        var versions = PacRuleService.RestoreVersions(new()
+        {
+            ["GFW.TXT"] = first, ["gfw.txt"] = second, ["direct-list.txt"] = "202612151000"
+        });
+        Assert.HasCount(2, versions);
+        Assert.AreEqual("202612301000", versions["Gfw.txt"]);
+        Assert.IsTrue(PacRuleService.IsRollback(versions["gfw.txt"], "202612251000"));
+        Assert.AreEqual("202612151000", versions["DIRECT-LIST.TXT"]);
+    }
+
+    [TestMethod]
+    public void AmbiguousRulePathsCannotBecomeAReplacementBaseline()
+    {
+        var manifest = JsonSerializer.Deserialize("""
+            {"Blobs":{"Game.json":"one","GAME.JSON":"two","game.JSON":"one","Other.json":"ok","Empty.json":null}}
+            """, CoreJson.Local.ModeRuleManifest);
+        Assert.HasCount(3, manifest.Blobs);
+        Assert.AreEqual("ok", manifest.Blobs["other.json"]);
+        Assert.AreEqual("", manifest.Blobs["game.json"]);
+        Assert.AreEqual("", manifest.Blobs["empty.json"]);
+        var local = new ModeRuleBlobs("edited"u8.ToArray());
+        Assert.IsFalse(manifest.Matches(local, manifest.Blobs["game.json"]));
+        manifest.RecordBaseline("game.json", local);
+        Assert.IsTrue(manifest.Matches(local, manifest.Blobs["Game.json"]));
+    }
+
+    [TestMethod]
+    public void CacheDropsOnlyAmbiguousOrNullEntriesAndKeepsThrottling()
+    {
+        var temp = Directory.CreateTempSubdirectory();
+        try
+        {
+            var path = Path.Combine(temp.FullName, "cache.json");
+            File.WriteAllText(path, """
+                {
+                  "LastAutoCheckUtc":"2026-12-02T12:00:00Z",
+                  "ApiResponses":{"url":{"Body":"a"},"URL":{"Body":"b"},"other":{"Body":"ok"},"empty":null},
+                  "CoreLatest":{"Mihomo":{},"mihomo":{},"Xray":{"Version":"saved"}},
+                  "CoreHistory":{"a":{},"A":{},"b":{}}
+                }
+                """);
+            var cache = new UpdateCacheStore(path);
+            var restored = cache.Load();
+            Assert.AreEqual(12, restored.LastAutoCheckUtc.Value.Hour);
+            Assert.HasCount(1, restored.ApiResponses);
+            Assert.AreEqual("ok", restored.ApiResponses["OTHER"].Body);
+            Assert.HasCount(1, restored.CoreLatest);
+            Assert.AreEqual("saved", restored.CoreLatest["xray"].Version);
+            Assert.HasCount(1, restored.CoreHistory);
+            Assert.IsTrue(restored.CoreHistory.ContainsKey("B"));
+            cache.Save(restored);
+            Assert.IsFalse(cache.Load().ApiResponses.ContainsKey("url"));
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
     public void OldFeedEntriesAndMigrationJournalsUseTheirOriginalDefaults()
     {
         var entry = JsonSerializer.Deserialize(
