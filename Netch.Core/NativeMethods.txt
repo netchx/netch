@@ -1,5 +1,7 @@
 ﻿// IpHlpApi.dll
 GetBestRoute
+GetIpInterfaceEntry
+SetIpInterfaceEntry
 GetExtendedTcpTable
 MIB_TCPTABLE_OWNER_PID
 ADDRESS_FAMILY

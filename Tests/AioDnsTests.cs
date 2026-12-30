@@ -30,6 +30,146 @@ public class AioDnsTests
         }
     }
 
+    private sealed class BlockedDohHandler(int limit) : HttpMessageHandler
+    {
+        public readonly TaskCompletionSource Full = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Release = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public readonly TaskCompletionSource Overflow = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        private int _active;
+        public int Active => Volatile.Read(ref _active);
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken token)
+        {
+            var count = Interlocked.Increment(ref _active);
+            try
+            {
+                if (count == limit)
+                    Full.TrySetResult();
+                if (count > limit)
+                    Overflow.TrySetResult();
+                await Release.Task.WaitAsync(token);
+                var query = await request.Content!.ReadAsByteArrayAsync(token);
+                return new HttpResponseMessage(HttpStatusCode.OK)
+                {
+                    Content = new ByteArrayContent(BuildSimpleAResponse(query, [192, 0, 2, 1]))
+                };
+            }
+            finally { Interlocked.Decrement(ref _active); }
+        }
+    }
+
+    [TestMethod]
+    [DataRow(false)]
+    [DataRow(true)]
+    public async Task OverloadWaitsForCapacityAndResumes(bool tcp)
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        var limit = tcp ? AioDnsServer.MaxTcpClients : AioDnsServer.MaxUdpQueries;
+        using var handler = new BlockedDohHandler(limit);
+        Assert.IsTrue(DnsEndpoint.TryParse("https://example.org/dns-query", out var endpoint));
+        await using var server = new AioDnsServer(new AioDnsOptions
+        {
+            ListenPort = 0, ChinaEndpoint = endpoint, OtherEndpoint = endpoint,
+            DohHandlerFactory = (_, _, _) => handler
+        });
+        await server.StartAsync(ct);
+        async Task QueryAsync(ushort id)
+        {
+            var query = BuildDnsQuery(id, "load.example");
+            byte[] reply;
+            if (tcp)
+            {
+                using var client = new TcpClient();
+                await client.ConnectAsync(IPAddress.Loopback, server.BoundTcpPort, ct);
+                await using var stream = client.GetStream();
+                byte[] prefix = new byte[2];
+                BinaryPrimitives.WriteUInt16BigEndian(prefix, (ushort)query.Length);
+                await stream.WriteAsync(prefix, ct);
+                await stream.WriteAsync(query, ct);
+                await stream.ReadExactlyAsync(prefix, ct);
+                reply = new byte[BinaryPrimitives.ReadUInt16BigEndian(prefix)];
+                await stream.ReadExactlyAsync(reply, ct);
+            }
+            else
+            {
+                using var client = new UdpClient();
+                await client.SendAsync(query, new IPEndPoint(IPAddress.Loopback, server.BoundUdpPort), ct);
+                reply = (await client.ReceiveAsync(ct)).Buffer;
+            }
+            Assert.AreEqual(id, BinaryPrimitives.ReadUInt16BigEndian(reply));
+            Assert.AreEqual(1, DnsWireMessage.ReadAnswerCount(reply));
+        }
+
+        var tasks = new Task[limit + 1];
+        for (ushort i = 0; i < tasks.Length; i++)
+            tasks[i] = QueryAsync(i);
+        await handler.Full.Task.WaitAsync(ct);
+        await Task.WhenAny(handler.Overflow.Task, Task.Delay(150, ct));
+        handler.Release.TrySetResult();
+        await Task.WhenAll(tasks);
+        Assert.IsFalse(handler.Overflow.Task.IsCompleted);
+    }
+
+    [TestMethod]
+    public async Task StopCancelsSaturatedDnsRequests()
+    {
+        using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+        var ct = timeout.Token;
+        using var handler = new BlockedDohHandler(AioDnsServer.MaxUdpQueries);
+        Assert.IsTrue(DnsEndpoint.TryParse("https://example.org/dns-query", out var endpoint));
+        await using var server = new AioDnsServer(new AioDnsOptions
+        {
+            ListenPort = 0, ChinaEndpoint = endpoint, OtherEndpoint = endpoint,
+            DohHandlerFactory = (_, _, _) => handler
+        });
+        await server.StartAsync(ct);
+        using var client = new UdpClient();
+        for (ushort id = 0; id < AioDnsServer.MaxUdpQueries; id++)
+            await client.SendAsync(BuildDnsQuery(id, "load.example"), new IPEndPoint(IPAddress.Loopback, server.BoundUdpPort), ct);
+        await handler.Full.Task.WaitAsync(ct);
+        await server.StopAsync().WaitAsync(ct);
+        Assert.AreEqual(0, handler.Active);
+    }
+
+    [TestMethod]
+    public async Task FailedQueriesAreLoggedWithinTheSessionLimit()
+    {
+        var root = Directory.CreateTempSubdirectory("netch-dns-logs-");
+        try
+        {
+            var path = Path.Combine(root.FullName, "dns.log");
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            var ct = timeout.Token;
+            Assert.IsTrue(DnsEndpoint.TryParse("https://example.org/dns-query", out var endpoint));
+            var calls = 0;
+            await using var server = new AioDnsServer(new AioDnsOptions
+            {
+                ListenPort = 0, LogFilePath = path, ChinaEndpoint = endpoint, OtherEndpoint = endpoint,
+                DohHandlerFactory = (_, _, _) => new StubDohHandler(_ => throw new IOException(
+                    ++calls == 1 ? "upstream failure" : new string('x', AioDnsServer.MaxLogBytes)))
+            });
+            await server.StartAsync(ct);
+            using var client = new UdpClient();
+            for (ushort id = 1; id <= 2; id++)
+            {
+                await client.SendAsync(BuildDnsQuery(id, "failed.example"), new IPEndPoint(IPAddress.Loopback, server.BoundUdpPort), ct);
+                var reply = await client.ReceiveAsync(ct);
+                Assert.AreEqual(2, reply.Buffer[3] & 15);
+                if (id == 1)
+                {
+                    using var log = new StreamReader(File.Open(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite));
+                    StringAssert.Contains(log.ReadToEnd(), "upstream failure");
+                }
+            }
+            await server.StopAsync();
+            Assert.AreEqual(2, calls);
+            Assert.IsTrue(new FileInfo(path).Length <= AioDnsServer.MaxLogBytes);
+            StringAssert.Contains(File.ReadAllText(path), "upstream failure");
+        }
+        finally { root.Delete(true); }
+    }
+
     private static byte[] BuildDnsQuery(ushort txId, string domain, ushort qtype = 1)
     {
         using var ms = new MemoryStream();
@@ -394,6 +534,7 @@ public class AioDnsTests
             var logText = await File.ReadAllTextAsync(logPath);
             StringAssert.Contains(logText, "ChinaDNS");
             StringAssert.Contains(logText, "OtherDNS");
+            Assert.IsFalse(logText.Contains("foreign.example.com", StringComparison.Ordinal));
         }
         finally
         {

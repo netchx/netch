@@ -16,11 +16,8 @@ public static class Program
 
 #pragma warning disable VSTHRD002 // Main runs once; blocking here is intended.
     [STAThread]
-    private static void Main(string[] args)
+    private static void Main()
     {
-        if (args.Contains(Constants.Parameter.ForceUpdate))
-            Flags.AlwaysShowNewVersionFound = true;
-
         Bootstrap.SetWorkingDirectory();
 
         if (!EnvironmentChecker.IsOsSupported)
@@ -50,10 +47,10 @@ public static class Program
         }
 
         Bootstrap.PrepareDataDirectories();
-        Configuration.LoadAsync().GetAwaiter().GetResult();
         Bootstrap.StartLogging();
         Bootstrap.RecoverStaleSystemProxy();
         AppDomain.CurrentDomain.ProcessExit += (_, _) => SystemProxyStateStore.RecoverStaleState();
+        Configuration.LoadAsync().GetAwaiter().GetResult();
         i18N.Load(Global.Settings.Language);
         try
         {

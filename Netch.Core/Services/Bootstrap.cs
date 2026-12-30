@@ -23,14 +23,12 @@ public static class Bootstrap
         Environment.SetEnvironmentVariable("PATH", $"{Environment.GetEnvironmentVariable("PATH")};{BinDirectory}");
     }
 
-    /// <summary>Removes leftovers of a previous update and creates the data directories.</summary>
-    public static void PrepareDataDirectories()
-    {
-        CleanLegacyOldFiles(Global.NetchDir);
+    public static void PrepareDataDirectories() => PrepareDataDirectories(Global.NetchDir);
 
+    internal static void PrepareDataDirectories(string root)
+    {
         foreach (var item in new[] { "mode\\Custom", "data", "data\\pac", "logging" })
-            if (!Directory.Exists(item))
-                Directory.CreateDirectory(item);
+            Directory.CreateDirectory(Path.Combine(root, item));
     }
 
     /// <summary>Restores Windows system proxy if a previous WebProxy session exited unexpectedly.</summary>
@@ -39,43 +37,46 @@ public static class Bootstrap
         SystemProxyStateStore.RecoverStaleState();
     }
 
-    private static void CleanLegacyOldFiles(string targetPath)
+    internal static void CleanLogs(string path)
     {
-        if (!Directory.Exists(targetPath))
-            return;
-
-        var options = new EnumerationOptions
+        try
         {
-            RecurseSubdirectories = true,
-            IgnoreInaccessible = true,
-            AttributesToSkip = FileAttributes.ReparsePoint
-        };
-        foreach (var file in Directory.EnumerateFiles(targetPath, "*.old", options))
-        {
-            try
+            foreach (var entry in new DirectoryInfo(path).EnumerateFileSystemInfos())
             {
-                File.Delete(file);
+                try
+                {
+                    if (entry is DirectoryInfo directory)
+                        directory.Delete(recursive: true);
+                    else
+                        entry.Delete();
+                }
+                catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+                {
+                    Log.Warning(e, "Could not remove old log {Path}", entry.FullName);
+                }
             }
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException)
+        {
+            Log.Warning(e, "Could not enumerate old logs");
+        }
+    }
+
+    public static void CleanTemporaryFiles(string root)
+    {
+        foreach (var file in new[] { Constants.TempConfig, Constants.TempRouteFile })
+        {
+            try { File.Delete(Path.Combine(root, file)); }
             catch (Exception e) when (e is IOException or UnauthorizedAccessException)
             {
-                // ignored
+                Log.Warning(e, "Could not remove temporary file {File}", file);
             }
         }
     }
 
-    /// <summary>Deletes the previous session's logs and starts the logger.</summary>
     public static void StartLogging()
     {
-        if (Directory.Exists("logging"))
-        {
-            var directory = new DirectoryInfo("logging");
-
-            foreach (var file in directory.GetFiles())
-                file.Delete();
-
-            foreach (var dir in directory.GetDirectories())
-                dir.Delete(true);
-        }
+        CleanLogs(Path.Combine(Global.NetchDir, "logging"));
 
         Log.Logger = new LoggerConfiguration()
 #if DEBUG

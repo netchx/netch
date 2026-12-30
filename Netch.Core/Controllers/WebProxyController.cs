@@ -58,6 +58,10 @@ public sealed class WebProxyController : IModeController
         var mixedPort = checked((ushort)server.Port);
         StatusPortInfoText.HttpPort = mixedPort;
 
+        // Never overwrite a pending recovery with a snapshot of our own temporary proxy.
+        if (webMode.Strategy is WebProxyStrategy.Global or WebProxyStrategy.Pac)
+            SystemProxyStateStore.RestorePending(_systemProxyService, _stateFilePath);
+
         switch (webMode.Strategy)
         {
             case WebProxyStrategy.Manual:
@@ -71,16 +75,8 @@ public sealed class WebProxyController : IModeController
                 var previous = _systemProxyService.Query();
                 var state = new SystemProxyRecoveryState(previous, "Global", endpoint);
                 SystemProxyStateStore.SaveState(state, _stateFilePath);
-                try
-                {
-                    _systemProxyService.SetGlobal(endpoint, bypass);
-                    _recoveryState = state;
-                }
-                catch
-                {
-                    SystemProxyStateStore.ClearState(_stateFilePath);
-                    throw;
-                }
+                _recoveryState = state;
+                _systemProxyService.SetGlobal(endpoint, bypass);
 
                 Log.Information("System proxy set to Global: {Endpoint}", endpoint);
                 return Task.CompletedTask;
@@ -107,8 +103,8 @@ public sealed class WebProxyController : IModeController
             var previous = _systemProxyService.Query();
             var state = new SystemProxyRecoveryState(previous, "Pac", pacServer.PacUrl);
             SystemProxyStateStore.SaveState(state, _stateFilePath);
-            _systemProxyService.SetPac(pacServer.PacUrl);
             _recoveryState = state;
+            _systemProxyService.SetPac(pacServer.PacUrl);
         }
         catch
         {
@@ -116,7 +112,6 @@ public sealed class WebProxyController : IModeController
             _pacServer = null;
             await pacServer.StopAsync();
             pacServer.Dispose();
-            SystemProxyStateStore.ClearState(_stateFilePath);
             throw;
         }
 

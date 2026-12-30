@@ -22,6 +22,10 @@ jobs:
       - name: Check update metadata policies
         run: node --test Other/updates/sync.test.mjs
 
+      - name: Test Windows PowerShell installer rollback
+        shell: powershell
+        run: .\Tests\InstallUpdate.Tests.ps1
+
       - name: Setup .NET
         uses: actions/setup-dotnet@v6.1.0
         with:

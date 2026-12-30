@@ -29,7 +29,7 @@ public class TUNController : IModeController
     private NetRoute _tun6;
     private NetRoute _outbound;
     private NetRoute? _outbound6;
-    private bool _metricConfigured;
+    private readonly Stack<Action> _restoreMetrics = new();
     private bool _ipv6Configured;
     private bool _tun2SocksInitialized;
     private bool _dnsInitialized;
@@ -135,6 +135,12 @@ public class TUNController : IModeController
                 errors.Add(ex);
             }
 
+            while (_restoreMetrics.TryPop(out var restore))
+            {
+                try { restore(); }
+                catch (Exception ex) { errors.Add(ex); }
+            }
+
             if (_dnsInitialized)
             {
                 try
@@ -201,6 +207,9 @@ public class TUNController : IModeController
             throw new MessageException($"TUN mode only supports IPv4/IPv6 CIDR routes: {invalidRoute}");
     }
 
+    // Match the exact --device name passed to tun2socks, never a different adapter with the same prefix.
+    internal bool MatchesInterfaceName(string name) => name.Equals(InterfaceName, StringComparison.OrdinalIgnoreCase);
+
     private async Task<int> WaitForInterfaceIndexAsync()
     {
         // Check right away and then poll more often: the adapter usually exists
@@ -212,7 +221,7 @@ public class TUNController : IModeController
                 throw new MessageException($"tun2socks exited unexpectedly (code {exited.ExitCode}).");
 
             var networkInterface = NetworkInterface.GetAllNetworkInterfaces()
-                .FirstOrDefault(x => x.Name.StartsWith(InterfaceName, StringComparison.OrdinalIgnoreCase));
+                .FirstOrDefault(x => MatchesInterfaceName(x.Name));
             if (networkInterface != null)
             {
                 try
@@ -306,10 +315,9 @@ public class TUNController : IModeController
             Log.Information("TUN DNS is routed to local AioDNS at 127.0.0.1:{Port}", Global.Settings.AioDNS.ListenPort);
         }
 
-        NetworkInterfaceUtils.SetInterfaceMetric(_tun.InterfaceIndex, 0);
-        _metricConfigured = true;
+        _restoreMetrics.Push(NetworkInterfaceUtils.PrioritizeInterface(_tun.InterfaceIndex, AddressFamily.InterNetwork));
         if (_ipv6Configured)
-            NetworkInterfaceUtils.SetInterfaceMetric(_tun.InterfaceIndex, 0, AddressFamily.InterNetworkV6);
+            _restoreMetrics.Push(NetworkInterfaceUtils.PrioritizeInterface(_tun.InterfaceIndex, AddressFamily.InterNetworkV6));
     }
 
     private void ClearRouteTable()
@@ -322,14 +330,6 @@ public class TUNController : IModeController
         }
 
         _createdRoutes.Clear();
-        if (!_metricConfigured)
-            return;
-
-        NetworkInterfaceUtils.SetInterfaceMetric(_tun.InterfaceIndex);
-        if (_ipv6Configured)
-            NetworkInterfaceUtils.SetInterfaceMetric(_tun.InterfaceIndex, null, AddressFamily.InterNetworkV6);
-
-        _metricConfigured = false;
     }
 
     private void EnsureTrackedRoutes(NetRoute ipv4Template, NetRoute? ipv6Template, IEnumerable<string> rules)

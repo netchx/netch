@@ -23,7 +23,6 @@ public static class Constants
     public static class Parameter
     {
         public const int Show = 1;
-        public const string ForceUpdate = "-forceUpdate";
     }
 
     public const string TUN2SocksFile = "bin\\tun2socks-windows-amd64.exe";

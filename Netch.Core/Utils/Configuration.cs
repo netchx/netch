@@ -17,11 +17,7 @@ public static class Configuration
 
     public static string FileFullName => Path.Combine(DataDirectoryFullName, FileName);
 
-    private static string BackupFileFullName => Path.Combine(DataDirectoryFullName, BackupFileName);
-
     private const string FileName = "settings.json";
-
-    private const string BackupFileName = "settings.json.bak";
 
     private static readonly AsyncLock _lock = new();
 
@@ -37,29 +33,8 @@ public static class Configuration
     {
         try
         {
-            if (!File.Exists(FileFullName))
-            {
-                await SaveAsync();
-                return;
-            }
-
             await using var _ = await _lock.EnterAsync();
-
-            if (await LoadCoreAsync(FileFullName))
-                return;
-
-            Log.Information("Load backup configuration \"{FileName}\"", BackupFileFullName);
-            if (await LoadCoreAsync(BackupFileFullName))
-                return;
-
-            var preservedFiles = new[] { FileFullName, BackupFileFullName }
-                .Select(PreserveCorruptFile)
-                .Where(path => path != null)
-                .ToArray();
-            var preservedMessage = preservedFiles.Length == 0
-                ? string.Empty
-                : $"\nPreserved files:\n{string.Join("\n", preservedFiles)}";
-            throw new InvalidDataException($"Both configuration files are invalid.{preservedMessage}");
+            Global.Settings = await LoadSettingsAsync(FileFullName);
         }
         catch (Exception e)
         {
@@ -73,25 +48,38 @@ public static class Configuration
         }
     }
 
-    private static string? PreserveCorruptFile(string filename)
+    internal static async Task<Setting> LoadSettingsAsync(string path)
     {
-        if (!File.Exists(filename))
-            return null;
+        var backup = path + ".bak";
+        if (!File.Exists(path) && !File.Exists(backup))
+        {
+            var initial = new Setting();
+            await WriteSettingsAsync(initial, path);
+            return initial;
+        }
 
-        var preservedName = $"{filename}.corrupt.{DateTime.UtcNow:yyyyMMddHHmmssfff}";
-        try
+        if (File.Exists(path) && await LoadCoreAsync(path) is { } current)
+            return current;
+
+        var fallback = File.Exists(backup) ? await LoadCoreAsync(backup) : null;
+        var preserved = new List<string>();
+        foreach (var file in fallback == null ? new[] { path, backup } : new[] { path })
         {
-            File.Move(filename, preservedName);
-            return preservedName;
+            if (!File.Exists(file))
+                continue;
+            var destination = $"{file}.corrupt.{DateTime.UtcNow:yyyyMMddHHmmssfff}";
+            File.Move(file, destination);
+            preserved.Add(destination);
         }
-        catch (Exception e)
-        {
-            Log.Error(e, "Preserve corrupt configuration file \"{FileName}\" failed", filename);
-            return null;
-        }
+        if (fallback == null)
+            throw new InvalidDataException($"No valid configuration. Preserved files:\n{string.Join("\n", preserved)}");
+
+        Log.Information("Restoring configuration from {Backup}", backup);
+        await WriteSettingsAsync(fallback, path);
+        return fallback;
     }
 
-    private static async ValueTask<bool> LoadCoreAsync(string filename)
+    private static async ValueTask<Setting?> LoadCoreAsync(string filename)
     {
         try
         {
@@ -99,17 +87,20 @@ public static class Configuration
 
             await using (var fs = new FileStream(filename, FileMode.Open, FileAccess.Read, FileShare.Read, 4096, true))
             {
-                settings = (await JsonSerializer.DeserializeAsync<Setting>(fs, JsonSerializerOptions))!;
+                settings = await JsonSerializer.DeserializeAsync<Setting>(fs, JsonSerializerOptions)
+                    ?? throw new JsonException("Missing configuration.");
             }
 
+            // Missing lists use model defaults. Explicit nulls would crash scene or subscription startup.
+            if (settings.Server == null || settings.Subscription == null || settings.Profiles == null)
+                throw new JsonException("Invalid node, subscription or profile list.");
             CheckSetting(settings);
-            Global.Settings = settings;
-            return true;
+            return settings;
         }
-        catch (Exception e)
+        catch (Exception e) when (e is not IOException and not UnauthorizedAccessException)
         {
-            Log.Error(e, "Load configuration file \"{FileName}\" error ", filename);
-            return false;
+            Log.Error(e, "Invalid configuration file {FileName}", filename);
+            return null;
         }
     }
 
@@ -178,17 +169,8 @@ public static class Configuration
             for (var i = 0; i < settings.Profiles.Count; i++)
                 settings.Profiles[i].Index = i;
 
-        // The original defaults used TCP DNS for both split-DNS upstreams.
-        // Migrate only those untouched defaults; explicitly customized DNS
-        // transports remain unchanged.
+        // Missing endpoints default to UDP. An explicit TCP endpoint is a valid user choice.
         settings.AioDNS ??= new();
-        var legacyChinaDns = $"tcp://{Constants.DefaultCNPrimaryDNS}:53";
-        var legacyOtherDns = $"tcp://{Constants.DefaultPrimaryDNS}:53";
-        if (string.Equals(settings.AioDNS.ChinaDNS, legacyChinaDns, StringComparison.OrdinalIgnoreCase))
-            settings.AioDNS.ChinaDNS = $"udp://{Constants.DefaultCNPrimaryDNS}:53";
-        if (string.Equals(settings.AioDNS.OtherDNS, legacyOtherDns, StringComparison.OrdinalIgnoreCase))
-            settings.AioDNS.OtherDNS = $"udp://{Constants.DefaultPrimaryDNS}:53";
-
         settings.AioDNS.ChinaDNS = DnsEndpoint.Normalize(settings.AioDNS.ChinaDNS, $"udp://{Constants.DefaultCNPrimaryDNS}:53");
         settings.AioDNS.OtherDNS = DnsEndpoint.Normalize(settings.AioDNS.OtherDNS, $"udp://{Constants.DefaultPrimaryDNS}:53");
         settings.AioDNS.CustomChinaDns = EndpointPresetHelper.NormalizeCustomList(
@@ -335,25 +317,21 @@ public static class Configuration
         }
     }
 
-    internal static async Task WriteSettingsAsync(Setting settings)
+    internal static Task WriteSettingsAsync(Setting settings) => WriteSettingsAsync(settings, FileFullName);
+
+    internal static async Task WriteSettingsAsync(Setting settings, string path)
     {
         Log.Verbose("Save Configuration");
-        Directory.CreateDirectory(DataDirectoryFullName);
-        var tempFile = FileFullName + ".tmp";
+        Directory.CreateDirectory(Path.GetDirectoryName(path) ?? DataDirectoryFullName);
+        var tempFile = path + ".tmp";
         await using (var fileStream = new FileStream(tempFile, FileMode.Create, FileAccess.Write, FileShare.None, 4096, true))
         {
             await JsonSerializer.SerializeAsync(fileStream, settings, JsonSerializerOptions);
         }
 
-        await EnsureConfigFileExistsAsync();
-        File.Replace(tempFile, FileFullName, BackupFileFullName);
-    }
-
-    private static async ValueTask EnsureConfigFileExistsAsync()
-    {
-        if (!File.Exists(FileFullName))
-        {
-            await using var fs = new FileStream(FileFullName, FileMode.Create, FileAccess.ReadWrite, FileShare.None, 4096, true);
-        }
+        if (File.Exists(path))
+            File.Replace(tempFile, path, path + ".bak");
+        else
+            File.Move(tempFile, path);
     }
 }

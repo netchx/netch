@@ -10,11 +10,6 @@ public static class SubscriptionUtil
 {
     private static readonly AsyncSemaphore UpdateLock = new(1);
 
-    public static Task UpdateServersAsync(string? proxyServer = default)
-    {
-        return Task.WhenAll(Global.Settings.Subscription.Select(item => UpdateServerAsync(item, proxyServer)));
-    }
-
     public static Task<int> UpdateServerAsync(Subscription item, string? proxyServer = null,
         CancellationToken cancellationToken = default) =>
         UpdateCoreAsync(item, proxyServer, cancellationToken: cancellationToken);

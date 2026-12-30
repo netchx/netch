@@ -315,50 +315,53 @@ public static class SystemProxyStateStore
         ArgumentNullException.ThrowIfNull(service);
         ArgumentNullException.ThrowIfNull(state);
 
-        try
-        {
-            var current = service.Query();
-            if (!MatchesApplied(current, state.AppliedKind, state.AppliedEndpoint))
-            {
-                Log.Information("System proxy was modified externally; skipping restore.");
-                return;
-            }
+        var current = service.Query();
+        if (!MatchesApplied(current, state.AppliedKind, state.AppliedEndpoint))
+            Log.Information("System proxy was modified externally; skipping restore.");
+        else if (IsOwnedProxy(state.Previous, state.AppliedEndpoint))
+            service.SetDirect();
+        else
+            service.Restore(state.Previous);
 
-            if (IsOwnedProxy(state.Previous, state.AppliedEndpoint))
-                service.SetDirect();
-            else
-                service.Restore(state.Previous);
-        }
-        finally
-        {
-            ClearState(stateFilePath);
-        }
+        // Keep the snapshot on any query or write failure for the next recovery attempt.
+        ClearState(stateFilePath);
     }
 
     public static void RecoverStaleState(ISystemProxyService? service = null, string? stateFilePath = null)
     {
-        var path = string.IsNullOrWhiteSpace(stateFilePath) ? DefaultStatePath : stateFilePath;
-        if (!File.Exists(path))
-            return;
-
         try
         {
-            var json = File.ReadAllText(path);
-            var state = JsonSerializer.Deserialize<SystemProxyRecoveryState>(json, Global.NewCustomJsonSerializerOptions());
-            if (state == null)
-            {
-                ClearState(path);
-                return;
-            }
-
-            RestoreSafely(service ?? WinInetSystemProxyService.Instance, state, path);
-            Log.Information("Recovered stale system proxy state from previous session.");
+            RestorePending(service ?? WinInetSystemProxyService.Instance,
+                string.IsNullOrWhiteSpace(stateFilePath) ? DefaultStatePath : stateFilePath);
         }
         catch (Exception ex)
         {
             Log.Warning(ex, "Failed to recover stale system proxy state");
-            try { ClearState(path); }
-            catch (IOException) { }
         }
+    }
+
+    internal static void RestorePending(ISystemProxyService service, string path)
+    {
+        if (!File.Exists(path))
+            return;
+
+        SystemProxyRecoveryState? state;
+        try
+        {
+            state = JsonSerializer.Deserialize<SystemProxyRecoveryState>(File.ReadAllText(path),
+                Global.NewCustomJsonSerializerOptions());
+            if (state?.Previous == null || string.IsNullOrWhiteSpace(state.AppliedEndpoint) ||
+                !(string.Equals(state.AppliedKind, "Global", StringComparison.OrdinalIgnoreCase) ||
+                  string.Equals(state.AppliedKind, "Pac", StringComparison.OrdinalIgnoreCase)))
+                throw new JsonException("Invalid proxy recovery snapshot.");
+        }
+        catch (JsonException ex)
+        {
+            Log.Warning(ex, "Discarding invalid proxy recovery state");
+            ClearState(path);
+            return;
+        }
+
+        RestoreSafely(service, state, path);
     }
 }

@@ -1,10 +1,12 @@
-﻿using System.Diagnostics;
+﻿using System.ComponentModel;
 using System.Management;
 using System.Net;
 using System.Net.NetworkInformation;
 using System.Net.Sockets;
 using System.Text;
 using Windows.Win32;
+using Windows.Win32.Networking.WinSock;
+using Windows.Win32.NetworkManagement.IpHelper;
 using Netch.Interops;
 using Netch.Models;
 
@@ -46,22 +48,38 @@ public static class NetworkInterfaceUtils
         return NetworkInterface.GetAllNetworkInterfaces().First(expression);
     }
 
-    public static ProcessStartInfo BuildNetshStartInfo(string arguments) => new("netsh.exe", arguments)
+    internal static unsafe Action PrioritizeInterface(int index, AddressFamily family)
     {
-        UseShellExecute = false,
-        CreateNoWindow = true,
-        WindowStyle = ProcessWindowStyle.Hidden
-    };
+        var row = new MIB_IPINTERFACE_ROW
+        {
+            Family = family == AddressFamily.InterNetworkV6 ? ADDRESS_FAMILY.AF_INET6 : ADDRESS_FAMILY.AF_INET,
+            InterfaceIndex = checked((uint)index)
+        };
+        CheckNetworkResult("GetIpInterfaceEntry", index, (uint)PInvoke.GetIpInterfaceEntry(&row));
+        var original = row;
+        SetMetric(row, false, 1);
+        return () =>
+        {
+            // Query by LUID so an adapter reusing this index cannot inherit our settings.
+            var current = new MIB_IPINTERFACE_ROW { Family = original.Family, InterfaceLuid = original.InterfaceLuid };
+            CheckNetworkResult("GetIpInterfaceEntry", index, (uint)PInvoke.GetIpInterfaceEntry(&current));
+            SetMetric(current, original.UseAutomaticMetric, original.Metric);
+        };
+    }
 
-    public static void SetInterfaceMetric(int interfaceIndex, int? metric = null, AddressFamily addressFamily = AddressFamily.InterNetwork)
+    private static unsafe void SetMetric(MIB_IPINTERFACE_ROW row, bool automatic, uint metric)
     {
-        var family = addressFamily == AddressFamily.InterNetworkV6 ? "ipv6" : "ip";
-        var arguments = $"interface {family} set interface {interfaceIndex} ";
-        if (metric != null)
-            arguments += $"metric={metric} ";
+        row.UseAutomaticMetric = automatic;
+        row.Metric = metric;
+        if (row.Family == ADDRESS_FAMILY.AF_INET)
+            row.SitePrefixLength = 0;
+        CheckNetworkResult("SetIpInterfaceEntry", (int)row.InterfaceIndex, (uint)PInvoke.SetIpInterfaceEntry(&row));
+    }
 
-        using var process = Process.Start(BuildNetshStartInfo(arguments));
-        process?.WaitForExit();
+    internal static void CheckNetworkResult(string operation, int index, uint status)
+    {
+        if (status != 0)
+            throw new MessageException($"{operation} (interface {index}) failed: {status} ({new Win32Exception((int)status).Message})");
     }
 }
 
@@ -94,18 +112,28 @@ public static class NetworkInterfaceExtension
         if (secondDns != null)
             secondDns = VerifyDns(secondDns);
 
-        var wmi = new ManagementClass("Win32_NetworkAdapterConfiguration");
-        var mos = wmi.GetInstances().Cast<ManagementObject>();
-
-        var mo = mos.First(m => m["Description"].ToString() == ni.Description);
+        var index = ni.GetIndex();
+        using var searcher = new ManagementObjectSearcher(
+            $"SELECT * FROM Win32_NetworkAdapterConfiguration WHERE InterfaceIndex = {index}");
+        using var adapters = searcher.Get();
+        using var mo = adapters.Cast<ManagementObject>().SingleOrDefault() ??
+            throw new MessageException($"No network adapter for interface {index}.");
 
         var dns = new[] { primaryDns };
         if (secondDns != null)
             dns = dns.Append(secondDns).ToArray();
 
-        var inPar = mo.GetMethodParameters("SetDNSServerSearchOrder");
+        using var inPar = mo.GetMethodParameters("SetDNSServerSearchOrder");
         inPar["DNSServerSearchOrder"] = dns;
 
-        mo.InvokeMethod("SetDNSServerSearchOrder", inPar, null);
+        using var result = mo.InvokeMethod("SetDNSServerSearchOrder", inPar, null);
+        // A reboot-required result (1) is not usable by the current TUN session.
+        CheckDnsResult(index, result?["ReturnValue"]);
+    }
+
+    internal static void CheckDnsResult(int index, object? result)
+    {
+        if (result is not 0u)
+            throw new MessageException($"SetDNSServerSearchOrder (interface {index}) failed: {result ?? "no status"}");
     }
 }

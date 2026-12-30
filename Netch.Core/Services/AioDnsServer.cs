@@ -283,6 +283,9 @@ public static class DnsWireMessage
 
 public sealed class AioDnsServer : IAsyncDisposable
 {
+    internal const int MaxUdpQueries = 64;
+    internal const int MaxTcpClients = 32;
+    internal const int MaxLogBytes = 4 * 1024 * 1024;
     private const int UdpBufferSize = 4096;
     private const int TcpMaxFrameSize = 65535;
     private static readonly TimeSpan UpstreamTimeout = TimeSpan.FromSeconds(5);
@@ -295,6 +298,8 @@ public sealed class AioDnsServer : IAsyncDisposable
     private readonly object _logLock = new();
 
     private StreamWriter? _logWriter;
+    private int _logBytes;
+    private long _nextLogFlush;
     private Socket? _udpSocket;
     private TcpListener? _tcpListener;
     private CancellationTokenSource? _cts;
@@ -400,22 +405,42 @@ public sealed class AioDnsServer : IAsyncDisposable
         _tcpListener = null;
     }
 
+    // Leave excess work in the socket backlog instead of queuing managed tasks.
+    private static async ValueTask WaitForCapacityAsync(HashSet<Task> pending, CancellationToken ct)
+    {
+        if (pending.RemoveWhere(static task =>
+        {
+            if (!task.IsCompleted)
+                return false;
+            task.Forget();
+            return true;
+        }) > 0)
+            return;
+
+        var completed = await Task.WhenAny(pending).WaitAsync(ct);
+        pending.Remove(completed);
+        completed.Forget();
+    }
+
     private async Task RunUdpLoopAsync(Socket socket, CancellationToken ct)
     {
         var buffer = new byte[UdpBufferSize];
         var remoteAny = (EndPoint)new IPEndPoint(_options.ListenAddress.AddressFamily == AddressFamily.InterNetworkV6 ? IPAddress.IPv6Any : IPAddress.Any, 0);
 
+        var pending = new HashSet<Task>();
         while (!ct.IsCancellationRequested)
         {
             try
             {
+                if (pending.Count >= MaxUdpQueries)
+                    await WaitForCapacityAsync(pending, ct);
                 var received = await socket.ReceiveFromAsync(buffer.AsMemory(), SocketFlags.None, remoteAny, ct);
                 if (received.ReceivedBytes <= 0)
                     continue;
 
                 var query = buffer.AsSpan(0, received.ReceivedBytes).ToArray();
                 var remote = received.RemoteEndPoint;
-                _ = Task.Run(() => HandleUdpPacketAsync(socket, query, remote, ct), CancellationToken.None);
+                pending.Add(HandleUdpPacketAsync(socket, query, remote, ct));
             }
             catch (OperationCanceledException)
             {
@@ -434,6 +459,7 @@ public sealed class AioDnsServer : IAsyncDisposable
                 WriteLog("WARN", $"UDP receive error: {ex.SocketErrorCode}");
             }
         }
+        await Task.WhenAll(pending);
     }
 
     private async Task HandleUdpPacketAsync(Socket socket, byte[] query, EndPoint remote, CancellationToken ct)
@@ -465,12 +491,15 @@ public sealed class AioDnsServer : IAsyncDisposable
 
     private async Task RunTcpLoopAsync(TcpListener listener, CancellationToken ct)
     {
+        var pending = new HashSet<Task>();
         while (!ct.IsCancellationRequested)
         {
             try
             {
+                if (pending.Count >= MaxTcpClients)
+                    await WaitForCapacityAsync(pending, ct);
                 var client = await listener.AcceptTcpClientAsync(ct);
-                _ = Task.Run(() => HandleTcpClientAsync(client, ct), CancellationToken.None);
+                pending.Add(HandleTcpClientAsync(client, ct));
             }
             catch (OperationCanceledException)
             {
@@ -489,6 +518,7 @@ public sealed class AioDnsServer : IAsyncDisposable
                 WriteLog("WARN", $"TCP accept error: {ex.Message}");
             }
         }
+        await Task.WhenAll(pending);
     }
 
     private async Task HandleTcpClientAsync(TcpClient client, CancellationToken ct)
@@ -518,6 +548,7 @@ public sealed class AioDnsServer : IAsyncDisposable
 
                     var query = new byte[frameLen];
                     await stream.ReadExactlyAsync(query, idleCts.Token);
+                    idleCts.CancelAfter(Timeout.InfiniteTimeSpan);
 
                     var response = await ProcessQueryAsync(query, ct);
                     if (response.Length == 0 || response.Length > TcpMaxFrameSize)
@@ -529,7 +560,9 @@ public sealed class AioDnsServer : IAsyncDisposable
                     var frame = new byte[2 + response.Length];
                     BinaryPrimitives.WriteUInt16BigEndian(frame.AsSpan(0, 2), (ushort)response.Length);
                     response.CopyTo(frame.AsSpan(2));
-                    await stream.WriteAsync(frame, ct);
+                    // A client that stops reading must release its slot, too.
+                    idleCts.CancelAfter(TcpIdleTimeout);
+                    await stream.WriteAsync(frame, idleCts.Token);
                 }
                 catch (Exception ex) when (ex is OperationCanceledException or EndOfStreamException or IOException or ObjectDisposedException)
                 {
@@ -553,12 +586,7 @@ public sealed class AioDnsServer : IAsyncDisposable
 
         try
         {
-            var response = await client.ExchangeAsync(query, ct);
-            var elapsedMs = (int)Stopwatch.GetElapsedTime(started).TotalMilliseconds;
-            var answers = DnsWireMessage.ReadAnswerCount(response);
-            WriteLog("INFO",
-                $"query={qname}/{DnsWireMessage.QTypeToString(qtype)} resolver={client.Name} upstream={client.Endpoint.Normalized} elapsed={elapsedMs}ms answers={answers}");
-            return response;
+            return await client.ExchangeAsync(query, ct);
         }
         catch (OperationCanceledException) when (ct.IsCancellationRequested)
         {
@@ -614,7 +642,11 @@ public sealed class AioDnsServer : IAsyncDisposable
 
             var fs = new FileStream(_options.LogFilePath, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
             lock (_logLock)
-                _logWriter = new StreamWriter(fs, new UTF8Encoding(false)) { AutoFlush = true };
+            {
+                _logBytes = 0;
+                _nextLogFlush = 0;
+                _logWriter = new StreamWriter(fs, new UTF8Encoding(false));
+            }
         }
         catch (Exception ex)
         {
@@ -626,7 +658,8 @@ public sealed class AioDnsServer : IAsyncDisposable
     {
         lock (_logLock)
         {
-            _logWriter?.Dispose();
+            try { _logWriter?.Dispose(); }
+            catch (IOException e) { Log.Warning(e, "Could not flush AioDNS log"); }
             _logWriter = null;
         }
     }
@@ -635,13 +668,25 @@ public sealed class AioDnsServer : IAsyncDisposable
     {
         lock (_logLock)
         {
-            if (_logWriter == null)
+            if (_logWriter == null || _logBytes >= MaxLogBytes)
                 return;
 
             try
             {
                 var stamp = DateTime.Now.ToString("yyyy-MM-dd HH:mm:ss.fff", CultureInfo.InvariantCulture);
-                _logWriter.WriteLine($"[{stamp}][{level}] {message}");
+                var line = $"[{stamp}][{level}] {message}";
+                _logBytes += Encoding.UTF8.GetByteCount(line) + Environment.NewLine.Length;
+                if (_logBytes <= MaxLogBytes)
+                {
+                    _logWriter.WriteLine(line);
+                    // Make the first failure visible during the session, then batch repeated errors.
+                    if (level == "INFO" || Environment.TickCount64 >= _nextLogFlush)
+                    {
+                        _logWriter.Flush();
+                        if (level != "INFO")
+                            _nextLogFlush = Environment.TickCount64 + 1000;
+                    }
+                }
             }
             catch (Exception)
             {

@@ -32,7 +32,11 @@ public class WebProxyTests
         public int SetDirectCalls { get; private set; }
         public int RestoreCalls { get; private set; }
 
-        public SystemProxySnapshot Query() => Current;
+        public bool FailQuery { get; set; }
+        public bool FailAfterApply { get; set; }
+        public bool FailRestore { get; set; }
+
+        public SystemProxySnapshot Query() => FailQuery ? throw new IOException("query failed") : Current;
 
         public void SetGlobal(string proxyServer, string? bypass)
         {
@@ -42,6 +46,8 @@ public class WebProxyTests
                 proxyServer,
                 bypass ?? string.Empty,
                 string.Empty);
+            if (FailAfterApply)
+                throw new IOException("apply failed");
         }
 
         public void SetPac(string pacUrl)
@@ -62,9 +68,79 @@ public class WebProxyTests
 
         public void Restore(SystemProxySnapshot snapshot)
         {
+            if (FailRestore)
+                throw new IOException("restore failed");
             RestoreCalls++;
             Current = snapshot;
         }
+    }
+
+    [TestMethod]
+    [DataRow(true)]
+    [DataRow(false)]
+    public async Task PendingRecoverySurvivesFailuresAndCannotBeOverwritten(bool queryFailure)
+    {
+        var temp = Directory.CreateTempSubdirectory("netch-proxy-retry-");
+        try
+        {
+            var path = Path.Combine(temp.FullName, "state.json");
+            var fake = new FakeSystemProxyService();
+            var original = fake.Current;
+            var controller = new WebProxyController(fake, path);
+            var mode = new WebProxyMode { Strategy = WebProxyStrategy.Global };
+            var server = new SocksServer("127.0.0.1", 2801);
+            await controller.StartAsync(server, mode);
+            var snapshot = File.ReadAllText(path);
+            fake.FailQuery = queryFailure;
+            fake.FailRestore = !queryFailure;
+            await Assert.ThrowsExactlyAsync<IOException>(() => controller.StopAsync());
+            SystemProxyStateStore.RecoverStaleState(fake, path);
+            Assert.AreEqual(snapshot, File.ReadAllText(path));
+            await Assert.ThrowsExactlyAsync<IOException>(async () => await controller.StartAsync(server, mode));
+            Assert.AreEqual(snapshot, File.ReadAllText(path));
+            fake.FailQuery = fake.FailRestore = false;
+            SystemProxyStateStore.RecoverStaleState(fake, path);
+            Assert.AreEqual(original, fake.Current);
+            Assert.IsFalse(File.Exists(path));
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
+    public async Task FailedStartCanRestoreProxyBeforeAnotherSession()
+    {
+        var temp = Directory.CreateTempSubdirectory("netch-proxy-start-");
+        try
+        {
+            var path = Path.Combine(temp.FullName, "state.json");
+            var fake = new FakeSystemProxyService { FailAfterApply = true };
+            var original = fake.Current;
+            var controller = new WebProxyController(fake, path);
+            await Assert.ThrowsExactlyAsync<IOException>(async () =>
+                await controller.StartAsync(new SocksServer("127.0.0.1", 2801),
+                    new WebProxyMode { Strategy = WebProxyStrategy.Global }));
+            await controller.StopAsync(); // MainController rolls back every controller that attempted startup.
+            Assert.AreEqual(original, fake.Current);
+            Assert.IsFalse(File.Exists(path));
+
+            SystemProxyStateStore.SaveState(new(original, "global", "127.0.0.1:2801"), path);
+            fake.FailAfterApply = false;
+            fake.SetGlobal("127.0.0.1:2801", "");
+            SystemProxyStateStore.RecoverStaleState(fake, path);
+            Assert.AreEqual(original, fake.Current);
+            Assert.IsFalse(File.Exists(path));
+        }
+        finally { temp.Delete(true); }
+    }
+
+    [TestMethod]
+    public void LoopbackPacMayStillBeClearedOnRecovery()
+    {
+        var previous = new SystemProxySnapshot(5, "", "", "http://127.0.0.1:9876/pac");
+        var fake = new FakeSystemProxyService { Current = new SystemProxySnapshot(3, "127.0.0.1:2801", "", "") };
+        var path = Path.Combine(Path.GetTempPath(), Guid.NewGuid().ToString("N"));
+        SystemProxyStateStore.RestoreSafely(fake, new(previous, "Global", "127.0.0.1:2801"), path);
+        Assert.IsTrue(fake.Current.IsDirect);
     }
 
     [TestMethod]

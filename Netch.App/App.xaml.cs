@@ -138,9 +138,7 @@ public partial class App : Application
         ConnectionTrackerService.Instance.Shutdown();
         await Configuration.SaveAsync();
 
-        foreach (var file in new[] { Constants.TempConfig, Constants.TempRouteFile })
-            if (File.Exists(file))
-                File.Delete(file);
+        Bootstrap.CleanTemporaryFiles(Global.NetchDir);
 
         try
         {
