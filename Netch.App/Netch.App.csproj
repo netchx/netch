@@ -76,7 +76,8 @@
     <PackageReference Include="QRCoder" Version="1.10.0" />
     <PackageReference Include="Microsoft.WindowsAppSDK.WinUI" Version="2.7.2" />
     <PackageReference Include="Microsoft.WindowsAppSDK.Runtime" Version="2.7.2" />
-    <PackageReference Include="System.Drawing.Common" Version="10.0.16" />
+    <PackageReference Include="System.Drawing.Common" Version="11.0.1" />
+    <PackageReference Include="System.Reflection.Metadata" Version="11.0.1" />
   </ItemGroup>
 
   <ItemGroup>
