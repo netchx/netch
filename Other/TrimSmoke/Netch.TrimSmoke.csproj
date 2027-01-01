@@ -13,7 +13,9 @@
     <Reference Include="$(AppBin)\Netch.Core.dll" Private="false" />
     <Reference Include="$(AppBin)\Netch.App.dll" Private="false" />
     <Reference Include="$(AppBin)\QRCoder.dll" Private="false" />
+    <Reference Include="$(AppBin)\System.Collections.Immutable.dll" Private="false" />
     <Reference Include="$(AppBin)\System.Management.dll" Private="false" />
+    <Reference Include="$(AppBin)\System.Reflection.Metadata.dll" Private="false" />
     <Reference Include="$(AppBin)\Microsoft.Win32.TaskScheduler.dll" Private="false" />
     <Reference Include="$(AppBin)\WindowsFirewallHelper.dll" Private="false" />
   </ItemGroup>
