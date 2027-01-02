@@ -2,6 +2,7 @@
 using System;
 using System.Buffers.Binary;
 using System.IO;
+using System.Linq;
 using System.Net;
 using System.Net.Http;
 using System.Net.Http.Headers;
@@ -399,6 +400,53 @@ public class AioDnsTests
         CollectionAssert.DoesNotContain(await Query(true), IPAddress.Parse("192.0.2.53"));
     }
 
+    private static TcpListener StartMockUpstream(Socket udp, int[] ports)
+    {
+        SocketException? lastError = null;
+        var protocol = "TCP";
+        foreach (var port in ports)
+        {
+            var tcp = new TcpListener(IPAddress.Loopback, port);
+            try
+            {
+                protocol = "TCP";
+                tcp.Start();
+                protocol = "UDP";
+                udp.Bind(tcp.LocalEndpoint);
+                return tcp;
+            }
+            catch (Exception e)
+            {
+                tcp.Dispose();
+                if (e is not SocketException { SocketErrorCode: SocketError.AccessDenied or SocketError.AddressAlreadyInUse } conflict)
+                    throw;
+                lastError = conflict;
+            }
+        }
+
+        throw new InvalidOperationException(
+            $"No shared TCP/UDP port after {ports.Length} attempts. Last failure: {protocol} 127.0.0.1:{ports.LastOrDefault()} ({lastError?.NativeErrorCode}).", lastError);
+    }
+
+    [TestMethod]
+    public void MockUpstreamSkipsOccupiedUdpPorts()
+    {
+        using var occupied = new UdpClient(new IPEndPoint(IPAddress.Loopback, 0));
+        var blocked = ((IPEndPoint)occupied.Client.LocalEndPoint!).Port;
+        using var udp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
+        using var tcp = StartMockUpstream(udp, [.. Enumerable.Repeat(blocked, 10), .. MockUpstreamPorts()]);
+        Assert.AreNotEqual(blocked, ((IPEndPoint)tcp.LocalEndpoint).Port);
+        Assert.AreEqual(tcp.LocalEndpoint, udp.LocalEndPoint);
+    }
+
+    private static int[] MockUpstreamPorts()
+    {
+        // TCP port 0 can return consecutive ports inside one UDP exclusion range.
+        var ports = Enumerable.Range(49152, 65536 - 49152).ToArray();
+        Random.Shared.Shuffle(ports);
+        return ports;
+    }
+
     [TestMethod]
     public async Task AioDnsServerRoutesChinaUdpWithTcpFallbackAndOtherDohEndToEnd()
     {
@@ -409,24 +457,9 @@ public class AioDnsTests
             var logPath = Path.Combine(tempDir.FullName, "AioDNS.log");
             await File.WriteAllTextAsync(rulesPath, "cn-test.example.\n");
 
-            // Mock China upstream listening on same loopback port for both UDP (returns TC=1) and TCP (returns full answer).
-            using var chinaTcp = new TcpListener(IPAddress.Loopback, 0);
+            // UDP truncation must fall back to TCP on the same upstream port.
             using var chinaUdp = new Socket(AddressFamily.InterNetwork, SocketType.Dgram, ProtocolType.Udp);
-            // A port assigned by one protocol may be reserved or already in use by the other.
-            for (var attempt = 1; ; attempt++)
-            {
-                chinaTcp.Start();
-                try
-                {
-                    chinaUdp.Bind(chinaTcp.LocalEndpoint);
-                    break;
-                }
-                catch (SocketException e) when (attempt < 10 &&
-                    e.SocketErrorCode is SocketError.AccessDenied or SocketError.AddressAlreadyInUse)
-                {
-                    chinaTcp.Stop();
-                }
-            }
+            using var chinaTcp = StartMockUpstream(chinaUdp, MockUpstreamPorts());
             var chinaPort = (ushort)((IPEndPoint)chinaTcp.LocalEndpoint).Port;
 
             using var serverCts = new CancellationTokenSource(TimeSpan.FromSeconds(10));
