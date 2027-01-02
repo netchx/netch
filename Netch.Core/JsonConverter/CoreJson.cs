@@ -7,6 +7,8 @@ using Netch.Services;
 namespace Netch;
 
 [JsonSourceGenerationOptions(GenerationMode = JsonSourceGenerationMode.Metadata)]
+[JsonSerializable(typeof(Controllers.WDSocksRules))]
+[JsonSerializable(typeof(Controllers.WDSocksCommand))]
 [JsonSerializable(typeof(ProcessConnectionsDump))]
 [JsonSerializable(typeof(ProcessConnectionEventBatch))]
 [JsonSerializable(typeof(SystemProxyRecoveryState))]

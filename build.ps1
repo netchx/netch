@@ -269,6 +269,15 @@ try {
 	Copy-Item -Force '.\LICENSE', '.\NOTICE.txt' $licensePath
 	Copy-Item -LiteralPath "$storagePath\sing_box\LICENSE" -Destination (Join-Path $licensePath 'sing-box.txt') -Force
 	Copy-Item -LiteralPath "$storagePath\README.md" -Destination (Join-Path $licensePath 'Components.md') -Force
+	Copy-Item -LiteralPath '.\Other\WDSocks\components.json' -Destination (Join-Path $licensePath 'WDSocks.json')
+	Copy-Item -LiteralPath (Join-Path (& go env GOROOT) 'LICENSE') -Destination (Join-Path $licensePath 'LICENSE-Go.txt')
+	foreach ($wdsocksLicense in 'LICENSE-WinDivert.txt', 'LICENSE-netipx.txt', 'LICENSE-wf.txt', 'LICENSE-x-sys.txt') {
+		$sourceLicense = Join-Path $PSScriptRoot "Other\WDSocks\licenses\$wdsocksLicense"
+		if (-not (Test-Path -LiteralPath $sourceLicense -PathType Leaf)) {
+			throw "Missing WDSocks license file: $sourceLicense"
+		}
+		Copy-Item -LiteralPath $sourceLicense -Destination (Join-Path $licensePath $wdsocksLicense) -Force
+	}
 	foreach ($path in 'bin\xray.exe', 'bin\sing_box') {
 		if (Test-Path -LiteralPath (Join-Path $OutputPath $path)) {
 			throw "Optional core unexpectedly bundled: $path"
@@ -311,6 +320,75 @@ try {
 		}
 	}
 	Copy-Item -Force ".\RouteHelper\bin\$Configuration\RouteHelper.bin" "$OutputPath\bin"
+
+	$routeHelperBinary = Join-Path $PSScriptRoot "RouteHelper\bin\$Configuration\RouteHelper.bin"
+	$wdsocksBinPath = Join-Path $PSScriptRoot 'Other\WDSocks\bin'
+	$buildWDSocks = $true
+	if ($UseCache) {
+		$cachedTrio = @(
+			(Join-Path $wdsocksBinPath 'WDSocks.exe'),
+			(Join-Path $wdsocksBinPath 'WinDivert.dll'),
+			(Join-Path $wdsocksBinPath 'WinDivert64.sys')
+		)
+		if (-not ((Test-Path -LiteralPath $cachedTrio -PathType Leaf) -contains $false)) {
+			try {
+				& .\Other\WDSocks\build.ps1 -VerifyOnly -OutputPath $wdsocksBinPath
+				if ($LASTEXITCODE -eq 0) {
+					$buildWDSocks = $false
+				}
+			}
+			catch {
+				Write-Warning "Cached WDSocks outputs failed verification; rebuilding: $_"
+			}
+		}
+	}
+
+	if ($buildWDSocks) {
+		Write-Host
+		Write-Host 'Building WDSocks'
+
+		Invoke-Native -Name 'WDSocks build' -Command {
+			& .\Other\WDSocks\build.ps1 `
+				-Configuration $Configuration `
+				-OutputPath $wdsocksBinPath `
+				-RouteHelperPath $routeHelperBinary
+		}
+	}
+	Copy-Item -LiteralPath `
+		(Join-Path $wdsocksBinPath 'WDSocks.exe'), `
+		(Join-Path $wdsocksBinPath 'WinDivert.dll'), `
+		(Join-Path $wdsocksBinPath 'WinDivert64.sys') `
+		-Destination "$OutputPath\bin" -Force
+
+	# Always verify the packaged WinDivert trio and required process-mode / license files,
+	# even when -UseCache reused prebuilt outputs.
+	Invoke-Native -Name 'WDSocks package verification' -Command {
+		& .\Other\WDSocks\build.ps1 -VerifyOnly -OutputPath (Join-Path $OutputPath 'bin')
+	}
+
+	foreach ($requiredFile in @(
+		'bin\nfdriver.sys',
+		'bin\nfapi.dll',
+		'bin\Redirector.bin',
+		'bin\RouteHelper.bin',
+		'bin\WDSocks.exe',
+		'bin\WinDivert.dll',
+		'bin\WinDivert64.sys',
+		'licenses\LICENSE',
+		'licenses\NOTICE.txt',
+		'licenses\sing-box.txt',
+		'licenses\Components.md',
+		'licenses\WDSocks.json',
+		'licenses\LICENSE-Go.txt',
+		'licenses\LICENSE-WinDivert.txt',
+		'licenses\LICENSE-netipx.txt',
+		'licenses\LICENSE-wf.txt',
+		'licenses\LICENSE-x-sys.txt'
+	)) {
+		if (-not (Test-Path -LiteralPath (Join-Path $OutputPath $requiredFile) -PathType Leaf)) {
+			throw "Required packaged file is missing: $requiredFile"
+		}
+	}
 }
 catch {
 	Write-Host "Build failed: $_" -ForegroundColor Red

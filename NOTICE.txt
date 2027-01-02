@@ -17,6 +17,8 @@ Copyright (c) Marc Gravell and contributors: protobuf-net and protobuf-net.Core 
 https://github.com/protobuf-net/protobuf-net
 
 Copyright (c) 2009 The Go Authors(@golang): Go (BSD)
+WinDivert 2.2.2-A: https://reqrypt.org/windivert.html (see LICENSE-WinDivert.txt)
+WDSocks dependencies: tailscale/wf, go4.org/netipx, golang.org/x/sys (see LICENSE-wf.txt, LICENSE-netipx.txt, LICENSE-x-sys.txt)
 Copyright (c) Vitaly Sidorov: NetFilterSDK
 Copyright (c) nekohasekai and contributors: sing-box (GPL-3.0-or-later)
 https://github.com/SagerNet/sing-box/tree/v1.14.12

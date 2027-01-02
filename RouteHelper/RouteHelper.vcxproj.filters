@@ -11,6 +11,9 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
+    <ClCompile Include="ProcessRules.cpp">
+      <Filter>Source</Filter>
+    </ClCompile>
     <ClCompile Include="RouteHelper.cpp">
       <Filter>Source</Filter>
     </ClCompile>
@@ -20,6 +23,9 @@
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="WaitGroup.h">
+      <Filter>Header</Filter>
+    </ClInclude>
+    <ClInclude Include="..\Redirector\ProcessRules.h">
       <Filter>Header</Filter>
     </ClInclude>
     <ClInclude Include="Based.h">

@@ -1836,6 +1836,19 @@ namespace
 		CHECK(EvaluateIpFilter(reinterpret_cast<const sockaddr*>(&targetBypassed), bypassVec, handleVec).action == IpFilterAction::BypassByRule);
 		CHECK(EvaluateIpFilter(reinterpret_cast<const sockaddr*>(&targetOutside), bypassVec, handleVec).action == IpFilterAction::BypassNotInHandleList);
 
+		// Same candidates as ProcessDriverTests: regex_search is not a basename comparison.
+		auto matches = [](const wchar_t* pattern, const wchar_t* path)
+		{
+			CHECK(aio_dial(AIO_CLRNAME, const_cast<LPWSTR>(L"")) == TRUE);
+			CHECK(aio_dial(AIO_ADDNAME, const_cast<LPWSTR>(pattern)) == TRUE);
+			return ClassifyProcessRules(ProcessInfo{ path }, false, {}).handle;
+		};
+		CHECK(matches(LR"(game\.exe$)", LR"(C:\Games\othergame.exe)"));
+		CHECK(!matches(LR"(\\game\.exe$)", LR"(C:\Games\othergame.exe)"));
+		CHECK(matches(LR"(\\game\.exe$)", LR"(D:\Other\GAME.EXE)"));
+		CHECK(matches(LR"(^C:\\Games\\game\.exe$)", LR"(C:\Games\GAME.EXE)"));
+		CHECK(!matches(LR"(^C:\\Games\\game\.exe$)", LR"(D:\Other\game.exe)"));
+
 		// Commit without begin must fail cleanly.
 		CHECK(aio_dial(AIO_COMMITRULES, const_cast<LPWSTR>(L"")) == FALSE);
 
@@ -1926,6 +1939,29 @@ namespace
 			CHECK(find(g_disabledTcpEndpoints.begin(), g_disabledTcpEndpoints.end(), 703) != g_disabledTcpEndpoints.end());
 		}
 
+		// A proven non-match goes direct. Unknown ownership within scope fails closed.
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			g_mockProcessNames[0xfffffff1] = L"C:\\Games\\unrelated.exe";
+			g_mockProcessNames[0xfffffff2] = L"Unknown";
+		}
+		auto miss = tcpInfo;
+		miss.processId = 0xfffffff1;
+		memcpy(miss.remoteAddress, &cAllow.second, sizeof(SOCKADDR_IN));
+		tcpConnectRequest(704, &miss);
+		CHECK(miss.filteringFlag != NF_BLOCK);
+		{
+			lock_guard<mutex> lg(g_mockLock);
+			CHECK(find(g_disabledTcpEndpoints.begin(), g_disabledTcpEndpoints.end(), 704) != g_disabledTcpEndpoints.end());
+		}
+		miss.processId = 0xfffffff2;
+		tcpConnectRequest(705, &miss);
+		CHECK(miss.filteringFlag == NF_BLOCK);
+		miss.filteringFlag = 0;
+		memcpy(miss.remoteAddress, &cOut.second, sizeof(SOCKADDR_IN));
+		tcpConnectRequest(706, &miss);
+		CHECK(miss.filteringFlag != NF_BLOCK);
+
 		// Clean up un-accepted endpoint 701
 		memcpy(tcpInfo.localAddress, &cAllow.first, sizeof(SOCKADDR_IN));
 		tcpClosed(701, &tcpInfo);
@@ -1944,6 +1980,10 @@ namespace
 		const auto dnsPkt = BuildDnsPacket(0x1122);
 		udpSend(801, reinterpret_cast<const unsigned char*>(&dnsTgt), dnsPkt.data(), static_cast<int>(dnsPkt.size()), nullptr);
 
+		// Disabled DNS also bypasses in-scope UDP/53. Omitting -dns in WDSocks does not.
+		InetPtonW(AF_INET, L"198.51.100.1", &dns4->sin_addr);
+		udpSend(801, reinterpret_cast<const unsigned char*>(&dnsTgt), dnsPkt.data(), static_cast<int>(dnsPkt.size()), nullptr);
+
 		SOCKADDR_IN6 bypTgt{};
 		auto* byp4 = reinterpret_cast<SOCKADDR_IN*>(&bypTgt);
 		byp4->sin_family = AF_INET;
@@ -1954,7 +1994,7 @@ namespace
 
 		{
 			lock_guard<mutex> lg(g_mockLock);
-			CHECK(g_directUdpSends == 2);
+			CHECK(g_directUdpSends == 3);
 		}
 		CHECK(aio_dial(AIO_FILTERDNS, const_cast<LPWSTR>(L"true")) == TRUE);
 		CHECK(aio_dial(AIO_DNSPROX, const_cast<LPWSTR>(L"false")) == TRUE);

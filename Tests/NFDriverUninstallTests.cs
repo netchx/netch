@@ -85,6 +85,23 @@ public class NFDriverUninstallTests
     }
 
     [TestMethod]
+    public void RetryAfterPartialRemovalOnlyDeletesTheRemainingFile()
+    {
+        var registered = true;
+        var unregisterCount = 0;
+        var attempts = 0;
+        void Remove() => NFController.UninstallDriver(
+            () => registered,
+            () => { unregisterCount++; registered = false; return true; },
+            () => { if (++attempts == 1) throw new IOException("Still in use"); });
+
+        Assert.ThrowsExactly<MessageException>(Remove);
+        Remove();
+        Assert.AreEqual(1, unregisterCount);
+        Assert.AreEqual(2, attempts);
+    }
+
+    [TestMethod]
     public void FileDeletionFailureReportsTheFailedStep()
     {
         var error = Assert.ThrowsExactly<MessageException>(() => NFController.UninstallDriver(

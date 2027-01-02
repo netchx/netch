@@ -33,6 +33,8 @@ try {
     $publish | ConvertTo-Json -Depth 64 | Set-Content -LiteralPath "$run\Netch.TrimSmoke.deps.json" -Encoding UTF8
 
     Copy-Item -LiteralPath "$Package\mode" -Destination "$run\mode" -Recurse
+    New-Item -ItemType Directory -Path "$run\bin" -Force | Out-Null
+    Copy-Item -LiteralPath "$Package\bin\RouteHelper.bin" -Destination "$run\bin"
     Copy-Item -LiteralPath "$repo\Tests\UpdateVector.json" -Destination $run
     $modes = @(Get-ChildItem -LiteralPath "$repo\Storage\mode-v2" -Recurse -File -Filter '*.json').Count
     # The smoke host locks these files on first read, then verifies that retry loads the original data.

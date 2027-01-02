@@ -27,10 +27,14 @@ public sealed partial class Session : ObservableObject
     private CancellationTokenSource? _probeCts;
     private Task<string?>? _natTest;
     private TaskCompletionSource? _coreReplacement;
-    private ulong _lastUploadedBytes;
     private DateTime _startedAt;
     private Scene? _resumeScene;
+    private ProcessDriver? _resumeDriver;
     private Task _suspending = Task.CompletedTask;
+    private CancellationTokenSource? _driverStart;
+
+    [ObservableProperty]
+    public partial string? ProtectionNotice { get; private set; }
 
     private Session()
     {
@@ -50,6 +54,10 @@ public sealed partial class Session : ObservableObject
 
     [ObservableProperty]
     public partial string? ErrorMessage { get; set; }
+
+    public bool DriverSettingsNeeded { get; private set; }
+
+    public bool CanChangeDriver => IsIdle && !IsBusy && _startingScene == null;
 
     public Scene? SceneToEdit { get; private set; }
 
@@ -75,6 +83,9 @@ public sealed partial class Session : ObservableObject
     public partial bool TrafficAvailable { get; private set; }
 
     [ObservableProperty]
+    public partial ulong UploadBytes { get; private set; }
+
+    [ObservableProperty]
     public partial ulong TotalBytes { get; private set; }
 
     [ObservableProperty]
@@ -98,6 +109,8 @@ public sealed partial class Session : ObservableObject
     public void Attach(DispatcherQueue dispatcher)
     {
         _dispatcher = dispatcher;
+        WinDivertController.RecoverProtection();
+        RefreshProtection();
         _clock = dispatcher.CreateTimer();
         _clock.Interval = TimeSpan.FromSeconds(1);
         _clock.Tick += (_, _) => Elapsed = DateTime.Now - _startedAt;
@@ -145,6 +158,7 @@ public sealed partial class Session : ObservableObject
 
     public void ClearError()
     {
+        DriverSettingsNeeded = false;
         SceneToEdit = null;
         NodeIdToEdit = null;
         ErrorMessage = null;
@@ -239,6 +253,7 @@ public sealed partial class Session : ObservableObject
 
         var target = original ?? scene;
         _startingScene = target;
+        OnPropertyChanged(nameof(CanChangeDriver));
         try
         {
             while (true)
@@ -270,6 +285,8 @@ public sealed partial class Session : ObservableObject
         finally
         {
             _startingScene = null;
+            RefreshProtection();
+            OnPropertyChanged(nameof(CanChangeDriver));
         }
     }
 
@@ -306,6 +323,35 @@ public sealed partial class Session : ObservableObject
         }
 
         bool UsesRoutes() => scene.HasSceneRoutes || SceneService.RouteGroups(scene, modes).Count > 1;
+
+        // Refuse an unavailable driver before downloading a core, discarding hot rules or
+        // disconnecting a working scene. MainController also guards non-UI starts.
+        var tracker = ConnectionTrackerService.Instance;
+        var hasProcess = modes.Any(m => m.Type == ModeType.ProcessMode);
+        var resumeRules = hasProcess && !IsRunning && tracker.CanResumeRules(scene);
+        var winDivert = hasProcess && Global.Settings.Redirector.Driver == ProcessDriver.WinDivert;
+        if (hasProcess && (Global.Settings.Redirector.Driver != ProcessDriver.NF || WinDivertController.RecoveryPending))
+        {
+            try
+            {
+                var routes = UsesRoutes() ? SceneRoutePlan.Build(scene, modes, Global.Settings.Server) : null;
+                var composition = ModeComposer.Compose(modes, independentProcessRoutes: routes != null);
+                // A different scene must be checked without the previous scene's overrides.
+                var pending = resumeRules ? tracker.PendingHotRules : new HotRuleOverlay();
+                if (ProcessDriverPolicy.GetStartError(server, composition, routes, pending) is { } error)
+                {
+                    DriverSettingsNeeded = true;
+                    ErrorMessage = $"{scene.Name} · {error}";
+                    return;
+                }
+            }
+            catch (Exception e)
+            {
+                SceneToEdit = target;
+                ErrorMessage = $"{scene.Name} · {e.Message}";
+                return;
+            }
+        }
 
         if (prepareOptional)
         {
@@ -381,12 +427,31 @@ public sealed partial class Session : ObservableObject
         if (IsRunning)
             await StopCoreAsync();
 
+        if (tracker.HasUnsavedHotRules && !resumeRules)
+        {
+            if (!await ConfirmInMainWindowAsync(T("Unsaved session rules", "有未保存的临时规则"),
+                    T("Discard the previous session's temporary rules and connect to this scene?",
+                        "放弃上一场景未保存的临时规则并连接当前场景？"),
+                    T("Discard and connect", "放弃并连接"), defaultCancel: true) ||
+                App.IsExiting || !IsIdle || !SceneService.Scenes.Contains(target))
+                return;
+            tracker.DiscardHotRules();
+        }
+
         ActiveScene = target;
 
         State = State.Starting;
+        using var driverStart = winDivert ? CancellationTokenSource.CreateLinkedTokenSource(App.ExitToken) : null;
+        _driverStart = driverStart;
         try
         {
-            await MainController.StartAsync(server, modes, plan);
+            await MainController.StartAsync(server, modes, plan, driverStart?.Token ?? default);
+        }
+        catch (OperationCanceledException) when (driverStart?.IsCancellationRequested == true)
+        {
+            Progress = null;
+            State = State.Stopped;
+            return;
         }
         catch (Exception e) when (e is not DependencyException)
         {
@@ -395,6 +460,7 @@ public sealed partial class Session : ObservableObject
             ErrorMessage = $"{scene.Name} · {Helpers.Format.NodeName(server)}: {e.Message}";
             return;
         }
+        finally { _driverStart = null; }
 
         if (original != null)
             original.ApplyEdits(scene);
@@ -411,26 +477,84 @@ public sealed partial class Session : ObservableObject
                     "无法保存场景，请检查配置文件后重试。");
             }
         }
+        var helper = MainController.WinDivert;
+        if (winDivert && (helper?.IsRunning != true || App.IsExiting || driverStart?.IsCancellationRequested == true))
+        {
+            await MainController.StopAsync();
+            State = State.Stopped;
+            Progress = null;
+            if (!App.IsExiting)
+                ErrorMessage = i18N.Translate("WDSocks exited unexpectedly.");
+            return;
+        }
         Progress = null;
         ResetStatistics();
         _startedAt = DateTime.Now;
         Elapsed = TimeSpan.Zero;
         _clock.Start();
+        if (!WinDivertController.RecoveryPending)
+            ProtectionNotice = null;
         State = State.Started;
 
         Task.Run(Bandwidth.NetTrafficAsync).Forget();
 
         _probeCts = new CancellationTokenSource();
-        TestLatencyAsync(_probeCts.Token).Forget();
+        var token = _probeCts.Token;
+        TestLatencyAsync(token).Forget();
         if (modes.Any(mode => mode is not Models.Modes.WebProxyMode.WebProxyMode))
-            TestNatAsync(_probeCts.Token).Forget();
+            TestNatAsync(token).Forget();
         if (plan == null)
-            PingNodeAsync(server, _probeCts.Token).Forget();
-        else if (MainController.ServerController is Guard core)
-            WatchRoutedCoreAsync(core, _probeCts.Token).Forget();
+            PingNodeAsync(server, token).Forget();
+        if ((plan != null || helper != null) && MainController.ServerController is Guard core)
+            WatchCoreAsync(core, token).Forget();
+        if (helper != null)
+            WatchWinDivertAsync(helper, token).Forget();
     }
 
-    private async Task WatchRoutedCoreAsync(Guard controller, CancellationToken token)
+    private async Task WatchWinDivertAsync(WinDivertController helper, CancellationToken token)
+    {
+        try
+        {
+            await helper.ForwardingEnded.WaitAsync(token);
+            if (token.IsCancellationRequested || !IsRunning || MainController.WinDivert != helper)
+                return;
+            await StopCoreAsync();
+            ErrorMessage = i18N.Translate("WDSocks exited unexpectedly.");
+            if (ProtectionNotice == null)
+                ErrorMessage += " " + i18N.Translate("No active protection was confirmed.");
+        }
+        catch (OperationCanceledException) when (token.IsCancellationRequested) { }
+    }
+
+    private bool _monitoringProtection;
+
+    private void RefreshProtection()
+    {
+        if (!WinDivertController.RecoveryPending)
+            ProtectionNotice = null;
+        else if (!_monitoringProtection && !App.IsExiting)
+            MonitorProtectionAsync().Forget();
+    }
+
+    private async Task MonitorProtectionAsync()
+    {
+        _monitoringProtection = true;
+        try
+        {
+            do
+            {
+                ProtectionNotice = WinDivertController.CanReleaseProtection
+                    ? i18N.Translate("WinDivert protection is active. Reconnect with WinDivert or close the protected apps before switching drivers.")
+                    : i18N.Translate("Protection is unconfirmed. Close the target application and wait for cleanup.");
+                await Task.Delay(1000, App.ExitToken);
+            } while (WinDivertController.RecoveryPending);
+            ProtectionNotice = null;
+        }
+        catch (OperationCanceledException) when (App.IsExiting) { }
+        finally { _monitoringProtection = false; }
+    }
+
+    private async Task WatchCoreAsync(Guard controller, CancellationToken token)
     {
         try
         {
@@ -438,7 +562,7 @@ public sealed partial class Session : ObservableObject
             if (token.IsCancellationRequested || !IsRunning || MainController.ServerController != controller)
                 return;
             await StopCoreAsync();
-            ErrorMessage = T("Mihomo exited. The scene has stopped.", "Mihomo 已退出，场景已停止。");
+            ErrorMessage = TF("{0} exited. The scene has stopped.", "{0} 已退出，场景已停止。", controller.Name);
         }
         catch (OperationCanceledException) when (token.IsCancellationRequested) { }
         catch (InvalidOperationException) when (token.IsCancellationRequested) { }
@@ -446,6 +570,11 @@ public sealed partial class Session : ObservableObject
 
     public async Task StopAsync()
     {
+        if (_driverStart != null)
+        {
+            _driverStart.Cancel();
+            return;
+        }
         if (IsBusy)
             return;
 
@@ -511,8 +640,10 @@ public sealed partial class Session : ObservableObject
             return;
 
         State = State.Stopping;
+        ConnectionTrackerService.Instance.RememberInterruptedRules(ActiveScene);
         await CancelProbesAsync();
         await MainController.StopAsync();
+        RefreshProtection();
         _clock.Stop();
         Bandwidth.Stop();
         TrafficAvailable = false;
@@ -608,7 +739,7 @@ public sealed partial class Session : ObservableObject
     {
         Latency = null;
         NatResult = null;
-        TotalBytes = BytesPerSecond = UploadBytesPerSecond = _lastUploadedBytes = 0;
+        TotalBytes = BytesPerSecond = UploadBytesPerSecond = UploadBytes = 0;
         TrafficAvailable = false;
         _rateHistory.Clear();
         for (var i = 0; i < RateHistoryLength; i++)
@@ -622,9 +753,9 @@ public sealed partial class Session : ObservableObject
             return;
 
         BytesPerSecond = downloaded >= TotalBytes ? downloaded - TotalBytes : 0;
-        UploadBytesPerSecond = uploaded >= _lastUploadedBytes ? uploaded - _lastUploadedBytes : 0;
+        UploadBytesPerSecond = uploaded >= UploadBytes ? uploaded - UploadBytes : 0;
         TotalBytes = downloaded;
-        _lastUploadedBytes = uploaded;
+        UploadBytes = uploaded;
 
         _rateHistory.Dequeue();
         _rateHistory.Enqueue(BytesPerSecond);
@@ -718,18 +849,25 @@ public sealed partial class Session : ObservableObject
     {
         switch (mode)
         {
+            case PowerModes.Suspend when _driverStart != null:
+                _driverStart.Cancel();
+                break;
             case PowerModes.Suspend when IsRunning:
                 Log.Information("OS Suspend, Stop");
                 _resumeScene = ActiveScene;
+                _resumeDriver = MainController.ActiveProcessDriver;
                 _suspending = StopCoreAsync();
                 await _suspending;
                 break;
             case PowerModes.Resume when _resumeScene != null:
                 Log.Information("OS Resume, Restart");
                 var scene = _resumeScene;
+                var driver = _resumeDriver;
                 _resumeScene = null;
+                _resumeDriver = null;
                 await _suspending;
-                if (IsIdle && !App.IsExiting && ActiveScene == scene)
+                if (IsIdle && !App.IsExiting && ActiveScene == scene &&
+                    (driver == null || driver == Global.Settings.Redirector.Driver))
                     await StartCoreAsync(scene, prepareOptional: true);
                 break;
         }

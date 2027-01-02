@@ -50,6 +50,17 @@ var modes = ModeService.ReadModes(Path.GetFullPath("mode"));
 Check(modes.Count > 0 && modes.Count == int.Parse(args[0]), "Bundled modes");
 foreach (var mode in modes)
     Check(ModeHelper.SerializeMode(mode).Length > 0, mode.FullName);
+// Exercise the shipped C++ matcher in the trimmed host with no NF binaries.
+var processModes = modes.OfType<Netch.Models.Modes.ProcessMode.Redirector>().ToArray();
+Global.Settings.Redirector.Driver = ProcessDriver.WinDivert;
+foreach (var mode in processModes)
+{
+    ModeHelper.CompleteSceneDefaults(mode);
+    ProcessDriverPolicy.ValidateEditorRules(mode);
+}
+Global.Settings.Redirector.Driver = ProcessDriver.NF;
+Check(processModes.Length > 0, "No bundled process modes");
+Console.WriteLine($"WinDivert editor validated {processModes.Length}/{processModes.Length} process modes without NF.");
 var pac = PacScriptBuilder.BuildPacScript(new WebProxyMode { PacPreset = PacRulePreset.CustomRulesOnly, Handle = ["example.org"] });
 Check(pac.Contains("example.org"), "PAC rules");
 var state = new SystemProxyRecoveryState(new SystemProxySnapshot(3, "example.org:7890", "local", ""), "Global", "127.0.0.1:2801");

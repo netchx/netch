@@ -112,6 +112,7 @@
     <ClInclude Include="ConnectionTracker.h" />
     <ClInclude Include="DNSHandler.h" />
     <ClInclude Include="EventHandler.h" />
+    <ClInclude Include="ProcessRules.h" />
     <ClInclude Include="IocpPool.h" />
     <ClInclude Include="IpFilter.h" />
     <ClInclude Include="IPEventHandler.h" />

@@ -78,6 +78,7 @@
   </ItemGroup>
 
   <ItemGroup>
+    <EmbeddedResource Include="..\Other\WDSocks\components.json" LogicalName="Netch.WDSocks" />
     <EmbeddedResource Include="Resources\update-keys.json" LogicalName="Netch.UpdateKeys" />
     <EmbeddedResource Include="Resources\Samples\SampleHttpRequest" LogicalName="Netch.Sample.SampleHttpRequest" />
     <EmbeddedResource Include="Resources\i18n\*" LogicalName="Netch.Resources.%(Filename)" />

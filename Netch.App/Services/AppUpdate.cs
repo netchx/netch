@@ -61,10 +61,11 @@ internal static class AppUpdate
                 Downloads.ExtractionProgress(transfer), transfer.Token, size => CheckSpace(staging, size)), transfer.Token);
             Downloads.ReportProgress(transfer, new TransferProgress(TransferStage.Verifying));
             var source = File.Exists(Path.Combine(staging, "Netch.App.exe")) ? staging : Path.Combine(staging, "Netch");
-            foreach (var relative in new[] { "Netch.App.exe", @"bin\nfdriver.sys", @"bin\Redirector.bin" })
+            foreach (var relative in new[] { "Netch.App.exe", @"bin\nfdriver.sys", @"bin\nfapi.dll", @"bin\Redirector.bin", @"bin\RouteHelper.bin" })
                 if (!File.Exists(Path.Combine(source, relative)))
                     throw new InvalidDataException($"The update archive is missing {relative}.");
 
+            await Task.Run(() => EnvironmentChecker.CheckProcessUpdate(source), transfer.Token);
             var product = FileVersionInfo.GetVersionInfo(Path.Combine(source, "Netch.App.exe")).ProductVersion;
             if (product?.Split('+')[0] != version)
                 throw new InvalidDataException("Netch.App.exe version mismatch.");
@@ -84,6 +85,8 @@ internal static class AppUpdate
             await File.WriteAllTextAsync(script, await installer.ReadToEndAsync(transfer.Token), new UTF8Encoding(true), transfer.Token);
             if (App.IsExiting)
                 throw new InvalidOperationException(i18N.Translate("Netch is closing. Restart Netch to update."));
+            if (MainController.WinDivert != null || WinDivertController.RecoveryPending)
+                throw new InvalidOperationException(i18N.Translate("Disconnect before maintenance."));
             transfer.BeginInstall();
             File.Delete(marker);
             Downloads.ReportProgress(transfer, new TransferProgress(TransferStage.LaunchingUpdater));

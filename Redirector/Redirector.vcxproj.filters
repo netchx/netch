@@ -49,6 +49,9 @@
     <ClInclude Include="IpFilter.h">
       <Filter>Header</Filter>
     </ClInclude>
+    <ClInclude Include="ProcessRules.h">
+      <Filter>Header</Filter>
+    </ClInclude>
     <ClInclude Include="EventHandler.h">
       <Filter>Header</Filter>
     </ClInclude>

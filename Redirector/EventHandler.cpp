@@ -393,8 +393,6 @@ namespace
 		}
 	}
 
-	constexpr int MaxParentDepth = 6;
-
 	struct ProcessCacheEntry
 	{
 		ProcessInfo info;
@@ -429,11 +427,6 @@ namespace
 		return buffer;
 	}
 
-	bool IsKnownProcessName(wstring_view name)
-	{
-		return !name.empty() && name != L"Unknown";
-	}
-
 	wstring GetProcessNameUncached(DWORD id)
 	{
 		if (id == 0)
@@ -447,9 +440,9 @@ namespace
 		}
 
 		wchar_t name[1024]{};
-		if (!nf_getProcessNameFromKernel(id, name, static_cast<DWORD>(std::size(name))) || !IsKnownProcessName(name))
+		if (!nf_getProcessNameFromKernel(id, name, static_cast<DWORD>(std::size(name))) || !ProcessRules::Known(name))
 		{
-			if (!nf_getProcessNameW(id, name, static_cast<DWORD>(std::size(name))) || !IsKnownProcessName(name))
+			if (!nf_getProcessNameW(id, name, static_cast<DWORD>(std::size(name))) || !ProcessRules::Known(name))
 			{
 				const auto process = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
 				if (process == NULL)
@@ -500,42 +493,12 @@ namespace
 		return found;
 	}
 
-	struct ProcessBasicInformationRaw
-	{
-		LONG_PTR ExitStatus;
-		PVOID PebBaseAddress;
-		ULONG_PTR AffinityMask;
-		LONG_PTR BasePriority;
-		ULONG_PTR UniqueProcessId;
-		ULONG_PTR InheritedFromUniqueProcessId;
-	};
-
-	using NtQueryInformationProcessFn = LONG(NTAPI*)(HANDLE, ULONG, PVOID, ULONG, PULONG);
-
 	bool QueryProcessLineage(DWORD id, DWORD& parentId, ULONGLONG& createTime)
 	{
-		static const auto query = reinterpret_cast<NtQueryInformationProcessFn>(
-			GetProcAddress(GetModuleHandleW(L"ntdll.dll"), "NtQueryInformationProcess"));
-
 		const auto handle = OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION, FALSE, id);
-		if (handle == NULL)
+		if (!handle)
 			return false;
-
-		bool ok = false;
-		FILETIME creation{}, exitTime{}, kernelTime{}, userTime{};
-		if (GetProcessTimes(handle, &creation, &exitTime, &kernelTime, &userTime))
-		{
-			createTime = (static_cast<ULONGLONG>(creation.dwHighDateTime) << 32) | creation.dwLowDateTime;
-
-			ProcessBasicInformationRaw basic{};
-			ULONG returned = 0;
-			if (query != NULL && query(handle, 0 /* ProcessBasicInformation */, &basic, sizeof(basic), &returned) >= 0)
-			{
-				parentId = static_cast<DWORD>(basic.InheritedFromUniqueProcessId);
-				ok = true;
-			}
-		}
-
+		const bool ok = ProcessRules::ReadLineage(handle, parentId, createTime);
 		CloseHandle(handle);
 		return ok;
 	}
@@ -620,7 +583,7 @@ namespace
 			return info;
 		}
 		info.exited = WaitForSingleObject(processHandle, 0) == WAIT_OBJECT_0;
-		if (info.exited || !IsKnownProcessName(info.name))
+		if (info.exited || !ProcessRules::Known(info.name))
 		{
 			CloseHandle(processHandle);
 			outGeneration = generation;
@@ -668,7 +631,7 @@ namespace
 
 	bool MatchesAnyRule(const vector<ProcessRuleEntry>& rules, const wstring& name, string& outPattern, Routes* routes = nullptr)
 	{
-		if (!IsKnownProcessName(name))
+		if (!ProcessRules::Known(name))
 		{
 			outPattern.clear();
 			return false;
@@ -677,7 +640,7 @@ namespace
 		{
 			if (routes && !routes->empty() && routes->back().route == rule.route)
 				continue;
-			if (regex_search(name, rule.regex))
+			if (ProcessRules::Matches(name, rule.regex))
 			{
 				if (!routes || routes->empty())
 					outPattern = rule.patternUtf8;
@@ -931,71 +894,37 @@ ProcessDecision ClassifyProcessRules(const ProcessInfo& info, bool parentEnabled
 	const function<ProcessInfo(DWORD)>& loadParent)
 {
 	ProcessDecision decision{};
-	decision.info = info;
-	bool hasHandleRules = false;
-	auto match = [&](const wstring& name, const char* bypassSource, const char* handleSource)
+	auto match = [&](const wstring& name, bool parent)
 	{
 		shared_lock<shared_mutex> sl(ruleLock);
-		hasHandleRules = !handleList.empty();
 		if (MatchesAnyRule(bypassList, name, decision.matchedRule))
 		{
 			decision.bypass = true;
-			decision.ruleSource = bypassSource;
+			decision.ruleSource = parent ? "Parent.Bypass" : "Process.Bypass";
 		}
 		else if (MatchesAnyRule(handleList, name, decision.matchedRule, &decision.routes))
 		{
 			decision.handle = true;
-			decision.ruleSource = handleSource;
+			decision.ruleSource = parent ? "Parent.Handle" : "Process.Handle";
 		}
-		return decision.bypass || decision.handle;
+		else
+			return false;
+		if (parent)
+			decision.parentName = ConnectionTracker::ExtractProcessBaseName(name);
+		return true;
 	};
-
-	if (match(info.name, "Process.Bypass", "Process.Handle"))
-		return decision;
-	if (!IsKnownProcessName(info.name))
-		decision.lookupPending = true;
-	else if (parentEnabled)
+	const auto result = ProcessRules::Classify(info, parentEnabled, loadParent, match);
+	if (result == ProcessRules::Result::Matched)
 	{
-		auto child = info;
-		for (int depth = 0; depth < MaxParentDepth; ++depth)
-		{
-			if (!child.parentLoaded)
-			{
-				decision.lookupPending = !child.exited;
-				break;
-			}
-			if (child.parentId == 0 || child.parentId == 4)
-				break;
-			const auto parent = loadParent(child.parentId);
-			const bool lineageKnown = child.createTime != 0 && parent.createTime != 0;
-			if (parent.exited || (lineageKnown && parent.createTime > child.createTime))
-				break;
-			if (!IsKnownProcessName(parent.name))
-			{
-				decision.lookupPending = true;
-				break;
-			}
-			const bool matched = match(parent.name, "Parent.Bypass", "Parent.Handle");
-			if (!lineageKnown)
-			{
-				// A parent PID alone cannot establish an inherited rule or a deeper lineage.
-				decision.lookupPending = matched || !parent.parentLoaded || (parent.parentId != 0 && parent.parentId != 4);
-				decision.bypass = false;
-				decision.handle = false;
-				decision.routes.clear();
-				decision.matchedRule.clear();
-				decision.ruleSource.clear();
-				break;
-			}
-			if (matched)
-			{
-				decision.parentName = ConnectionTracker::ExtractProcessBaseName(parent.name);
-				return decision;
-			}
-			child = parent;
-		}
+		decision.info = info;
+		return decision;
 	}
-	decision.ruleSource = decision.lookupPending && hasHandleRules ? "Process.Unknown" : "Process.Unmatched";
+	// A matching parent with unknown lineage must not publish its decision.
+	decision = {};
+	decision.info = info;
+	decision.lookupPending = result == ProcessRules::Result::Pending;
+	shared_lock<shared_mutex> sl(ruleLock);
+	decision.ruleSource = decision.lookupPending && !handleList.empty() ? "Process.Unknown" : "Process.Unmatched";
 	return decision;
 }
 

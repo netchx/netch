@@ -45,7 +45,8 @@ foreach ($scenario in 'success', 'late-lock', 'partial-replace', 'restart-failur
     $staging = Join-Path $destination ('.netch-stage-' + [Guid]::NewGuid().ToString('N'))
     $source = $staging
     $exe = Join-Path $destination 'Netch.App.exe'
-    $helper = Join-Path $destination 'bin\helper.dll'
+    $helper = Join-Path $destination 'bin\WDSocks.exe'
+    $driverFiles = @('bin\WDSocks.exe', 'bin\WinDivert.dll', 'bin\WinDivert64.sys', 'bin\RouteHelper.bin', 'licenses\WDSocks.json')
     $added = Join-Path $destination 'new.txt'
     $historyPath = Join-Path $destination 'data\downloads.json'
     $errorLog = Join-Path $destination 'data\update-error.log'
@@ -58,7 +59,7 @@ foreach ($scenario in 'success', 'late-lock', 'partial-replace', 'restart-failur
     $script:started = $false
     $script:failure = ''
     try {
-        foreach ($relative in 'bin\helper.dll', 'bin\custom.exe', 'data\settings.json', 'mode\game.json', 'Netch.App.exe') {
+        foreach ($relative in $driverFiles + @('bin\custom.exe', 'data\settings.json', 'mode\game.json', 'Netch.App.exe')) {
             foreach ($folder in $source, $destination) {
                 $path = Join-Path $folder $relative
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
@@ -83,12 +84,15 @@ foreach ($scenario in 'success', 'late-lock', 'partial-replace', 'restart-failur
         if ([IO.Directory]::Exists($staging) -ne $incomplete) { throw "Incorrect staging cleanup in $scenario" }
         if ($incomplete) {
             $backup = (Get-ChildItem -LiteralPath $staging -Directory -Force -Filter '.rollback-*').FullName
-            Assert-Content (Join-Path $backup 'bin\helper.dll') 'old'
+            Assert-Content (Join-Path $backup 'bin\WDSocks.exe') 'old'
             if (!$script:failure.Contains($backup)) { throw 'Backup location missing' }
         }
         if ($scenario -eq 'partial-replace' -and !$script:failure.Contains('1177')) { throw 'Expected partial failure' }
         Assert-Content $exe $(if ($ok) { 'new' } else { 'old' })
-        Assert-Content $helper $(if ($ok -or $incomplete) { 'new' } else { 'old' })
+        foreach ($file in $driverFiles) {
+            $target = Join-Path $destination $file
+            Assert-Content $target $(if ($ok -or ($incomplete -and $target -eq $helper)) { 'new' } else { 'old' })
+        }
         if ([IO.File]::Exists($added) -ne $ok) { throw "Incorrect new file state in $scenario" }
         Write-Output "Passed: $scenario"
     } finally {

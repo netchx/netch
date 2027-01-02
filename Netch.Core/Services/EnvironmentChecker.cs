@@ -4,8 +4,13 @@ using System.Reflection.PortableExecutable;
 using System.Runtime.InteropServices;
 using System.Runtime.Intrinsics.X86;
 using System.ServiceProcess;
+using System.Security.Principal;
+using System.Security.Cryptography;
+using System.Net;
+using System.Net.Sockets;
 using System.Text;
 using Microsoft.Win32;
+using Netch.Controllers;
 using Netch.Enums;
 using Netch.Models;
 using Netch.Models.Modes;
@@ -29,6 +34,12 @@ internal interface IEnvironmentProbe
     string SystemDirectory { get; }
 
     bool IsDriverInstalled(string serviceName);
+    bool IsElevated();
+    bool IsWDSocksRunning();
+    bool OwnsActiveWinDivert => false;
+    bool IsReusableWinDivert => false;
+    bool IsTcpPortFree(ushort port);
+    bool IsWinDivertFileValid(string path);
     bool? IsNpcapWinPcapCompatible();
     bool HasX64Library(string path);
 
@@ -83,6 +94,70 @@ internal sealed class DefaultEnvironmentProbe : IEnvironmentProbe
     public bool IsDriverInstalled(string serviceName) =>
         Registry.GetValue($@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\{serviceName}", "Type", null) is 1;
 
+    public bool IsElevated()
+    {
+        using var identity = WindowsIdentity.GetCurrent();
+        return new WindowsPrincipal(identity).IsInRole(WindowsBuiltInRole.Administrator);
+    }
+
+    public bool IsWDSocksRunning()
+    {
+        var processes = Process.GetProcessesByName("WDSocks");
+        try { return processes.Any(p => !WinDivertController.OwnsProcess(p.Id)); }
+        finally { foreach (var process in processes) process.Dispose(); }
+    }
+
+    public bool OwnsActiveWinDivert => MainController.WinDivert?.IsRunning == true;
+
+    public bool IsReusableWinDivert
+    {
+        get
+        {
+            var image = Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\WinDivert",
+                "ImagePath", null) as string;
+            image = image?.Trim('"');
+            if (image?.StartsWith(@"\??\", StringComparison.Ordinal) == true)
+                image = image[4..];
+            return string.Equals(image, Path.Combine(Bootstrap.BinDirectory, "WinDivert64.sys"),
+                StringComparison.OrdinalIgnoreCase) && IsServiceRunning("WinDivert") == false;
+        }
+    }
+
+    public bool IsTcpPortFree(ushort port)
+    {
+        try
+        {
+            using var socket = new Socket(AddressFamily.InterNetworkV6, SocketType.Stream, ProtocolType.Tcp)
+            {
+                DualMode = true, ExclusiveAddressUse = true
+            };
+            socket.Bind(new IPEndPoint(IPAddress.IPv6Any, port));
+            return true;
+        }
+        catch (SocketException) { return false; }
+    }
+
+    private static readonly Lazy<Dictionary<string, string>?> WinDivertHashes = new(() =>
+        System.Text.Json.JsonSerializer.Deserialize(EmbedUtils.GetEmbedText("Netch.WDSocks"),
+            CoreJson.Default.DictionaryStringString));
+
+    public bool IsWinDivertFileValid(string path)
+    {
+        // Pin the same signed SDK images as WDSocks.verify. Never load a candidate DLL to inspect it.
+        try
+        {
+            using var stream = File.OpenRead(path);
+            // A stock WDSocks.exe is also an x64 PE but cannot enforce the Netch guard or DNS contract.
+            var pins = WinDivertHashes.Value;
+            return pins != null && pins.TryGetValue(Path.GetFileName(path), out var expected) &&
+                Convert.ToHexString(SHA256.HashData(stream)) == expected;
+        }
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
+        {
+            return false;
+        }
+    }
+
     public bool? IsNpcapWinPcapCompatible() =>
         Registry.GetValue(@"HKEY_LOCAL_MACHINE\SYSTEM\CurrentControlSet\Services\npcap\Parameters", "WinPcapCompatible", null)
             is int value ? value != 0 : null;
@@ -129,10 +204,18 @@ internal sealed class DefaultEnvironmentProbe : IEnvironmentProbe
             directory.Offset = 24;
             var count = directory.ReadInt32();
             directory.Offset = 32;
-            var nameTable = reader.GetSectionData(directory.ReadInt32()).GetReader();
+            var tableRva = directory.ReadInt32();
+            if (count < 0 || tableRva <= 0)
+                return null;
+            var nameTable = reader.GetSectionData(tableRva).GetReader();
+            if (count > nameTable.RemainingBytes / sizeof(int))
+                return null;
             for (var i = 0; i < count; i++)
             {
-                var name = reader.GetSectionData(nameTable.ReadInt32()).GetReader();
+                var rva = nameTable.ReadInt32();
+                if (rva <= 0)
+                    return null;
+                var name = reader.GetSectionData(rva).GetReader();
                 var length = name.IndexOf(0);
                 if (length < 0)
                     return null;
@@ -142,7 +225,7 @@ internal sealed class DefaultEnvironmentProbe : IEnvironmentProbe
 
             return names;
         }
-        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException)
+        catch (Exception e) when (e is IOException or UnauthorizedAccessException or BadImageFormatException or ArgumentOutOfRangeException)
         {
             return null;
         }
@@ -212,6 +295,11 @@ public static class EnvironmentChecker
     private const string SubdirLibcronetFile = "bin\\sing_box\\libcronet.dll";
     private const string AioDnsRuleFile = Constants.AioDnsRuleFile;
     private const string RedirectorFile = "bin\\Redirector.bin";
+
+    internal const ushort WinDivertPort = 39179;
+    internal const string WDSocksFile = @"bin\WDSocks.exe";
+    private static readonly string[] WinDivertFiles = [WDSocksFile, @"bin\WinDivert.dll", @"bin\WinDivert64.sys", WinDivertMatcher.Library];
+    private static readonly string[] WinDivertServices = ["WinDivert", "WinDivert1.4", "WinDivert14", "PortmasterKext"];
 
     private static readonly string[] ProcessFiles =
     [
@@ -285,7 +373,8 @@ public static class EnvironmentChecker
         else if (probe.FileExists(Path.Combine(baseDir, SubdirLibcronetFile)))
             missingCore.Add(SubdirSingboxFile);
 
-        var missingProcess = CollectMissingFiles(baseDir, ProcessFiles, probe);
+        var winDivert = Global.Settings.Redirector.Driver == ProcessDriver.WinDivert;
+        var missingProcess = CollectMissingFiles(baseDir, winDivert ? WinDivertFiles : ProcessFiles, probe);
         var missingTun = CollectMissingFiles(baseDir, TunFiles, probe);
         var missingShare = CollectMissingFiles(baseDir, ShareFiles, probe);
 
@@ -304,7 +393,9 @@ public static class EnvironmentChecker
             probe.SupportsX8664V3(),
             probe.IsServiceRunning("BFE"))
         {
-            OutdatedProcessFiles = CollectOutdatedProcessFiles(baseDir, missingProcess, probe)
+            OutdatedProcessFiles = winDivert
+                ? WinDivertFiles.Except(missingProcess).Where(f => !ValidWinDivertFile(probe, Path.Combine(baseDir, f))).ToArray()
+                : CollectOutdatedProcessFiles(baseDir, missingProcess, probe)
         };
     }
 
@@ -343,22 +434,10 @@ public static class EnvironmentChecker
         ArgumentNullException.ThrowIfNull(baseDir);
         ArgumentNullException.ThrowIfNull(probe);
 
-        var requireLocalHttp = modes.Any(m =>
-            ModeService.GetModeFeatures(m.Type).HasFlag(ModeFeature.RequireLocalHttpProxy));
-        var allSupportSocks5Auth = modes.Count == 0 || modes.All(m =>
-            ModeService.GetModeFeatures(m.Type).HasFlag(ModeFeature.SupportSocks5Auth));
-        var customCore = server is ExternalCliServer ? null : CustomCoreHelper.ResolveForServer(server);
-
-        if (!requireLocalHttp &&
-            server is SocksServer socks5 &&
-            socks5.ProtoExtra.Uot != true &&
-            socks5.ProtoExtra.TcpFastOpen != true && socks5.ProtoExtra.MultiPathTcp != true &&
-            customCore == null &&
-            (!socks5.Auth() || allSupportSocks5Auth))
-        {
+        if (CoreSelector.DirectSocks(server, modes, out var requireLocalHttp) != null)
             return Array.Empty<DependencyIssue>();
-        }
 
+        var customCore = server is ExternalCliServer ? null : CustomCoreHelper.ResolveForServer(server);
         var requiredFiles = new List<string>();
         var optional = false;
         if (server is ExternalCliServer || customCore?.Mode == CustomCoreMode.CliArguments)
@@ -485,10 +564,100 @@ public static class EnvironmentChecker
         _ => i18N.Translate("Not installed")
     };
 
+    internal static string? DriverConflict(ProcessDriver driver, IEnvironmentProbe probe)
+    {
+        if (probe.IsWDSocksRunning())
+            return i18N.Translate("WDSocks or its protection process is still running. Close the target application before retrying.");
+
+        foreach (var name in WinDivertServices)
+        {
+            if (name == "WinDivert" && driver == ProcessDriver.WinDivert)
+            {
+                // Scene preflight precedes disconnect. Actual startup rechecks ownership.
+                if (probe.IsDriverInstalled(name) && !probe.OwnsActiveWinDivert && !probe.IsReusableWinDivert)
+                    return i18N.TranslateFormat("Conflicting filter service: {0}.", name);
+            }
+            else if ((driver == ProcessDriver.WinDivert || name != "PortmasterKext") && probe.IsServiceRunning(name) == true)
+                return i18N.TranslateFormat("Conflicting filter service: {0}.", name);
+        }
+        if (driver == ProcessDriver.WinDivert && probe.IsServiceRunning("netfilter2") != false)
+            return i18N.TranslateFormat("Conflicting filter service: {0}.", "netfilter2");
+        return null;
+    }
+
+    // Use the incoming archive's manifest: the installed client pins a
+    // different WDSocks version. This checks consistency after extraction.
+    public static void CheckProcessUpdate(string source)
+    {
+        var manifest = Path.Combine(source, "licenses", "WDSocks.json");
+        if (!File.Exists(manifest) && !WinDivertFiles.Where(f => f != WinDivertMatcher.Library)
+                .Any(f => File.Exists(Path.Combine(source, f))))
+            return; // Earlier NF-only archive.
+        if (!File.Exists(manifest))
+            throw new InvalidDataException("The update archive is missing licenses/WDSocks.json.");
+        var pins = System.Text.Json.JsonSerializer.Deserialize(File.ReadAllBytes(manifest),
+            CoreJson.Default.DictionaryStringString) ?? throw new InvalidDataException("Invalid WDSocks manifest.");
+        foreach (var relative in WinDivertFiles)
+        {
+            var path = Path.Combine(source, relative);
+            var file = Path.GetFileName(relative);
+            if (!File.Exists(path))
+                throw new InvalidDataException($"The update archive is missing {relative}.");
+            if (relative == WinDivertMatcher.Library)
+            {
+                if (!ValidWinDivertFile(DefaultEnvironmentProbe.Instance, path))
+                    throw new InvalidDataException("RouteHelper.bin is missing process rule exports.");
+                continue;
+            }
+            using var stream = File.OpenRead(path);
+            if (!pins.TryGetValue(file, out var digest) ||
+                !string.Equals(Convert.ToHexString(SHA256.HashData(stream)), digest, StringComparison.OrdinalIgnoreCase))
+                throw new InvalidDataException(i18N.TranslateFormat("Invalid WinDivert component: {0}.", file));
+        }
+    }
+
+    // Maintenance must apply the same hash, architecture and export checks as startup.
+    public static IEnumerable<(string RelativePath, bool Exists, bool Valid)> InspectWinDivertComponents(string baseDir)
+    {
+        var probe = DefaultEnvironmentProbe.Instance;
+        foreach (var relative in WinDivertFiles)
+        {
+            var path = Path.Combine(baseDir, relative);
+            var exists = probe.FileExists(path);
+            yield return (relative, exists, exists && ValidWinDivertFile(probe, path));
+        }
+    }
+
+    private static bool ValidWinDivertFile(IEnvironmentProbe probe, string path) =>
+        Path.GetFileName(path).Equals("RouteHelper.bin", StringComparison.OrdinalIgnoreCase)
+            ? probe.HasX64Library(path) && probe.GetNativeExports(path) is { } exports && WinDivertMatcher.Exports.All(exports.Contains)
+            : probe.IsWinDivertFileValid(path);
+
+    internal static IEnumerable<string> WinDivertIssues(string baseDir, IEnvironmentProbe probe)
+    {
+        var missing = CollectMissingFiles(baseDir, WinDivertFiles, probe);
+        if (missing.Count > 0)
+            yield return i18N.TranslateFormat("Missing WinDivert components: {0}.", string.Join(", ", missing.Select(Path.GetFileName)));
+        foreach (var file in WinDivertFiles.Except(missing))
+        {
+            var full = Path.Combine(baseDir, file);
+            if (!ValidWinDivertFile(probe, full))
+                yield return i18N.TranslateFormat("Invalid WinDivert component: {0}.", file);
+        }
+        if (!probe.IsElevated())
+            yield return i18N.Translate("WinDivert requires administrator privileges.");
+        if (!probe.IsTcpPortFree(WinDivertPort) && !probe.IsTcpPortFree(0))
+            yield return i18N.TranslateFormat("The {0} port is in use.", $"TCP {WinDivertPort}");
+    }
+
+    internal static IReadOnlyList<DependencyIssue> GetProcessDriverIssues(ProcessDriver driver) =>
+        CollectModeIssues([new Models.Modes.ProcessMode.Redirector()], Global.NetchDir, DefaultEnvironmentProbe.Instance, driver);
+
     private static IReadOnlyList<DependencyIssue> CollectModeIssues(
         IReadOnlyList<Mode> modes,
         string baseDir,
-        IEnvironmentProbe probe)
+        IEnvironmentProbe probe,
+        ProcessDriver? selectedDriver = null)
     {
         var issues = new List<DependencyIssue>();
         bool? isArm64 = null;
@@ -508,34 +677,48 @@ public static class EnvironmentChecker
                         issues.Add(CreateArm64DriverIssue(DependencyScope.ProcessMode));
                     }
 
-                    var missingProcess = CollectMissingFiles(baseDir, ProcessFiles, probe);
-                    if (missingProcess.Count > 0)
+                    var driver = selectedDriver ?? Global.Settings.Redirector.Driver;
+                    if (DriverConflict(driver, probe) is { } conflict)
+                        issues.Add(new("filter_conflict", DependencyScope.ProcessMode, i18N.Translate("Process mode"), conflict));
+                    if (driver == ProcessDriver.WinDivert)
                     {
-                        issues.Add(new DependencyIssue(
-                            "missing_process_files",
-                            DependencyScope.ProcessMode,
-                            i18N.Translate("Missing Process mode files"),
-                            string.Format(
-                                i18N.Translate("Missing: {0}. Extract the full release archive and check antivirus quarantine."),
-                                string.Join(", ", missingProcess)),
-                            DependencyActionKind.OpenDirectory,
-                            i18N.Translate("Open directory"),
-                            baseDir));
+                        foreach (var issue in WinDivertIssues(baseDir, probe))
+                            issues.Add(new("windivert", DependencyScope.ProcessMode, "WinDivert", issue));
                     }
-
-                    var outdatedProcess = CollectOutdatedProcessFiles(baseDir, missingProcess, probe);
-                    if (outdatedProcess.Count > 0)
+                    else if (driver != ProcessDriver.NF)
+                        issues.Add(new("unknown_driver", DependencyScope.ProcessMode, i18N.Translate("Process mode"),
+                            i18N.Translate("Unknown process driver.")));
+                    else
                     {
-                        issues.Add(new DependencyIssue(
-                            "outdated_process_files",
-                            DependencyScope.ProcessMode,
-                            i18N.Translate("Outdated Process mode files"),
-                            string.Format(
-                                i18N.Translate("Outdated: {0}. It is from an older Netch release. Extract the full release archive to a new folder."),
-                                string.Join(", ", outdatedProcess)),
-                            DependencyActionKind.OpenDirectory,
-                            i18N.Translate("Open directory"),
-                            baseDir));
+                        var missingProcess = CollectMissingFiles(baseDir, ProcessFiles, probe);
+                        if (missingProcess.Count > 0)
+                        {
+                            issues.Add(new DependencyIssue(
+                                "missing_process_files",
+                                DependencyScope.ProcessMode,
+                                i18N.Translate("Missing Process mode files"),
+                                string.Format(
+                                    i18N.Translate("Missing: {0}. Extract the full release archive and check antivirus quarantine."),
+                                    string.Join(", ", missingProcess)),
+                                DependencyActionKind.OpenDirectory,
+                                i18N.Translate("Open directory"),
+                                baseDir));
+                        }
+
+                        var outdatedProcess = CollectOutdatedProcessFiles(baseDir, missingProcess, probe);
+                        if (outdatedProcess.Count > 0)
+                        {
+                            issues.Add(new DependencyIssue(
+                                "outdated_process_files",
+                                DependencyScope.ProcessMode,
+                                i18N.Translate("Outdated Process mode files"),
+                                string.Format(
+                                    i18N.Translate("Outdated: {0}. It is from an older Netch release. Extract the full release archive to a new folder."),
+                                    string.Join(", ", outdatedProcess)),
+                                DependencyActionKind.OpenDirectory,
+                                i18N.Translate("Open directory"),
+                                baseDir));
+                        }
                     }
 
                     if (probe.IsServiceRunning("BFE") == false)

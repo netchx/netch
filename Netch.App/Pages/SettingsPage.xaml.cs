@@ -74,12 +74,10 @@ public sealed partial class SettingsPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         base.OnNavigatedTo(e);
-        if (e.Parameter is "updates")
+        if (e.Parameter is "updates" or "network")
         {
-            var updatesItem = _categories.Items.OfType<ListViewItem>()
-                .FirstOrDefault(item => item.Tag is SettingsCategory.Updates);
-            if (updatesItem != null)
-                _categories.SelectedItem = updatesItem;
+            var category = e.Parameter is "network" ? SettingsCategory.Network : SettingsCategory.Updates;
+            _categories.SelectedItem = _categories.Items.OfType<ListViewItem>().First(item => item.Tag is SettingsCategory c && c == category);
         }
     }
 
@@ -162,6 +160,7 @@ public sealed partial class SettingsPage : Page
         var agentSummary = SummaryText(SubscriptionUserAgentPicker.DefaultName());
 
         return Stack(
+            ProcessDriverGroup(),
             Group(T("Local proxy", "本地代理"),
                 SettingRow(Icons.NetworkPort, T("Local mixed port", "本地混合端口"), port, "SOCKS5 / HTTP"),
                 SettingRow(Icons.Share, T("Allow LAN connections", "允许局域网连接"), lan, T("Listen on 0.0.0.0", "监听 0.0.0.0"))),
@@ -187,6 +186,71 @@ public sealed partial class SettingsPage : Page
                     await EditSubscriptionUserAgentsAsync();
                     agentSummary.Text = SubscriptionUserAgentPicker.DefaultName();
                 })));
+    }
+
+    private StackPanel ProcessDriverGroup()
+    {
+        var session = Session.Current;
+        var settings = Global.Settings.Redirector;
+        var label = T("Selected driver", "所选驱动");
+        var drivers = new[] { ProcessDriver.NF, ProcessDriver.WinDivert };
+        var choice = Choice(label, [T("NF (default)", "NF（默认）"), "WinDivert"], Array.IndexOf(drivers, settings.Driver));
+        var selection = SettingRow(Icons.Switch, label, choice);
+        var releaseTitle = i18N.Translate("End WinDivert protection");
+        var release = AsyncButton(releaseTitle, async () =>
+        {
+            if (session.IsIdle && WinDivertController.CanReleaseProtection &&
+                await ShowAsync(XamlRoot, releaseTitle,
+                    Text(i18N.Translate("Protected apps may connect directly and expose your IP address. Continue?")),
+                    i18N.Translate("Allow direct connections")) && session.IsIdle)
+                await WinDivertController.ReleaseAfterConfirmationAsync();
+        });
+        var active = SummaryText("");
+        var reason = Caption("");
+        reason.TextWrapping = TextWrapping.Wrap;
+        reason.TextTrimming = TextTrimming.None;
+        reason.Margin = new Thickness(14, 9, 14, 10);
+        var (notice, showNotice) = OptionalRow(reason);
+
+        void Refresh()
+        {
+            choice.IsEnabled = session.CanChangeDriver;
+            release.Visibility = session.CanChangeDriver && WinDivertController.CanReleaseProtection
+                ? Visibility.Visible : Visibility.Collapsed;
+            var running = MainController.ActiveProcessDriver;
+            ushort winDivertPort = MainController.WinDivert?.ListenerPort ?? (ushort)0;
+            active.Text = ProcessDriverDiagnostics.FormatActiveDriver(running, running == ProcessDriver.WinDivert && winDivertPort > 0 ? winDivertPort : null);
+            var message = session.ProtectionNotice;
+            if (message == null && running == null)
+                message = string.Join(" ", EnvironmentChecker.GetIssuesForModes([new Models.Modes.ProcessMode.Redirector()])
+                    .Select(issue => issue.Detail));
+            reason.Text = message;
+            showNotice(!string.IsNullOrEmpty(message));
+        }
+
+        void Changed(object? sender, System.ComponentModel.PropertyChangedEventArgs e)
+        {
+            if (e.PropertyName is nameof(Session.State) or nameof(Session.IsBusy) or nameof(Session.CanChangeDriver) or nameof(Session.ProtectionNotice))
+                Refresh();
+        }
+
+        ProcessDriver Select(int index) => session.CanChangeDriver ? drivers[index] :
+            throw new MessageException(T("Disconnect before changing the driver.", "请先断开连接再更换驱动。"));
+
+        BindSelection(choice, Select, () => settings.Driver, driver => settings.Driver = driver, () =>
+        {
+            if (session.DriverSettingsNeeded)
+                session.ClearError();
+            Refresh();
+        }, () => session.CanChangeDriver);
+        selection.Loaded += (_, _) =>
+        {
+            session.PropertyChanged += Changed;
+            Refresh();
+        };
+        selection.Unloaded += (_, _) => session.PropertyChanged -= Changed;
+        return Group(i18N.Translate("Process mode"), selection,
+            SettingRow(Icons.Shield, T("Active driver", "运行驱动"), active), notice, release);
     }
 
     private async Task EditSubscriptionUserAgentsAsync()
@@ -1219,7 +1283,14 @@ public sealed partial class SettingsPage : Page
                     T("Clear Windows system proxy and PAC settings", "清除 Windows 系统代理与 PAC 自动配置")),
                 SettingRow(Icons.Warning, T("Uninstall NF driver service", "卸载 NF 驱动服务"),
                     uninstall,
-                    T("Stop and uninstall the netfilter2 driver service", "停止并卸载 netfilter2 驱动服务"))));
+                    T("Stop and uninstall the netfilter2 driver service", "停止并卸载 netfilter2 驱动服务"))),
+            Group(T("WinDivert diagnostics", "WinDivert 诊断"),
+                SettingRow(Icons.Shield, T("Check WinDivert components", "检查 WinDivert 组件"),
+                    AsyncButton(T("Check", "检查"), CheckWinDivertAsync),
+                    T("Verify WDSocks, driver files, services and protection", "校验 WDSocks、驱动文件、服务与保护状态")),
+                SettingRow(Icons.FolderOpen, T("Open local component directory", "打开本地组件目录"),
+                    Button(T("Open", "打开"), ProcessDriverDiagnostics.OpenLocalComponentDirectory),
+                    T("Open the bin folder for driver and helper files", "打开存放驱动与辅助程序的 bin 目录"))));
     }
 
     private static FontIcon SecondaryIcon(string glyph, double size, double? width = null)
@@ -1405,7 +1476,8 @@ public sealed partial class SettingsPage : Page
             ? (true, value, null)
             : (false, 0, T("Enter nonnegative integers.", "请输入非负整数。"));
 
-    private void BindSelection<T>(ComboBox choice, Func<int, T> select, Func<T> read, Action<T> write, Action? saved = null)
+    private void BindSelection<T>(ComboBox choice, Func<int, T> select, Func<T> read, Action<T> write,
+        Action? saved = null, Func<bool>? canChange = null)
     {
         var committedIndex = choice.SelectedIndex;
         async Task CommitSelectionAsync()
@@ -1425,7 +1497,7 @@ public sealed partial class SettingsPage : Page
                 else
                     choice.SelectedIndex = committedIndex;
             }
-            finally { choice.IsEnabled = true; }
+            finally { choice.IsEnabled = canChange?.Invoke() ?? true; }
         }
 
         choice.SelectionChanged += (_, _) => CommitSelectionAsync().Forget();
@@ -2111,5 +2183,149 @@ public sealed partial class SettingsPage : Page
             throw new InvalidOperationException(T("Disconnect before maintenance.", "请先断开连接，再执行维护操作。"));
         await MainController.UninstallNFDriverAsync();
         await ShowAsync(XamlRoot, title, Text(T("Service removed.", "服务已卸载。")));
+    }
+
+    private async Task CheckWinDivertAsync()
+    {
+        var title = T("WinDivert diagnostics", "WinDivert 诊断");
+        var protectionNotice = Session.Current.ProtectionNotice;
+        var (env, snapshot) = await Task.Run(() =>
+        {
+            var report = EnvironmentChecker.Inspect(Global.NetchDir);
+            var diag = ProcessDriverDiagnostics.Inspect(report, protectionNotice);
+            return (report, diag);
+        });
+
+        var findings = ProcessDriverDiagnostics.GetWinDivertFindings(snapshot);
+        var body = BuildWinDivertDiagnosticsDialogBody(snapshot, findings);
+        var copyPayload = ProcessDriverDiagnostics.BuildFullDiagnosticsText(env, snapshot);
+        if (await ShowAsync(XamlRoot, title, body, T("Copy diagnostics", "复制诊断信息"),
+                contentMaxWidth: 520, defaultCancel: true))
+        {
+            Copy(copyPayload);
+        }
+    }
+
+    private StackPanel BuildWinDivertDiagnosticsDialogBody(
+        ProcessDriverDiagnosticsSnapshot snapshot,
+        IReadOnlyList<string> findings)
+    {
+        string headlineText;
+        string headlineStyle;
+        if (snapshot.IsWinDivertSessionActive)
+        {
+            headlineText = snapshot.ActiveWinDivertPort is ushort port
+                ? TF("WinDivert is running (TCP {0}).", "WinDivert 正在运行（TCP {0}）。", port)
+                : T("WinDivert is running.", "WinDivert 正在运行。");
+            headlineStyle = findings.Count == 0 ? "NetchSuccessText" : "NetchWarningText";
+        }
+        else if (snapshot.IsRecoveryPending ||
+                 snapshot.ProtectionState is WinDivertProtectionState.ActiveConfirmed or WinDivertProtectionState.UnconfirmedPending)
+        {
+            headlineText = !string.IsNullOrWhiteSpace(snapshot.ProtectionNotice)
+                ? snapshot.ProtectionNotice
+                : i18N.Translate("Waiting for WinDivert cleanup. Close the target application before retrying.");
+            headlineStyle = "NetchWarningText";
+        }
+        else if (findings.Count == 0)
+        {
+            headlineText = T("WinDivert is ready.", "WinDivert 组件与环境均已就绪。");
+            headlineStyle = "NetchSuccessText";
+        }
+        else
+        {
+            headlineText = T("WinDivert is unavailable.", "WinDivert 当前不可用。");
+            headlineStyle = "NetchErrorText";
+        }
+
+        var headline = Text(headlineText, 14, strong: true);
+        headline.Style = Resource<Style>(headlineStyle);
+        headline.TextWrapping = TextWrapping.Wrap;
+        headline.TextTrimming = TextTrimming.None;
+
+        var filesStack = new StackPanel { Spacing = 5 };
+        filesStack.Children.Add(Caption(T("Component files", "组件文件")));
+        foreach (var item in snapshot.WinDivertComponents)
+        {
+            var pathBlock = Text(item.RelativePath, 13);
+            pathBlock.FontFamily = new FontFamily("Consolas");
+            var (statusLabel, statusStyle) = item.State switch
+            {
+                ComponentFileState.Valid => (T("Valid", "正常"), "NetchSuccessText"),
+                ComponentFileState.Missing => (T("Missing", "缺失"), "NetchErrorText"),
+                _ => (string.IsNullOrEmpty(item.Detail) ? T("Invalid", "无效") : $"{T("Invalid", "无效")} · {item.Detail}", "NetchErrorText")
+            };
+            var statusBlock = Text(statusLabel, 12.5);
+            statusBlock.Style = Resource<Style>(statusStyle);
+            statusBlock.MaxWidth = 220;
+            ToolTipService.SetToolTip(statusBlock, statusLabel);
+            filesStack.Children.Add(Split(pathBlock, statusBlock, 10));
+        }
+
+        var labelWidth = i18N.LangCode is "zh-CN" or "zh-TW" ? 136 : 150;
+        var statusRows = new List<(string Label, string Value)>
+        {
+            (T("Selected driver", "所选驱动"), ProcessDriverDiagnostics.DriverName(snapshot.SelectedDriver)),
+            (T("Active driver", "运行驱动"), ProcessDriverDiagnostics.FormatActiveDriver(snapshot.ActiveDriver, snapshot.ActiveWinDivertPort)),
+            (T("NF service (netfilter2)", "NF 服务（netfilter2）"), ProcessDriverDiagnostics.FormatServiceState(snapshot.NfService.State)),
+            (T("WinDivert service", "WinDivert 服务"), ProcessDriverDiagnostics.FormatServiceState(snapshot.WinDivertService.State, snapshot.IsWinDivertServiceOwnedRunning))
+        };
+        if (snapshot.ConflictingWinDivertServices.Count > 0)
+        {
+            var conflictList = string.Join(", ", snapshot.ConflictingWinDivertServices
+                .Select(s => $"{s.Name} ({ProcessDriverDiagnostics.FormatServiceState(s.State)})"));
+            statusRows.Add((T("Conflicting filter services", "冲突筛选服务"), conflictList));
+        }
+        statusRows.Add(("WDSocks", ProcessDriverDiagnostics.FormatWdsocksSummary(snapshot)));
+        statusRows.Add((T("Protection", "保护状态"), ProcessDriverDiagnostics.FormatProtectionSummary(snapshot)));
+        statusRows.Add((T("BFE service", "BFE 服务"), EnvironmentChecker.FormatBfeStatus(snapshot.IsBfeRunning)));
+        statusRows.Add((T("Privileges", "权限"), snapshot.IsElevated ? T("Administrator", "管理员") : T("Standard user", "标准用户")));
+
+        var runtimeStack = new StackPanel { Spacing = 5 };
+        runtimeStack.Children.Add(Caption(T("Runtime and services", "运行与服务状态")));
+        foreach (var (label, value) in statusRows)
+        {
+            var keyBlock = Caption(label);
+            keyBlock.Width = labelWidth;
+            ToolTipService.SetToolTip(keyBlock, label);
+            var valBlock = Text(value, 13);
+            valBlock.TextWrapping = TextWrapping.Wrap;
+            valBlock.TextTrimming = TextTrimming.None;
+            runtimeStack.Children.Add(TwoColumns(keyBlock, valBlock, new GridLength(labelWidth)));
+        }
+
+        var body = Stack(headline, Card(filesStack, 10), Card(runtimeStack, 10));
+        body.Spacing = 10;
+
+        if (findings.Count > 0)
+        {
+            var findingsStack = new StackPanel { Spacing = 4 };
+            findingsStack.Children.Add(Caption(T("Findings", "诊断发现")));
+            foreach (var finding in findings)
+            {
+                var line = Text($"• {finding}", 13);
+                line.TextWrapping = TextWrapping.Wrap;
+                line.TextTrimming = TextTrimming.None;
+                findingsStack.Children.Add(line);
+            }
+
+            if (snapshot.HasExternalWinDivertServiceConflict ||
+                snapshot.HasExternalWDSocksConflict ||
+                snapshot.NfService.State == DriverServiceState.Running)
+            {
+                var guidance = Caption(T(
+                    "Close conflicting applications or switch to NF in Settings → Network. Netch will not terminate or remove third-party drivers.",
+                    "请先关闭冲突程序，或在「设置 → 网络」改选 NF。Netch 不会强制终止或删除第三方驱动。"));
+                guidance.TextWrapping = TextWrapping.Wrap;
+                guidance.TextTrimming = TextTrimming.None;
+                guidance.Margin = new Thickness(0, 4, 0, 0);
+                findingsStack.Children.Add(guidance);
+            }
+
+            body.Children.Add(Card(findingsStack, 10));
+        }
+
+        body.Width = XamlRoot?.Size.Width > 0 ? Math.Min(460, Math.Max(300, XamlRoot.Size.Width - 110)) : 460;
+        return body;
     }
 }

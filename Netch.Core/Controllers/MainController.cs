@@ -29,6 +29,11 @@ public static class MainController
 
     public static IReadOnlyList<IModeController> ModeControllers { get; private set; } = Array.Empty<IModeController>();
 
+    public static WinDivertController? WinDivert => ModeControllers.OfType<WinDivertController>().FirstOrDefault();
+
+    public static ProcessDriver? ActiveProcessDriver => WinDivert?.IsRunning == true ? ProcessDriver.WinDivert
+        : WinDivert == null && ConnectionTrackerService.Instance.IsProcessModeActive ? ProcessDriver.NF : null;
+
     private static readonly AsyncSemaphore Lock = new(1);
     private static IReadOnlyDictionary<int, string> _routeLabels = new Dictionary<int, string>();
     private static IReadOnlyDictionary<int, string> _modeLabels = new Dictionary<int, string>();
@@ -67,9 +72,7 @@ public static class MainController
         {
             null => false,
             Models.Modes.ProcessMode.Redirector pm =>
-                (pm.FilterUDP ?? Global.Settings.Redirector.FilterUDP)
-                || ((pm.FilterDNS ?? Global.Settings.Redirector.FilterDNS)
-                    && (pm.DNSProxy ?? Global.Settings.Redirector.DNSProxy)),
+                ProcessFilter.Resolve(pm, Global.Settings.Redirector) is { Udp: true } or { Dns: true, DnsProxy: true },
             Models.Modes.TunMode.TunMode or Models.Modes.ShareMode.ShareMode => true,
             _ => false
         };
@@ -80,12 +83,13 @@ public static class MainController
 
     public static Task StartAsync(Server server, IReadOnlyList<Mode> modes) => StartAsync(server, modes, null);
 
-    public static async Task StartAsync(Server server, IReadOnlyList<Mode> modes, SceneRoutePlan? plan)
+    public static async Task StartAsync(Server server, IReadOnlyList<Mode> modes, SceneRoutePlan? plan,
+        CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(server);
         ArgumentNullException.ThrowIfNull(modes);
 
-        using var releaser = await Lock.EnterAsync();
+        using var releaser = await Lock.EnterAsync(cancellationToken);
 
         var preflight = true;
         try
@@ -94,10 +98,13 @@ public static class MainController
             if (modes.Count > 0)
             {
                 composition = ModeComposer.Compose(modes, independentProcessRoutes: plan != null);
+                if (ProcessDriverPolicy.GetStartError(server, composition, plan) is { } error)
+                    throw new MessageException(error);
                 foreach (var warning in composition.Warnings)
                     Log.Warning("Mode composition warning: {Warning}", warning);
             }
 
+            var selectedDriver = composition?.EffectiveProcessMode == null ? null : (ProcessDriver?)Global.Settings.Redirector.Driver;
             var sourceModes = composition?.SourceModes ?? Array.Empty<Mode>();
             var effectiveModes = composition?.EffectiveModes ?? Array.Empty<Mode>();
 
@@ -120,7 +127,9 @@ public static class MainController
             DnsUtils.LookupAsync(Global.Settings.STUN_Server).Forget();
 
             preflight = false;
+            cancellationToken.ThrowIfCancellationRequested();
             await StopCoreAsync();
+            cancellationToken.ThrowIfCancellationRequested();
 
             Server = server;
             SourceModes = sourceModes;
@@ -128,11 +137,6 @@ public static class MainController
             Mode = effectiveModes.FirstOrDefault();
 
             await Task.WhenAll(Task.Run(NativeMethods.RefreshDNSCache), Task.Run(Firewall.AddNetchFwRules));
-
-            var requireLocalHttp = effectiveModes.Any(m =>
-                ModeService.GetModeFeatures(m.Type).HasFlag(ModeFeature.RequireLocalHttpProxy));
-            var allSupportSocks5Auth = effectiveModes.Count == 0 || effectiveModes.All(m =>
-                ModeService.GetModeFeatures(m.Type).HasFlag(ModeFeature.SupportSocks5Auth));
 
             //如果是 Socks5 服务器且没有密码
             //或者如果是 Socks5 服务器，且模式控制器支持 Socks5（且不需要本地 HTTP 混合端口）则直接使用该服务器
@@ -149,10 +153,7 @@ public static class MainController
                 StatusPortInfoText.Socks5Port = (ushort)Socks5Server.Port;
                 StatusPortInfoText.UpdateShareLan();
             }
-            else if (!requireLocalHttp && Server is SocksServer socks5 && socks5.ProtoExtra.Uot != true &&
-                socks5.ProtoExtra.TcpFastOpen != true && socks5.ProtoExtra.MultiPathTcp != true &&
-                CustomCoreHelper.ResolveForServer(Server) == null &&
-                (!socks5.Auth() || allSupportSocks5Auth))
+            else if (CoreSelector.DirectSocks(server, effectiveModes, out var requireLocalHttp) is { } socks5)
             {
                 Socks5Server = socks5;
             }
@@ -179,6 +180,9 @@ public static class MainController
                 var startedControllers = new List<IModeController>(effectiveModes.Count);
                 foreach (var effectiveMode in effectiveModes)
                 {
+                    cancellationToken.ThrowIfCancellationRequested();
+                    if (selectedDriver != null && selectedDriver != Global.Settings.Redirector.Driver)
+                        throw new MessageException(i18N.Translate("The scene changed. Start it again."));
                     var controller = ModeService.GetModeControllerByType(effectiveMode.Type, out var modePort, out var portName);
                     if (plan != null && routedCore != null)
                     {
@@ -195,8 +199,15 @@ public static class MainController
                         TryReleaseTcpPort((ushort)modePort, portName);
 
                     AppEvents.ReportStatus(i18N.TranslateFormat("Starting {0}", controller.Name));
-                    await controller.StartAsync(Socks5Server, effectiveMode);
+                    if (controller is WinDivertController winDivert)
+                        await winDivert.StartAsync(Socks5Server, effectiveMode, plan, routedCore?.RoutePorts, cancellationToken);
+                    else
+                        await controller.StartAsync(Socks5Server, effectiveMode);
                 }
+
+                cancellationToken.ThrowIfCancellationRequested();
+                if (WinDivert is { IsRunning: false })
+                    throw new MessageException(i18N.Translate("WDSocks exited unexpectedly."));
 
                 // Process mode forwards game traffic on Redirector threads inside
                 // this process; keep it responsive while games load the CPU.
@@ -206,7 +217,8 @@ public static class MainController
         }
         catch (Exception e)
         {
-            LogStartFailure(e);
+            if (e is not OperationCanceledException || !cancellationToken.IsCancellationRequested)
+                LogStartFailure(e);
             if (preflight)
                 throw;
 
@@ -214,6 +226,8 @@ public static class MainController
 
             switch (e)
             {
+                case OperationCanceledException when cancellationToken.IsCancellationRequested:
+                    throw;
                 case DllNotFoundException:
                 case FileNotFoundException:
                     throw new Exception(e.Message + "\n\n" + i18N.Translate("Missing File or runtime components"));
@@ -276,30 +290,7 @@ public static class MainController
         if (ModeController != null && !controllersToStop.Contains(ModeController))
             controllersToStop.Add(ModeController);
 
-        // Stop mode/driver consumers before tearing down the local proxy core.
-        foreach (var controller in controllersToStop)
-        {
-            try
-            {
-                await controller.StopAsync();
-            }
-            catch (Exception e)
-            {
-                Log.Error(e, "MainController Stop Mode Error");
-            }
-        }
-
-        if (ServerController != null)
-        {
-            try
-            {
-                await ServerController.StopAsync();
-            }
-            catch (Exception e)
-            {
-                Log.Error(e, "MainController Stop Server Error");
-            }
-        }
+        await StopControllersAsync(controllersToStop, ServerController);
 
         ModeControllers = Array.Empty<IModeController>();
         ModeController = null;
@@ -314,6 +305,36 @@ public static class MainController
 
         using var current = Process.GetCurrentProcess();
         ProcessTuning.Restore(current);
+    }
+
+    internal static async Task StopControllersAsync(IReadOnlyList<IModeController> controllersToStop, IServerController? upstream)
+    {
+        // Stop mode/driver consumers before tearing down the local proxy core.
+        foreach (var controller in controllersToStop)
+        {
+            try
+            {
+                await controller.StopAsync();
+            }
+            catch (Exception e)
+            {
+                Log.Error(e, "MainController Stop Mode Error");
+                if (controller is WinDivertController helper)
+                    await helper.Completion;
+            }
+        }
+
+        if (upstream != null)
+        {
+            try
+            {
+                await upstream.StopAsync();
+            }
+            catch (Exception e)
+            {
+                Log.Error(e, "MainController Stop Server Error");
+            }
+        }
     }
 
     public static void PortCheck(ushort port, string portName, PortType portType = PortType.Both)

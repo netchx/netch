@@ -172,6 +172,7 @@ public static class Configuration
                 settings.Profiles[i].Index = i;
 
         // Missing endpoints default to UDP. An explicit TCP endpoint is a valid user choice.
+        settings.Redirector ??= new();
         settings.AioDNS ??= new();
         settings.AioDNS.ChinaDNS = DnsEndpoint.Normalize(settings.AioDNS.ChinaDNS, $"udp://{Constants.DefaultCNPrimaryDNS}:53");
         settings.AioDNS.OtherDNS = DnsEndpoint.Normalize(settings.AioDNS.OtherDNS, $"udp://{Constants.DefaultPrimaryDNS}:53");

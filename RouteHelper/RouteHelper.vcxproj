@@ -93,9 +93,11 @@
   </ItemDefinitionGroup>
   <ItemGroup>
     <ClCompile Include="RouteHelper.cpp" />
+    <ClCompile Include="ProcessRules.cpp" />
     <ClCompile Include="WaitGroup.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="..\Redirector\ProcessRules.h" />
     <ClInclude Include="Based.h" />
     <ClInclude Include="WaitGroup.h" />
   </ItemGroup>

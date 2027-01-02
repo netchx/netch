@@ -61,6 +61,10 @@
 > [!TIP]
 > A single Scene can combine multiple **Process Mode** rules and run concurrently with **Web Proxy** or **Share Mode**. Multiple **TUN Mode** rules can be merged together, but TUN Mode is mutually exclusive with the other three modes.
 
+**Process driver (development build)** — NetFilter (NF) remains the default. Choose [WinDivert](Other/WDSocks/README.md) under **Settings → Network → Process mode** to use existing process, directory, regex and parent rules without installing NF. Leave destination IPs empty for process-only routing. Running apps can open new connections through the proxy. Established TCP connections stay on their original path. Per-protocol and destination routes, connection details, logs and live rule changes are supported. Reconnect with WinDivert while protection is active. Close protected apps or explicitly end protection before switching to NF.
+
+The development build has passed dual-stack, retransmission and crash recovery tests on an isolated Windows 10 x64 system. Bulk transfer rates and CPU use vary by driver. Test with your applications before switching. See the [process mode test notes](Other/WDSocks/README.md).
+
 ## Supported Protocols
 
 Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **per-protocol custom cores**:

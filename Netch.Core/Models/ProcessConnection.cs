@@ -4,6 +4,9 @@ namespace Netch.Models;
 
 public sealed class ProcessConnectionSnapshot
 {
+    [JsonIgnore]
+    public long SessionId { get; internal set; }
+
     [JsonPropertyName("id")]
     public ulong Id { get; set; }
 
@@ -76,6 +79,10 @@ public sealed class ProcessConnectionSnapshot
     [JsonIgnore]
     public ulong DownSpeedBps { get; set; }
 
+    // A direct row may precede its first matching ETW byte sample.
+    [JsonIgnore]
+    public bool TrafficAvailable { get; set; } = true;
+
     [JsonIgnore]
     public bool IsActive => string.Equals(State, "Active", StringComparison.OrdinalIgnoreCase);
 
@@ -138,6 +145,9 @@ public sealed class ProcessConnectionsDump
 
 public sealed class ProcessConnectionEvent
 {
+    [JsonIgnore]
+    public long SessionId { get; internal set; }
+
     [JsonPropertyName("seq")]
     public ulong Seq { get; set; }
 

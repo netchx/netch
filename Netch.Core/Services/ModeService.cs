@@ -145,7 +145,12 @@ public class ModeService
         switch (type)
         {
             case ModeType.ProcessMode:
-                return new NFController();
+                return Global.Settings.Redirector.Driver switch
+                {
+                    ProcessDriver.NF => new NFController(),
+                    ProcessDriver.WinDivert => new WinDivertController(),
+                    _ => throw new MessageException(i18N.Translate("Unknown process driver."))
+                };
             case ModeType.TunMode:
                 return new TUNController();
             case ModeType.ShareMode:

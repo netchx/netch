@@ -11,6 +11,8 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Netch.Core\Netch.Core.csproj" />
+    <None Include="..\RouteHelper\bin\$(Configuration)\RouteHelper.bin" Link="bin\RouteHelper.bin"
+          Condition="Exists('..\RouteHelper\bin\$(Configuration)\RouteHelper.bin')" CopyToOutputDirectory="PreserveNewest" />
     <PackageReference Include="Microsoft.NET.Test.Sdk" Version="18.13.0" />
     <PackageReference Include="MSTest.TestAdapter" Version="4.5.3" />
     <PackageReference Include="MSTest.TestFramework" Version="4.5.3" />

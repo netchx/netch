@@ -74,6 +74,30 @@ public class SceneRoutePlanTests
     }
 
     [TestMethod]
+    public void SwitchingDriversRetainsDirectRoutesAndRejectsInvalidPerModeNetworks()
+    {
+        _scene.ModeRoutes["game"] = new(Tcp: RouteTarget.Direct, Udp: new("jp"));
+        _scene.ModeRoutes["chat"] = new(Tcp: new("hk"), Udp: RouteTarget.Direct);
+        var legacy = Build();
+        Assert.AreEqual(ProcessDriver.NF, Netch.Global.Settings.Redirector.Driver);
+
+        Netch.Global.Settings.Redirector.Driver = ProcessDriver.WinDivert;
+        WinDivertCheck Inspect() => ProcessDriverPolicy.Inspect(_hk,
+            ModeComposer.Compose([_game, _chat], independentProcessRoutes: true), Build(), new HotRuleOverlay());
+        var check = Inspect();
+        Assert.IsTrue(check.RulesCompatible);
+        Assert.HasCount(2, check.Groups);
+        Assert.AreEqual(0, check.Groups[0].TcpRoute);
+        Assert.AreEqual(legacy.Processes[0].UdpRoute, check.Groups[0].UdpRoute);
+        Assert.AreEqual(legacy.Processes[1].TcpRoute, check.Groups[1].TcpRoute);
+        Assert.AreEqual(0, check.Groups[1].UdpRoute);
+        _chat.BypassIPs.Add("2001:db8::/129");
+        Assert.IsFalse(Inspect().RulesCompatible);
+        _chat.BypassIPs.Clear();
+        Assert.IsTrue(Inspect().RulesCompatible);
+    }
+
+    [TestMethod]
     public void ReusesOnlyIdenticalPathsAndKeepsIpScopes()
     {
         _scene.ModeRoutes["game"] = new(Tcp: new("jp"), Udp: new("jp", "hk"));

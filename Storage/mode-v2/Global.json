@@ -8,7 +8,7 @@
     ".*"
   ],
   "bypass": [
-    "\\Netch\\"
+    "\\\\Netch\\\\"
   ],
   "filterIntranet": true,
   "filterLoopback": false,

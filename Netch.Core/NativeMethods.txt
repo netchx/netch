@@ -4,6 +4,7 @@ GetIpInterfaceEntry
 SetIpInterfaceEntry
 GetExtendedTcpTable
 MIB_TCPTABLE_OWNER_PID
+MIB_TCP6TABLE_OWNER_PID
 ADDRESS_FAMILY
 MIB_UNICASTIPADDRESS_ROW
 InitializeUnicastIpAddressEntry

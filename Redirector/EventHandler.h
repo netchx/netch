@@ -6,15 +6,7 @@
 
 #include "ConnectionTracker.h"
 
-struct ProcessInfo
-{
-	wstring name;
-	DWORD parentId = 0;
-	// Creation time (FILETIME ticks) detects a recycled parent PID.
-	ULONGLONG createTime = 0;
-	bool parentLoaded = false;
-	bool exited = false;
-};
+#include "ProcessRules.h"
 
 struct ProcessDecision
 {

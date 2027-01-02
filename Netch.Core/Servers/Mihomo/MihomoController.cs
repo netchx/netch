@@ -203,7 +203,7 @@ public sealed class MihomoController : Guard, IServerController
 
     protected override void OnStartFailed() { }
 
-    private static IPAddress ConnectAddress(string listen)
+    internal static IPAddress ConnectAddress(string listen)
     {
         var localIp = IPAddress.Parse(listen);
         if (localIp.Equals(IPAddress.Any)) return IPAddress.Loopback;

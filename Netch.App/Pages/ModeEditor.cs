@@ -126,7 +126,7 @@ internal sealed class ModeEditor : UserControl
                 var dns = Switch(T("Hijack DNS", "DNS 劫持"), mode.FilterDNS == true);
                 var dnsHost = Input(T("DNS endpoint", "DNS 地址"), mode.DNSHost);
                 var proxy = Switch(T("Proxy DNS", "DNS 走代理"), mode.DNSProxy == true);
-                var dnsOnly = Switch(T("Handle only DNS on port 53", "端口 53 仅处理 DNS"), mode.HandleOnlyDNS == true);
+                var dnsOnly = Switch(T("Limit DNS to matched programs", "仅处理命中程序的 DNS"), mode.HandleOnlyDNS == true);
                 var parent = Switch(T("Handle child processes", "处理子进程"), mode.FilterParent == true);
                 var loop = Switch(T("Handle loopback", "处理本地回环"), mode.FilterLoopback);
                 var lan = Switch(T("Handle LAN", "处理局域网"), mode.FilterIntranet);
@@ -187,8 +187,7 @@ internal sealed class ModeEditor : UserControl
                     (mode.HandleIPs, mode.BypassIPs) = NFController.NormalizeIpRules(ReadRules(includeIps), ReadRules(excludeIps));
                     if (!Session.Current.IsIdle)
                         throw new InvalidOperationException(T("Disconnect before validating process rules.", "请先断开连接，再验证进程规则。"));
-                    if (!NFController.CheckRules(mode.Handle.Concat(mode.Bypass), out var invalid))
-                        throw new InvalidDataException(NFController.GenerateInvalidRulesMessage(invalid));
+                    ProcessDriverPolicy.ValidateEditorRules(mode);
                 });
             }
             case ModeType.TunMode:
@@ -615,7 +614,7 @@ internal sealed class ModeEditor : UserControl
             {
                 var picker = new FileOpenPicker(App.MainWindow!.AppWindow.Id);
                 picker.FileTypeFilter.Add(".exe");
-                AddRules((await picker.PickMultipleFilesAsync()).Select(file => Path.GetFileName(file.Path).ToRegexString()));
+                AddRules((await picker.PickMultipleFilesAsync()).Select(file => ProcessDriverPolicy.ExecutableRule(file.Path)));
             }));
         }
 
@@ -627,7 +626,7 @@ internal sealed class ModeEditor : UserControl
                 if (await picker.PickSingleFolderAsync() is not { } folder)
                     return;
                 var apps = await Task.Run(() => ModeHelper.ScanExecutables(folder.Path, 30).ToArray());
-                AddRules(apps.Select(app => Path.GetFileName(app).ToRegexString()));
+                AddRules(apps.Select(ProcessDriverPolicy.ExecutableRule));
             }));
         }
 

@@ -1,6 +1,8 @@
 using Netch.Enums;
 using Netch.Interfaces;
 using Netch.Models;
+using Netch.Models.Modes;
+using Netch.Services;
 using Netch.Utils;
 
 namespace Netch.Servers;
@@ -62,6 +64,16 @@ public static class CoreSelector
             return CanUseMihomoXhttp(server, xhttp) ? CoreKind.Mihomo : CoreKind.Xray;
 
         return UsesSingbox(server) ? CoreKind.Singbox : CoreKind.Mihomo;
+    }
+
+    internal static SocksServer? DirectSocks(Server server, IReadOnlyList<Mode> modes, out bool requireLocalHttp)
+    {
+        requireLocalHttp = modes.Any(m => ModeService.GetModeFeatures(m.Type).HasFlag(ModeFeature.RequireLocalHttpProxy));
+        return !requireLocalHttp && server is SocksServer socks && socks.ProtoExtra.Uot != true &&
+            socks.ProtoExtra.TcpFastOpen != true && socks.ProtoExtra.MultiPathTcp != true &&
+            CustomCoreHelper.ResolveForServer(server) == null &&
+            (!socks.Auth() || modes.All(m => ModeService.GetModeFeatures(m.Type).HasFlag(ModeFeature.SupportSocks5Auth)))
+            ? socks : null;
     }
 
     public static IServerController CreateController(Server server)

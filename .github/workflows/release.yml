@@ -93,6 +93,13 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Setup Go
+        if: hashFiles('Other/WDSocks/go.mod') != ''
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: Other/WDSocks/go.mod
+          cache-dependency-path: Other/WDSocks/go.sum
+
       - name: Cache Other
         uses: actions/cache@v6.1.0
         with:
@@ -112,9 +119,17 @@ jobs:
       - name: Cache RouteHelper
         uses: actions/cache@v6.1.0
         with:
-          key: Netch-windows-2025-RouteHelper-${{ hashFiles('RouteHelper/*.cpp', 'RouteHelper/*.h', 'RouteHelper/RouteHelper.vcxproj') }}
+          key: Netch-windows-2025-RouteHelper-${{ hashFiles('RouteHelper/*.cpp', 'RouteHelper/*.h', 'Redirector/ProcessRules.h', 'RouteHelper/RouteHelper.vcxproj') }}
           path: |
             .\RouteHelper\bin
+
+      - name: Cache WDSocks
+        if: hashFiles('Other/WDSocks/go.mod') != ''
+        uses: actions/cache@v6.1.0
+        with:
+          key: Netch-windows-2025-WDSocks-${{ hashFiles('Other/WDSocks/*.go', 'Other/WDSocks/go.mod', 'Other/WDSocks/go.sum', 'Other/WDSocks/build.ps1', 'Other/WDSocks/components.json', 'Other/WDSocks/sdk/**') }}
+          path: |
+            .\Other\WDSocks\bin
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v3
@@ -148,6 +163,10 @@ jobs:
           }
           .\build.ps1 @commonArgs -OutputPath 'release-framework-dependent' -SelfContained $false
           if ($LASTEXITCODE -ne 0) { throw 'WinUI framework-dependent build failed.' }
+          if (Test-Path -LiteralPath '.\Other\WDSocks\go.mod' -PathType Leaf) {
+            .\Other\WDSocks\build.ps1 -TestOnly -Configuration Release
+            if ($LASTEXITCODE -ne 0) { throw 'WDSocks tests failed.' }
+          }
 
       - name: Package
         shell: pwsh

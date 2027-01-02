@@ -230,23 +230,31 @@
                 <RowDefinition Height="*" />
             </Grid.RowDefinitions>
 
-            <StackPanel x:Name="Alerts" Margin="0,0,0,12" Spacing="0" Visibility="Collapsed">
-                <InfoBar
-                    Title="{h:Tr Text='Start failed'}"
-                    Closed="ErrorBar_Closed"
-                    IsOpen="{x:Bind HasText(Session.ErrorMessage), Mode=OneWay}"
-                    Message="{x:Bind Session.ErrorMessage, Mode=OneWay}"
-                    Severity="Error">
-                    <InfoBar.ActionButton>
-                        <Button x:Name="ErrorActionButton" Click="ErrorAction_Click" Content="{h:Tr Text='Open logs'}" />
-                    </InfoBar.ActionButton>
-                </InfoBar>
-                <InfoBar
-                    Title="{h:Tr Text='Hotkey unavailable'}"
-                    IsOpen="{x:Bind HasText(Tray.HotkeyConflicts), Mode=OneWay}"
-                    Message="{x:Bind HotkeyConflictText(Tray.HotkeyConflicts), Mode=OneWay}"
-                    Severity="Warning" />
-            </StackPanel>
+            <ScrollViewer x:Name="Alerts" MaxHeight="240" Margin="0,0,0,12" Visibility="Collapsed">
+                <StackPanel>
+                    <InfoBar
+                        Title="WinDivert"
+                        IsClosable="False"
+                        IsOpen="{x:Bind HasText(Session.ProtectionNotice), Mode=OneWay}"
+                        Message="{x:Bind Session.ProtectionNotice, Mode=OneWay}"
+                        Severity="Warning" />
+                    <InfoBar
+                        Title="{h:Tr Text='Start failed'}"
+                        Closed="ErrorBar_Closed"
+                        IsOpen="{x:Bind HasText(Session.ErrorMessage), Mode=OneWay}"
+                        Message="{x:Bind Session.ErrorMessage, Mode=OneWay}"
+                        Severity="Error">
+                        <InfoBar.ActionButton>
+                            <Button x:Name="ErrorActionButton" Click="ErrorAction_Click" Content="{h:Tr Text='Open logs'}" />
+                        </InfoBar.ActionButton>
+                    </InfoBar>
+                    <InfoBar
+                        Title="{h:Tr Text='Hotkey unavailable'}"
+                        IsOpen="{x:Bind HasText(Tray.HotkeyConflicts), Mode=OneWay}"
+                        Message="{x:Bind HotkeyConflictText(Tray.HotkeyConflicts), Mode=OneWay}"
+                        Severity="Warning" />
+                </StackPanel>
+            </ScrollViewer>
 
             <Grid
                 Grid.Row="1"

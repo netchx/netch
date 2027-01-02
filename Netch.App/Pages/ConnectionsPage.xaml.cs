@@ -124,9 +124,10 @@ public sealed class ConnectionRowVm : INotifyPropertyChanged
         RouteDisplay = FormatRouteSummary(snapshot);
         RouteVisibility = string.IsNullOrEmpty(RouteDisplay) ? Visibility.Collapsed : Visibility.Visible;
         RuleDisplay = FormatRuleDisplay(snapshot);
-        UploadRateDisplay = snapshot.IsActive ? FormatSingleSpeed(snapshot.UpSpeedBps) : "-";
-        DownloadRateDisplay = snapshot.IsActive ? FormatSingleSpeed(snapshot.DownSpeedBps) : "-";
-        TrafficDisplay = Format.Bytes(snapshot.UpBytes + snapshot.DownBytes);
+        var omitBytes = !snapshot.TrafficAvailable;
+        UploadRateDisplay = !omitBytes && snapshot.IsActive ? FormatSingleSpeed(snapshot.UpSpeedBps) : "-";
+        DownloadRateDisplay = !omitBytes && snapshot.IsActive ? FormatSingleSpeed(snapshot.DownSpeedBps) : "-";
+        TrafficDisplay = omitBytes ? "-" : Format.Bytes(snapshot.UpBytes + snapshot.DownBytes);
         DurationDisplay = snapshot.IsActive ? Format.Elapsed(snapshot.Duration) : snapshot.State;
     }
 
@@ -319,6 +320,7 @@ public sealed partial class ConnectionsPage : Page
     private readonly Button _tabConnections;
     private readonly Button _tabLogs;
     private readonly TextBlock _telemetryText;
+    private readonly TextBlock _unmatchedLabel;
     private readonly ToggleSwitch _trackUnmatchedToggle;
     private readonly ToggleSwitch _writeLogToggle;
     private readonly InfoBar _feedbackBar;
@@ -429,14 +431,10 @@ public sealed partial class ConnectionsPage : Page
 
         _trackUnmatchedToggle = CompactToggle(new ToggleSwitch());
         _trackUnmatchedToggle.IsOn = _tracker.TrackUnmatched;
-        var unmatchedLabel = Caption(T("Unmatched", "未命中进程"));
-        unmatchedLabel.VerticalAlignment = VerticalAlignment.Center;
+        _unmatchedLabel = Caption(T("Unmatched", "未命中进程"));
+        _unmatchedLabel.VerticalAlignment = VerticalAlignment.Center;
         AutomationProperties.SetName(_trackUnmatchedToggle, T("Track unmatched processes", "监控未命中进程"));
-        var unmatchedTip = T(
-            "Monitor unmatched/direct process traffic via Windows ETW and log unmatched connections",
-            "通过 Windows ETW 旁路监控本机未命中进程的实时流量，并在连接日志中记录未命中事件");
-        ToolTipService.SetToolTip(_trackUnmatchedToggle, unmatchedTip);
-        ToolTipService.SetToolTip(unmatchedLabel, unmatchedTip);
+        UpdateUnmatchedTooltip();
 
         _writeLogToggle = CompactToggle(new ToggleSwitch());
         _writeLogToggle.IsOn = Global.Settings.Redirector.LogConnectionsToFile;
@@ -457,7 +455,7 @@ public sealed partial class ConnectionsPage : Page
         var headerMain = Row(Text(T("Connections", "连接"), 24, strong: true), _tabConnections, _tabLogs);
         headerMain.Spacing = 8;
         var headerRight = Row(
-            Row(unmatchedLabel, _trackUnmatchedToggle),
+            Row(_unmatchedLabel, _trackUnmatchedToggle),
             Row(writeLogLabel, _writeLogToggle));
         headerRight.Spacing = 12;
         var topBar = Split(headerMain, headerRight, 12);
@@ -503,7 +501,29 @@ public sealed partial class ConnectionsPage : Page
             if (_syncingControls)
                 return;
 
-            if (!_trackUnmatchedToggle.IsOn)
+            var enabled = _trackUnmatchedToggle.IsOn;
+            try
+            {
+                _tracker.SetTrackUnmatched(enabled);
+            }
+            catch (Exception ex)
+            {
+                _syncingControls = true;
+                try
+                {
+                    _trackUnmatchedToggle.IsOn = _tracker.TrackUnmatched;
+                }
+                finally
+                {
+                    _syncingControls = false;
+                }
+
+                _showingRegexError = false;
+                ShowFeedback(ex.Message, InfoBarSeverity.Error);
+                return;
+            }
+
+            if (!_tracker.TrackUnmatched)
             {
                 _syncingControls = true;
                 try
@@ -515,8 +535,6 @@ public sealed partial class ConnectionsPage : Page
                     _syncingControls = false;
                 }
             }
-
-            _tracker.SetTrackUnmatched(_trackUnmatchedToggle.IsOn);
         };
 
         _connProtocolBox = Choice(T("Protocol", "协议"), [T("All", "全部"), "TCP", "UDP"], 0);
@@ -538,7 +556,7 @@ public sealed partial class ConnectionsPage : Page
         _closeAllBtn.Padding = CompactButtonPadding;
         ToolTipService.SetToolTip(_closeAllBtn, T("Close all active connections", "断开全部活跃连接"));
 
-        _clearClosedBtn = Button(T("Clear", "清空"), () => _tracker.ClearClosedConnections(), glyph: Icons.Delete);
+        _clearClosedBtn = Button(T("Clear", "清空"), ClearClosedConnections, glyph: Icons.Delete);
         _clearClosedBtn.Padding = CompactButtonPadding;
         AutomationProperties.SetName(_clearClosedBtn, T("Clear closed connections", "清空已关闭连接"));
         ToolTipService.SetToolTip(_clearClosedBtn, T("Clear closed connections", "清空已关闭连接"));
@@ -840,6 +858,14 @@ public sealed partial class ConnectionsPage : Page
         base.OnNavigatedFrom(e);
     }
 
+    private void UpdateUnmatchedTooltip()
+    {
+        var tip = T("Monitor unmatched/direct process traffic via Windows ETW and log unmatched connections",
+                "通过 Windows ETW 旁路监控本机未命中进程的实时流量，并在连接日志中记录未命中事件");
+        ToolTipService.SetToolTip(_trackUnmatchedToggle, tip);
+        ToolTipService.SetToolTip(_unmatchedLabel, tip);
+    }
+
     private void OnTrackerConnectionsUpdated() => DispatcherQueue?.TryEnqueue(() =>
     {
         UpdateHeaderCountersAndTelemetry();
@@ -862,19 +888,25 @@ public sealed partial class ConnectionsPage : Page
 
     private void RefreshAll()
     {
+        var showRouteFilter = _tracker.TrackUnmatched
+            || _tracker.ActiveConnections.Any(c => c.IsDirect)
+            || _tracker.ClosedConnections.Any(c => c.IsDirect);
+
         _syncingControls = true;
         try
         {
             _trackUnmatchedToggle.IsOn = _tracker.TrackUnmatched;
             _writeLogToggle.IsOn = Global.Settings.Redirector.LogConnectionsToFile;
-            _connRouteBox.Visibility = _tracker.TrackUnmatched ? Visibility.Visible : Visibility.Collapsed;
-            if (!_tracker.TrackUnmatched)
+            _connRouteBox.Visibility = showRouteFilter ? Visibility.Visible : Visibility.Collapsed;
+            if (!showRouteFilter)
                 _connRouteBox.SelectedIndex = 0;
         }
         finally
         {
             _syncingControls = false;
         }
+
+        UpdateUnmatchedTooltip();
 
         if (_tracker.TrackUnmatched && !string.IsNullOrEmpty(_tracker.EtwError))
         {
@@ -935,7 +967,8 @@ public sealed partial class ConnectionsPage : Page
             var tip =
                 $"↑ {Format.Bytes(_tracker.TotalUpBytes)} ({Format.Rate(_tracker.TotalUpSpeedBps)})\n" +
                 $"↓ {Format.Bytes(_tracker.TotalDownBytes)} ({Format.Rate(_tracker.TotalDownSpeedBps)})";
-            if (_tracker.TrackUnmatched || _tracker.DirectUpSpeedBps != 0 || _tracker.DirectDownSpeedBps != 0)
+            if ((_tracker.TrackUnmatched && !_tracker.IsWinDivertSession) ||
+                _tracker.DirectUpSpeedBps != 0 || _tracker.DirectDownSpeedBps != 0)
             {
                 tip += "\n" + TF("Direct: ↑ {0} · ↓ {1}", "直连：↑ {0} · ↓ {1}",
                     Format.Rate(_tracker.DirectUpSpeedBps), Format.Rate(_tracker.DirectDownSpeedBps));
@@ -959,7 +992,7 @@ public sealed partial class ConnectionsPage : Page
             ToolTipService.SetToolTip(_telemetryText, T("Process mode is not active", "进程模式未启动"));
         }
 
-        _closeAllBtn.IsEnabled = _tracker.IsProcessModeActive && active.Any(c => c.CanClose);
+        _closeAllBtn.IsEnabled = _tracker.IsProcessModeActive && active.Any(ConnectionTrackerService.IsClosableConnection);
         _clearClosedBtn.IsEnabled = closed.Count > 0;
         if (_pauseBtnPausedState != _tracker.IsPaused)
         {
@@ -993,7 +1026,7 @@ public sealed partial class ConnectionsPage : Page
             text.FontFamily = console;
             text.VerticalAlignment = VerticalAlignment.Center;
             var removeBtn = IconButton(Icons.CloseWindow, T("Remove temporary rule", "移除临时规则"),
-                () => _tracker.RemoveHotRule(entry), iconSize: 10);
+                () => ChangePendingRules(() => _tracker.RemoveHotRule(entry)), iconSize: 10);
             removeBtn.Padding = new Thickness(4, 2, 4, 2);
             removeBtn.MinWidth = 0;
             removeBtn.MinHeight = 0;
@@ -1034,7 +1067,7 @@ public sealed partial class ConnectionsPage : Page
             }
             else
             {
-                var saveBtn = AsyncButton(primaryLabel, () => HotRulePersistence.SavePrimaryAsync(mode), accent: true, glyph: Icons.Save);
+                var saveBtn = AsyncButton(primaryLabel, () => RunHotRuleSaveAsync(() => HotRulePersistence.SavePrimaryAsync(mode)), accent: true, glyph: Icons.Save);
                 saveBtn.Padding = CompactButtonPadding;
                 if (kind == HotRulePersistence.ModeSaveKind.LegacyTxt)
                 {
@@ -1049,9 +1082,15 @@ public sealed partial class ConnectionsPage : Page
         _hotRuleSummary.Text = summaryText;
         ToolTipService.SetToolTip(_hotRuleSummary, summaryText);
 
-        var discardBtn = Button(T("Discard", "放弃"), () => _tracker.DiscardHotRules(), glyph: Icons.Delete);
+        var discardBtn = Button(T("Discard", "放弃"), () => ChangePendingRules(_tracker.DiscardHotRules), glyph: Icons.Delete);
         discardBtn.Padding = CompactButtonPadding;
         _hotRuleSaveHost.Children.Add(discardBtn);
+    }
+
+    private void ChangePendingRules(Action change)
+    {
+        try { change(); }
+        catch (Exception e) { ShowFeedback(e.Message, InfoBarSeverity.Error); }
     }
 
     private async Task RunHotRuleSaveAsync(Func<Task> saveAction)
@@ -1106,7 +1145,7 @@ public sealed partial class ConnectionsPage : Page
 
         var filtered = ConnectionTrackerService.FilterConnections(source, _connSearchBox.Text, protocol, routeFilter);
         var target = SortConnections(filtered).ToArray();
-        var selectedId = _selectedConn?.Id;
+        var selected = _selectedConn;
         _suppressSelectionChanged = true;
         try
         {
@@ -1120,9 +1159,9 @@ public sealed partial class ConnectionsPage : Page
             for (var i = common; i < target.Length; i++)
                 _connRows.Add(new ConnectionRowVm(target[i]));
 
-            if (selectedId is { } id)
+            if (selected != null)
             {
-                var match = _connRows.FirstOrDefault(r => r.Id == id);
+                var match = _connRows.FirstOrDefault(r => r.Id == selected.Id && r.Snapshot.SessionId == selected.SessionId);
                 if (match != null)
                 {
                     if (!ReferenceEquals(_connList.SelectedItem, match))
@@ -1292,9 +1331,44 @@ public sealed partial class ConnectionsPage : Page
 
     private void CloseAllActiveConnections()
     {
-        _tracker.CloseAllConnections();
-        CollapseInspector();
-        RefreshConnections();
+        try
+        {
+            _tracker.CloseAllConnections();
+            CollapseInspector();
+            RefreshConnections();
+        }
+        catch (Exception e)
+        {
+            _showingRegexError = false;
+            ShowFeedback(e.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private void ClearClosedConnections()
+    {
+        try
+        {
+            _tracker.ClearClosedConnections();
+        }
+        catch (Exception e)
+        {
+            _showingRegexError = false;
+            ShowFeedback(e.Message, InfoBarSeverity.Error);
+        }
+    }
+
+    private void CloseSingleConnection(ProcessConnectionSnapshot connection, bool refreshInspector)
+    {
+        try
+        {
+            if (_tracker.CloseConnection(connection.Id, connection.SessionId) && refreshInspector)
+                RenderInspector();
+        }
+        catch (Exception e)
+        {
+            _showingRegexError = false;
+            ShowFeedback(e.Message, InfoBarSeverity.Error);
+        }
     }
 
     private async Task ExportLogsAsync()
@@ -1349,16 +1423,23 @@ public sealed partial class ConnectionsPage : Page
         if (_selectedConn == null)
             return;
 
-        var latest = _tracker.ActiveConnections.FirstOrDefault(c => c.Id == _selectedConn.Id)
-            ?? _tracker.ClosedConnections.FirstOrDefault(c => c.Id == _selectedConn.Id);
+        bool Matches(ProcessConnectionSnapshot c) => c.Id == _selectedConn.Id && c.SessionId == _selectedConn.SessionId;
+        var latest = _tracker.ActiveConnections.FirstOrDefault(Matches)
+            ?? _tracker.ClosedConnections.FirstOrDefault(Matches);
         if (latest == null)
+        {
+            if (_inspectorCloseBtn != null)
+                _inspectorCloseBtn.Visibility = Visibility.Collapsed;
             return;
+        }
 
         _selectedConn = latest;
         if (_inspectorStateVal != null)
             _inspectorStateVal.Text = FormatConnectionState(latest);
         if (_inspectorTrafficVal != null)
-            _inspectorTrafficVal.Text = $"↑ {Format.Bytes(latest.UpBytes)} · ↓ {Format.Bytes(latest.DownBytes)}";
+            _inspectorTrafficVal.Text = !latest.TrafficAvailable
+                ? "-"
+                : $"↑ {Format.Bytes(latest.UpBytes)} · ↓ {Format.Bytes(latest.DownBytes)}";
         if (_inspectorDurationVal != null)
             _inspectorDurationVal.Text = Format.Elapsed(latest.Duration);
         if (_inspectorCloseReasonVal != null && _inspectorCloseReasonContainer != null)
@@ -1369,7 +1450,7 @@ public sealed partial class ConnectionsPage : Page
                 : Visibility.Visible;
         }
         if (_inspectorCloseBtn != null)
-            _inspectorCloseBtn.Visibility = latest.CanClose ? Visibility.Visible : Visibility.Collapsed;
+            _inspectorCloseBtn.Visibility = ConnectionTrackerService.IsClosableConnection(latest) ? Visibility.Visible : Visibility.Collapsed;
     }
 
     private void RenderInspector()
@@ -1391,14 +1472,16 @@ public sealed partial class ConnectionsPage : Page
                 AddInspectorField(T("Local port", "本地端口"), conn.LocalPort.ToString());
             AddInspectorField(T("Mode", "模式"), ConnectionRowVm.FormatModeDisplay(conn));
             AddInspectorField(T("Forwarding route", "转发线路"), ConnectionRowVm.FormatRouteDisplay(conn));
-            AddInspectorField(T("Rule", "命中规则"), conn.IsEtwDirect
+            AddInspectorField(T("Rule", "命中规则"), string.Equals(conn.RuleSource, "ETW.Direct", StringComparison.OrdinalIgnoreCase)
                 ? T("Direct (ETW)", "直连 (ETW)")
                 : string.IsNullOrEmpty(conn.MatchedRule)
                     ? conn.RuleSource
                     : string.IsNullOrEmpty(conn.RuleSource)
                         ? conn.MatchedRule
                         : $"{conn.MatchedRule} ({conn.RuleSource})");
-            _inspectorTrafficVal = AddInspectorField(T("Traffic", "流量"), $"↑ {Format.Bytes(conn.UpBytes)} · ↓ {Format.Bytes(conn.DownBytes)}");
+            _inspectorTrafficVal = AddInspectorField(T("Traffic", "流量"), !conn.TrafficAvailable
+                ? "-"
+                : $"↑ {Format.Bytes(conn.UpBytes)} · ↓ {Format.Bytes(conn.DownBytes)}");
             _inspectorDurationVal = AddInspectorField(T("Duration", "持续时长"), Format.Elapsed(conn.Duration));
 
             (_inspectorCloseReasonContainer, _inspectorCloseReasonVal) = CreateInspectorFieldContainer(T("Close reason", "结束原因"), conn.CloseReason);
@@ -1406,7 +1489,7 @@ public sealed partial class ConnectionsPage : Page
                 _inspectorCloseReasonContainer.Visibility = Visibility.Collapsed;
             _inspectorFields.Children.Add(_inspectorCloseReasonContainer);
 
-            _inspectorCloseBtn = PopulateQuickRuleButtons(conn.RemoteIp, conn.ProcessName, conn.Id, conn.CanClose, conn.Protocol,
+            _inspectorCloseBtn = PopulateQuickRuleButtons(conn.RemoteIp, conn.ProcessName, conn, conn.Protocol,
                 $"{conn.ProcessName}({conn.Pid}) {conn.Protocol} {conn.Endpoint} [{(conn.IsEtwDirect ? T("Direct", "直连") : conn.MatchedRule)}]");
             _inspectorCard.Visibility = Visibility.Visible;
             _inspectorScroll.ChangeView(null, 0, null, disableAnimation: true);
@@ -1428,15 +1511,16 @@ public sealed partial class ConnectionsPage : Page
             AddInspectorField(T("Mode", "模式"), ConnectionRowVm.FormatModeDisplay(ev));
             AddInspectorField(T("Forwarding route", "转发线路"), ConnectionRowVm.FormatRouteDisplay(ev));
             AddInspectorField(T("Matched rule", "命中规则"), string.IsNullOrEmpty(ev.MatchedRule) ? ev.RuleSource : $"{ev.MatchedRule} ({ev.RuleSource})");
-            if (ev.UpBytes > 0 || ev.DownBytes > 0)
+            if (!(_tracker.IsWinDivertSession && ev.IsDirect) && (ev.UpBytes > 0 || ev.DownBytes > 0))
                 AddInspectorField(T("Traffic", "流量"), $"↑ {Format.Bytes(ev.UpBytes)} · ↓ {Format.Bytes(ev.DownBytes)}");
             if (ev.DurationMs > 0)
                 AddInspectorField(T("Duration", "耗时"), Format.Elapsed(TimeSpan.FromMilliseconds(ev.DurationMs)));
             if (!string.IsNullOrEmpty(ev.Detail))
                 AddInspectorField(T("Detail", "详情"), ev.Detail);
 
-            var isStillActive = ev.ConnectionId != 0 && _tracker.ActiveConnections.Any(a => a.Id == ev.ConnectionId && a.CanClose);
-            PopulateQuickRuleButtons(ev.RemoteIp, ev.ProcessName, ev.ConnectionId, isStillActive, ev.Protocol, ev.FormatLogLine());
+            var connection = _tracker.ActiveConnections.FirstOrDefault(a =>
+                a.Id == ev.ConnectionId && a.SessionId == ev.SessionId);
+            PopulateQuickRuleButtons(ev.RemoteIp, ev.ProcessName, connection, ev.Protocol, ev.FormatLogLine());
             _inspectorCard.Visibility = Visibility.Visible;
             _inspectorScroll.ChangeView(null, 0, null, disableAnimation: true);
             return;
@@ -1472,7 +1556,7 @@ public sealed partial class ConnectionsPage : Page
         return (new StackPanel { Spacing = 2, Children = { title, val } }, val);
     }
 
-    private Button? PopulateQuickRuleButtons(string remoteIp, string processName, ulong connectionId, bool canClose, string protocol, string copyPayload)
+    private Button? PopulateQuickRuleButtons(string remoteIp, string processName, ProcessConnectionSnapshot? connection, string protocol, string copyPayload)
     {
         _inspectorActions.Children.Add(Caption(T("Quick rules & actions", "快速规则与操作")));
 
@@ -1508,13 +1592,10 @@ public sealed partial class ConnectionsPage : Page
         }
 
         Button? closeBtn = null;
-        if (canClose && connectionId != 0)
+        if (connection != null && ConnectionTrackerService.IsClosableConnection(connection))
         {
-            closeBtn = Button(protocol == "UDP" ? T("Close shared UDP relay", "断开共享 UDP 中继") : T("Close connection", "断开此连接"), () =>
-            {
-                _tracker.CloseConnection(connectionId);
-                RenderInspector();
-            }, glyph: Icons.CloseWindow);
+            closeBtn = Button(protocol == "UDP" ? T("Close shared UDP relay", "断开共享 UDP 中继") : T("Close connection", "断开此连接"),
+                () => CloseSingleConnection(connection, refreshInspector: true), glyph: Icons.CloseWindow);
             closeBtn.HorizontalAlignment = HorizontalAlignment.Stretch;
             _inspectorActions.Children.Add(closeBtn);
         }
@@ -1577,11 +1658,11 @@ public sealed partial class ConnectionsPage : Page
         menu.Items.Clear();
         AddRuleMenuItems(menu, conn.RemoteIp, conn.ProcessName);
 
-        if (conn.CanClose)
+        if (ConnectionTrackerService.IsClosableConnection(conn))
         {
             menu.Items.Add(new MenuFlyoutSeparator());
             menu.Items.Add(Ui.MenuItem(conn.Protocol == "UDP" ? T("Close shared UDP relay", "断开共享 UDP 中继") : T("Close connection", "断开连接"), Icons.CloseWindow,
-                () => _tracker.CloseConnection(conn.Id), destructive: true));
+                () => CloseSingleConnection(conn, refreshInspector: false), destructive: true));
         }
 
         menu.Items.Add(new MenuFlyoutSeparator());
@@ -1600,6 +1681,8 @@ public sealed partial class ConnectionsPage : Page
 
     private void AddRuleMenuItems(MenuFlyout menu, string remoteIp, string processName)
     {
+        if (!_tracker.CanEditHotRules)
+            return;
         if (!string.IsNullOrWhiteSpace(remoteIp) && RouteUtils.TryNormalizeIpOrCidr(remoteIp, out var singleCidr))
         {
             menu.Items.Add(Ui.MenuItem(TF("Bypass IP ({0})", "绕过 IP ({0})", singleCidr), Icons.Shield,

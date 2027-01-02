@@ -122,6 +122,7 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
             case nameof(Session.ActiveScene):
                 RefreshCards();
                 break;
+            case nameof(Session.ProtectionNotice):
             case nameof(Session.ErrorMessage):
                 UpdateAlerts();
                 break;
@@ -191,9 +192,11 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
     private void UpdateAlerts()
     {
-        Alerts.Visibility = HasText(Session.ErrorMessage) || HasText(Tray.HotkeyConflicts) ? Visibility.Visible : Visibility.Collapsed;
+        Alerts.Visibility = HasText(Session.ErrorMessage) || HasText(Session.ProtectionNotice) || HasText(Tray.HotkeyConflicts)
+            ? Visibility.Visible : Visibility.Collapsed;
         var (scene, node) = GetErrorEditTarget();
-        ErrorActionButton.Content = i18N.Translate(node != null ? "Edit node" : scene != null ? "Edit scene" : "Open logs");
+        ErrorActionButton.Content = Session.DriverSettingsNeeded ? Ui.T("Driver settings", "驱动设置") :
+            i18N.Translate(node != null ? "Edit node" : scene != null ? "Edit scene" : "Open logs");
     }
 
     private (Scene? Scene, Server? Node) GetErrorEditTarget()
@@ -221,6 +224,12 @@ public sealed partial class ScenesPage : Page, INotifyPropertyChanged
 
     private async void ErrorAction_Click(object sender, RoutedEventArgs e)
     {
+        if (Session.DriverSettingsNeeded)
+        {
+            App.MainWindow?.Navigate("Settings", "network");
+            return;
+        }
+
         var (scene, node) = GetErrorEditTarget();
         if (node != null)
         {

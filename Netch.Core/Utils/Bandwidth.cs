@@ -59,6 +59,26 @@ public static class Bandwidth
                 ? new IModeController[] { single }
                 : Array.Empty<IModeController>();
 
+        if (activeControllers.OfType<WinDivertController>().FirstOrDefault() is { } helper)
+        {
+            // Only the helper can separate proxied bytes from direct or re-injected traffic.
+            WinDivertTraffic? last = null;
+            while (Current() && MainController.WinDivert == helper)
+            {
+                var sample = helper.Traffic;
+                if (sample != last)
+                {
+                    if (sample != null)
+                        AppEvents.ReportBandwidth(sample.Download + sample.Upload, sample.Download, sample.Upload);
+                    if (last == null || sample == null)
+                        AppEvents.SetBandwidthAvailable(sample != null);
+                    last = sample;
+                }
+                await Task.Delay(250);
+            }
+            return;
+        }
+
         // Process mode: the redirector already counts every forwarded byte.
         // Avoid a system-wide kernel network trace, which raises an event for
         // every packet on the machine and costs CPU while gaming.

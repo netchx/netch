@@ -84,6 +84,17 @@ public class EnvironmentCheckerTests
             return LoadableLibraries.Contains(libraryName);
         }
 
+        public bool Elevated { get; set; } = true;
+        public bool WDSocksRunning { get; set; }
+        public bool OwnsActiveWinDivert { get; set; }
+        public bool IsReusableWinDivert { get; set; }
+        public bool PortFree { get; set; } = true;
+        public string? InvalidFile { get; set; }
+        public HashSet<string> Active { get; } = new(StringComparer.OrdinalIgnoreCase);
+        public bool IsElevated() => Elevated;
+        public bool IsWDSocksRunning() => WDSocksRunning;
+        public bool IsTcpPortFree(ushort port) => PortFree;
+        public bool IsWinDivertFileValid(string path) => Path.GetFileName(path) != InvalidFile;
         public bool IsDriverInstalled(string serviceName) => InstalledDrivers.Contains(serviceName);
         public bool? IsNpcapWinPcapCompatible() => NpcapWinPcapCompatible;
         public bool HasX64Library(string path) => X64Libraries.Contains(path);
@@ -96,7 +107,7 @@ public class EnvironmentCheckerTests
         public bool? IsServiceRunning(string serviceName)
         {
             IsServiceRunningCallCount++;
-            return string.Equals(serviceName, "BFE", StringComparison.OrdinalIgnoreCase) ? BfeRunning : null;
+            return string.Equals(serviceName, "BFE", StringComparison.OrdinalIgnoreCase) ? BfeRunning : Active.Contains(serviceName);
         }
 
         public void ResetCallCounts()
@@ -489,5 +500,184 @@ public class EnvironmentCheckerTests
         var webBridgeIssues = EnvironmentChecker.GetIssuesForBuiltInCore(customServer, [new WebProxyMode()], baseDir, probe);
         Assert.AreEqual(1, webBridgeIssues.Count);
         Assert.Contains("bin\\mihomo.exe", webBridgeIssues[0].Detail);
+    }
+
+    [TestMethod]
+    public void WinDivertAndNfCheckOnlyTheirOwnComponents()
+    {
+        const string root = @"D:\Netch";
+        var mode = new Redirector();
+        var probe = new FakeEnvironmentProbe();
+        var files = new[] { "WDSocks.exe", "WinDivert.dll", "WinDivert64.sys" };
+        foreach (var file in files)
+            probe.ExistingFiles.Add(Path.Combine(root, "bin", file));
+        IReadOnlyList<DependencyIssue> Issues() => EnvironmentChecker.GetIssuesForModes([mode], root, probe);
+
+        Global.Settings.Redirector.Driver = ProcessDriver.WinDivert;
+        var helper = Path.Combine(root, WinDivertMatcher.Library);
+        StringAssert.Contains(Issues().Single().Detail, "RouteHelper.bin");
+        probe.ExistingFiles.Add(helper);
+        probe.X64Libraries.Add(helper);
+        probe.NativeExports[helper] = new HashSet<string> { "nr_create" };
+        StringAssert.Contains(Issues().Single().Detail, "RouteHelper.bin");
+        probe.NativeExports[helper] = WinDivertMatcher.Exports.ToHashSet();
+        Assert.IsEmpty(Issues());
+        Assert.IsEmpty(EnvironmentChecker.Inspect(root, probe).MissingProcessFiles);
+        foreach (var file in files)
+        {
+            probe.InvalidFile = file;
+            StringAssert.Contains(Issues().Single().Detail, file);
+            probe.InvalidFile = null;
+            var path = Path.Combine(root, "bin", file);
+            probe.ExistingFiles.Remove(path);
+            StringAssert.Contains(Issues().Single().Detail, file);
+            probe.ExistingFiles.Add(path);
+        }
+        Assert.IsEmpty(probe.LoadedLibraryQueries.Where(p => p.Contains("WinDivert")));
+        probe.PortFree = probe.Elevated = false;
+        probe.BfeRunning = false;
+        Assert.HasCount(3, Issues());
+        Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new WebProxyMode()], root, probe));
+
+        probe = CreateHealthyProbe(root);
+        Global.Settings.Redirector.Driver = ProcessDriver.NF;
+        Assert.IsEmpty(Issues());
+        probe.WDSocksRunning = true;
+        Assert.AreEqual("filter_conflict", Issues().Single().Code);
+        probe.WDSocksRunning = false;
+        probe.Active.Add("WinDivert");
+        Assert.AreEqual("filter_conflict", Issues().Single().Code);
+    }
+
+    [TestMethod]
+    public void MaintenanceDistinguishesMissingAndInvalidComponentsWithoutLoadingTheDriver()
+    {
+        var root = Directory.CreateTempSubdirectory("netch-driver-report-");
+        try
+        {
+            var bin = root.CreateSubdirectory("bin");
+            File.WriteAllBytes(Path.Combine(bin.FullName, "RouteHelper.bin"), [0x4D, 0x5A]);
+            File.WriteAllText(Path.Combine(bin.FullName, "WDSocks.exe"), "foreign");
+            var result = EnvironmentChecker.InspectWinDivertComponents(root.FullName).ToArray();
+            Assert.HasCount(4, result);
+            CollectionAssert.AreEquivalent(new[] { "WinDivert.dll", "WinDivert64.sys" },
+                result.Where(f => !f.Exists).Select(f => Path.GetFileName(f.RelativePath)).ToArray());
+            CollectionAssert.AreEquivalent(new[] { "WDSocks.exe", "RouteHelper.bin" },
+                result.Where(f => f.Exists && !f.Valid).Select(f => Path.GetFileName(f.RelativePath)).ToArray());
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public void EmbeddedWinDivertManifestRejectsForeignFilesWithoutExecutingThem()
+    {
+        var root = Directory.CreateTempSubdirectory("netch-driver-files-");
+        try
+        {
+            var pins = System.Text.Json.JsonSerializer.Deserialize(EmbedUtils.GetEmbedText("Netch.WDSocks"),
+                CoreJson.Default.DictionaryStringString);
+            Assert.IsNotNull(pins);
+            foreach (var name in new[] { "WDSocks.exe", "WinDivert.dll", "WinDivert64.sys" })
+            {
+                Assert.AreEqual(32, Convert.FromHexString(pins[name]).Length);
+                var file = Path.Combine(root.FullName, name);
+                File.Copy(Path.Combine(Environment.SystemDirectory, "kernel32.dll"), file);
+                Assert.IsFalse(DefaultEnvironmentProbe.Instance.IsWinDivertFileValid(file));
+            }
+        }
+        finally { root.Delete(true); }
+    }
+
+    [TestMethod]
+    public void ReusableWinDivertDoesNotOverrideNfOrExternalFilterConflicts()
+    {
+        var probe = new FakeEnvironmentProbe { IsReusableWinDivert = true };
+        probe.InstalledDrivers.Add("WinDivert");
+        foreach (var conflict in new[] { "netfilter2", "WinDivert14", "PortmasterKext" })
+        {
+            probe.Active.Add(conflict);
+            StringAssert.Contains(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe), conflict);
+            probe.Active.Clear();
+            Assert.IsNull(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe));
+        }
+        probe.IsReusableWinDivert = false;
+        StringAssert.Contains(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe), "WinDivert");
+    }
+
+    [TestMethod]
+    public void ConflictsDoNotRemoveOrStopServices()
+    {
+        var probe = new FakeEnvironmentProbe();
+        foreach (var name in new[] { "WinDivert", "WinDivert1.4", "WinDivert14", "PortmasterKext" })
+        {
+            probe.InstalledDrivers.Add(name);
+            if (name != "WinDivert")
+                Assert.IsNull(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe));
+            probe.Active.Add(name);
+            StringAssert.Contains(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe), name);
+            probe.Active.Remove(name);
+            Assert.IsTrue(probe.InstalledDrivers.Remove(name));
+        }
+        probe.InstalledDrivers.Add("netfilter2");
+        Assert.IsNull(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe));
+        probe.Active.Add("netfilter2");
+        StringAssert.Contains(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe), "netfilter2");
+        Assert.IsTrue(probe.Active.Contains("netfilter2"));
+        Assert.IsNull(EnvironmentChecker.DriverConflict(ProcessDriver.NF, probe));
+        probe.WDSocksRunning = true;
+        StringAssert.Contains(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe), "WDSocks");
+    }
+
+    [TestMethod]
+    public void OwnSceneIsNotAForeignDriverButAnUnrelatedHelperAlwaysBlocks()
+    {
+        var probe = new FakeEnvironmentProbe { OwnsActiveWinDivert = true };
+        probe.InstalledDrivers.Add("WinDivert");
+        probe.Active.Add("WinDivert");
+        Assert.IsNull(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe));
+        Assert.IsNotNull(EnvironmentChecker.DriverConflict(ProcessDriver.NF, probe));
+        probe.WDSocksRunning = true;
+        Assert.IsNotNull(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe));
+        probe.WDSocksRunning = probe.OwnsActiveWinDivert = false;
+        Assert.IsNotNull(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe));
+        probe.Active.Clear();
+        probe.IsReusableWinDivert = true;
+        Assert.IsNull(EnvironmentChecker.DriverConflict(ProcessDriver.WinDivert, probe));
+    }
+
+    [TestMethod]
+    public void ProcessUpdateRejectsIncompleteOrMismatchedComponentsBeforeLaunch()
+    {
+        var root = Directory.CreateTempSubdirectory("netch-process-update-");
+        try
+        {
+            var bin = root.CreateSubdirectory("bin").FullName;
+            var licenses = root.CreateSubdirectory("licenses").FullName;
+            EnvironmentChecker.CheckProcessUpdate(root.FullName);
+            var exe = Path.Combine(bin, "WDSocks.exe");
+            File.WriteAllText(exe, "candidate");
+            Assert.ThrowsExactly<InvalidDataException>(() => EnvironmentChecker.CheckProcessUpdate(root.FullName));
+            var pins = new Dictionary<string,string>();
+            foreach (var name in new[] { "WDSocks.exe", "WinDivert.dll", "WinDivert64.sys" })
+            {
+                File.WriteAllText(Path.Combine(bin, name), name);
+                pins[name] = Convert.ToHexString(System.Security.Cryptography.SHA256.HashData(File.ReadAllBytes(Path.Combine(bin, name))));
+            }
+            File.WriteAllText(Path.Combine(licenses, "WDSocks.json"), System.Text.Json.JsonSerializer.Serialize(pins));
+            var error = Assert.ThrowsExactly<InvalidDataException>(() => EnvironmentChecker.CheckProcessUpdate(root.FullName));
+            StringAssert.Contains(error.Message, "RouteHelper.bin");
+            var helper = Path.Combine(Global.NetchDir, WinDivertMatcher.Library);
+            if (File.Exists(helper))
+            {
+                File.Copy(helper, Path.Combine(bin, "RouteHelper.bin"));
+                EnvironmentChecker.CheckProcessUpdate(root.FullName);
+            }
+            File.AppendAllText(exe, "different");
+            error = Assert.ThrowsExactly<InvalidDataException>(() => EnvironmentChecker.CheckProcessUpdate(root.FullName));
+            StringAssert.Contains(error.Message, "WDSocks.exe");
+            File.Delete(exe);
+            Assert.ThrowsExactly<InvalidDataException>(() => EnvironmentChecker.CheckProcessUpdate(root.FullName));
+        }
+        finally { root.Delete(true); }
     }
 }

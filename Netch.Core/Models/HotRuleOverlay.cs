@@ -54,6 +54,23 @@ public sealed class HotRuleOverlay
         }
     }
 
+    // The native rule transaction must succeed before the UI or save path sees an edit.
+    internal bool TryUpdate(Func<HotRuleOverlay, bool> change, Action<HotRuleOverlay> apply)
+    {
+        lock (_sync)
+        {
+            var proposed = new HotRuleOverlay();
+            proposed._entries.AddRange(_entries);
+            if (!change(proposed))
+                return false;
+            apply(proposed);
+            _entries.Clear();
+            _entries.AddRange(proposed._entries);
+        }
+        Changed?.Invoke();
+        return true;
+    }
+
     public bool Add(HotRuleKind kind, string pattern, string displayLabel = "")
     {
         if (string.IsNullOrEmpty(pattern))
@@ -111,16 +128,16 @@ public sealed class HotRuleOverlay
         return hadAny;
     }
 
-    public (List<string> Handle, List<string> Bypass, List<string> HandleIPs, List<string> BypassIPs) BuildEffectiveRules(Redirector baseMode)
+    public (List<string> Handle, List<string> Bypass, List<string> HandleIPs, List<string> BypassIPs) BuildEffectiveRules(Redirector baseMode) =>
+        BuildEffectiveRules(baseMode, Entries);
+
+    internal static (List<string> Handle, List<string> Bypass, List<string> HandleIPs, List<string> BypassIPs)
+        BuildEffectiveRules(Redirector baseMode, IReadOnlyList<HotRuleEntry> snapshot)
     {
         var handle = new List<string>(baseMode.Handle);
         var bypass = new List<string>(baseMode.Bypass);
         var handleIps = new List<string>(baseMode.HandleIPs);
         var bypassIps = new List<string>(baseMode.BypassIPs);
-
-        HotRuleEntry[] snapshot;
-        lock (_sync)
-            snapshot = _entries.ToArray();
 
         foreach (var entry in snapshot)
         {

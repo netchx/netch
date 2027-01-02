@@ -42,34 +42,31 @@ public class NFController : IModeController
         if (mode is not Redirector processMode)
             throw new InvalidOperationException();
 
-        var defaults = Global.Settings.Redirector;
+        if (Global.Settings.Redirector.Driver != ProcessDriver.NF)
+            throw new MessageException(i18N.Translate("Select NF in Settings → Network to use process mode."));
+        if (WinDivertController.RecoveryPending)
+            throw new MessageException(i18N.Translate("Waiting for WinDivert cleanup. Close the target application before retrying."));
+        if (EnvironmentChecker.DriverConflict(ProcessDriver.NF, DefaultEnvironmentProbe.Instance) is { } reason)
+            throw new MessageException(reason);
 
+        var filter = ProcessFilter.Resolve(processMode, Global.Settings.Redirector, _plan);
         CheckDriver();
 
         Dial(NameList.AIO_FILTERLOOPBACK, processMode.FilterLoopback);
         Dial(NameList.AIO_FILTERINTRANET, processMode.FilterIntranet);
-        Dial(NameList.AIO_FILTERPARENT, processMode.FilterParent ?? defaults.FilterParent);
-        Dial(NameList.AIO_FILTERICMP, processMode.FilterICMP ?? defaults.FilterICMP);
-        if (processMode.FilterICMP ?? defaults.FilterICMP)
-            Dial(NameList.AIO_ICMPING, (processMode.FilterICMP != null ? processMode.ICMPDelay ?? 10 : defaults.ICMPDelay).ToString());
+        Dial(NameList.AIO_FILTERPARENT, filter.Parent);
+        Dial(NameList.AIO_FILTERICMP, filter.Icmp);
+        if (filter.Icmp)
+            Dial(NameList.AIO_ICMPING, filter.IcmpDelay.ToString());
 
-        Dial(NameList.AIO_FILTERTCP, processMode.FilterTCP ?? defaults.FilterTCP);
-        Dial(NameList.AIO_FILTERUDP, processMode.FilterUDP ?? defaults.FilterUDP);
-
-        // DNS
-        Dial(NameList.AIO_FILTERDNS, processMode.FilterDNS ?? defaults.FilterDNS);
-        Dial(NameList.AIO_DNSONLY, processMode.HandleOnlyDNS ?? defaults.HandleOnlyDNS);
-        Dial(NameList.AIO_DNSPROX, (processMode.DNSProxy ?? defaults.DNSProxy) && _plan is not { DnsRoute: 0 });
-        if (processMode.FilterDNS ?? defaults.FilterDNS)
+        Dial(NameList.AIO_FILTERTCP, filter.Tcp);
+        Dial(NameList.AIO_FILTERUDP, filter.Udp);
+        Dial(NameList.AIO_FILTERDNS, filter.Dns);
+        Dial(NameList.AIO_DNSONLY, filter.DnsOnly);
+        Dial(NameList.AIO_DNSPROX, filter.DnsProxy);
+        if (filter.Dns)
         {
-            var dnsStr = processMode.FilterDNS != null ? processMode.DNSHost : defaults.DNSHost;
-
-            dnsStr = dnsStr.ValueOrDefault() ?? $"{Constants.DefaultPrimaryDNS}:53";
-
-            var dns = IPEndPoint.Parse(dnsStr);
-            if (dns.Port == 0)
-                dns.Port = 53;
-
+            var dns = filter.DnsEndpoint();
             Dial(NameList.AIO_DNSHOST, dns.Address.ToString());
             Dial(NameList.AIO_DNSPORT, dns.Port.ToString());
         }
@@ -105,12 +102,13 @@ public class NFController : IModeController
 
     public void HotReloadRules(HotRuleOverlay overlay)
     {
+        var edits = overlay.Entries;
         lock (RuleSync)
         {
             var mode = CurrentMode ?? throw new InvalidOperationException("No process mode is loaded.");
-            var (handle, bypass, handleIps, bypassIps) = overlay.BuildEffectiveRules(mode);
+            var (handle, bypass, handleIps, bypassIps) = HotRuleOverlay.BuildEffectiveRules(mode, edits);
             var groups = _plan == null ? null :
-                BuildGroups(_plan, handle, _savedRouteRules.Entries.Concat(overlay.Entries));
+                BuildGroups(_plan, handle, _savedRouteRules.Entries.Concat(edits));
             DialRuleSnapshot(handle, bypass, handleIps, bypassIps, groups);
         }
     }
@@ -181,11 +179,42 @@ public class NFController : IModeController
     private static bool CheckCppRegex(string rule) =>
         Dial(NameList.AIO_ADDNAME, rule.StartsWith('!') ? rule[1..] : rule);
 
+    public static void ValidateProcessRules(IEnumerable<string> rules)
+    {
+        try
+        {
+            if (!CheckRules(rules, out var invalid))
+                throw new InvalidDataException(GenerateInvalidRulesMessage(invalid));
+        }
+        catch (Exception e) when (e is DllNotFoundException or EntryPointNotFoundException or BadImageFormatException)
+        {
+            throw RuleApiUnavailable();
+        }
+    }
+
+    private static MessageException RuleApiUnavailable() =>
+        new(i18N.Translate("NF rule validation requires matching Redirector.bin and nfapi.dll files."));
+
+    private static void BeginRuleBatch()
+    {
+        // A legacy DLL without staging would otherwise edit live rules during validation.
+        if (!Dial(NameList.AIO_BEGINRULES, string.Empty))
+            throw RuleApiUnavailable();
+    }
+
+    private static void DiscardRuleBatch()
+    {
+        // A new batch replaces the staged rules. Committing an empty append leaves live rules intact.
+        BeginRuleBatch();
+        if (!Dial(NameList.AIO_COMMITRULES, string.Empty))
+            throw RuleApiUnavailable();
+    }
+
     public static bool CheckRules(IEnumerable<string> rules, out IEnumerable<string> results)
     {
         lock (RuleSync)
         {
-            Dial(NameList.AIO_BEGINRULES, string.Empty);
+            BeginRuleBatch();
             try
             {
                 var invalid = rules.Where(r => !CheckCppRegex(r)).ToList();
@@ -194,9 +223,7 @@ public class NFController : IModeController
             }
             finally
             {
-                // Reset staged batch and commit empty append so live rules remain untouched and staging exits cleanly.
-                Dial(NameList.AIO_BEGINRULES, string.Empty);
-                Dial(NameList.AIO_COMMITRULES, string.Empty);
+                DiscardRuleBatch();
             }
         }
     }
@@ -269,11 +296,11 @@ public class NFController : IModeController
         var invalidProcess = new List<string>();
         var invalidIps = new List<string>();
 
-        Dial(NameList.AIO_BEGINRULES, string.Empty);
+        BeginRuleBatch();
         try
         {
-            Dial(NameList.AIO_CLRNAME, string.Empty);
-            Dial(NameList.AIO_CLRIP, string.Empty);
+            if (!Dial(NameList.AIO_CLRNAME, string.Empty) || !Dial(NameList.AIO_CLRIP, string.Empty))
+                throw RuleApiUnavailable();
 
             foreach (var s in bypass)
             {
@@ -325,8 +352,7 @@ public class NFController : IModeController
         }
         catch
         {
-            Dial(NameList.AIO_BEGINRULES, string.Empty);
-            Dial(NameList.AIO_COMMITRULES, string.Empty);
+            DiscardRuleBatch();
             throw;
         }
     }

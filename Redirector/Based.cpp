@@ -1,4 +1,5 @@
 #include "Based.h"
+#include "ProcessRules.h"
 
 atomic<bool> filterLoopback{ false };
 atomic<bool> filterIntranet{ false };
@@ -84,7 +85,7 @@ namespace
 		try
 		{
 			// Windows paths are case-insensitive; so are the rules.
-			entry.regex = wregex(value, regex_constants::ECMAScript | regex_constants::icase | regex_constants::optimize);
+			entry.regex = ProcessRules::Compile(value);
 			entry.patternUtf8 = WidePatternToUtf8(value);
 		}
 		catch (const regex_error&)

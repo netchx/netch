@@ -68,22 +68,22 @@ internal static class HotRulePersistence
         _ => mode.FullName
     };
 
-    public static Task SavePrimaryAsync(Redirector mode) => Classify(mode) switch
+    public static Task SavePrimaryAsync(Redirector mode) => ConnectionTrackerService.Instance.SaveHotRulesAsync(() => Classify(mode) switch
     {
         ModeSaveKind.CustomJson => OverwriteModeAsync(mode),
         ModeSaveKind.BuiltInJson => SaveAsCustomCopyAsync(mode),
         ModeSaveKind.LegacyTxt => UpgradeTxtToJsonAsync(mode),
         ModeSaveKind.SceneOverlay => SaveToSceneOverlayAsync(mode),
         _ => OverwriteModeAsync(mode)
-    };
+    });
 
-    public static Task SaveSecondaryAsync(Redirector mode) => Classify(mode) switch
+    public static Task SaveSecondaryAsync(Redirector mode) => ConnectionTrackerService.Instance.SaveHotRulesAsync(() => Classify(mode) switch
     {
         ModeSaveKind.CustomJson => SaveAsCustomCopyAsync(mode),
         ModeSaveKind.BuiltInJson => OverwriteModeAsync(mode),
         ModeSaveKind.SceneOverlay => SaveToSceneOverlayAsync(mode),
         _ => UpgradeTxtToJsonAsync(mode)
-    };
+    });
 
     public static Task OverwriteModeAsync(Redirector mode)
     {
@@ -226,14 +226,14 @@ internal static class HotRulePersistence
             target.FullName = existing.FullName;
             target.Remark = new(existing.Remark);
             Directory.CreateDirectory(Path.GetDirectoryName(target.FullName)!);
-            target.WriteFile();
-
             var overlayId = SceneService.GetModeId(target);
             var ids = activeScene.GetEffectiveModeIds().ToList();
             if (!string.Equals(ids.LastOrDefault(), overlayId, StringComparison.OrdinalIgnoreCase))
             {
                 ids.RemoveAll(id => string.Equals(id, overlayId, StringComparison.OrdinalIgnoreCase));
                 ids.Add(overlayId);
+                var backup = File.ReadAllBytes(target.FullName);
+                target.WriteFile();
                 activeScene.SetModeIds(ids);
                 activeScene.HotRuleModeId = overlayId;
                 try
@@ -244,9 +244,14 @@ internal static class HotRulePersistence
                 {
                     activeScene.SetModeIds(previousModeIds);
                     activeScene.HotRuleModeId = previousOverlayId;
+                    var restore = target.FullName + ".tmp";
+                    File.WriteAllBytes(restore, backup);
+                    File.Move(restore, target.FullName, overwrite: true);
                     throw;
                 }
             }
+            else
+                target.WriteFile();
 
             ModeService.Instance.Load(completeSceneDefaults: true);
             var reloadedOverlay = FindReloadedRedirector(overlayId) ?? target;
@@ -276,6 +281,12 @@ internal static class HotRulePersistence
             FilterLoopback = mode.FilterLoopback,
             FilterIntranet = mode.FilterIntranet
         };
+        if (ConnectionTrackerService.Instance.IsWinDivertSession &&
+            mode.HandleIPs.Count > 0 &&
+            ConnectionTrackerService.Instance.PendingHotRules.Entries.Any(e => e.Kind == HotRuleKind.HandleProcess))
+        {
+            overlay.HandleIPs = [.. mode.HandleIPs];
+        }
         ConnectionTrackerService.Instance.PendingHotRules.ApplyToMode(overlay);
 
         Directory.CreateDirectory(Path.GetDirectoryName(overlay.FullName)!);
@@ -409,8 +420,17 @@ internal static class HotRulePersistence
 
                 if (result == ContentDialogResult.Secondary)
                 {
-                    tracker.DiscardHotRules();
-                    return true;
+                    try
+                    {
+                        tracker.DiscardHotRules();
+                        return true;
+                    }
+                    catch (Exception ex)
+                    {
+                        errorBar.Message = ex.Message;
+                        errorBar.IsOpen = true;
+                        continue;
+                    }
                 }
 
                 return false;
@@ -460,8 +480,9 @@ internal static class HotRulePersistence
         string.IsNullOrEmpty(mode.FullName) ||
         MainController.SourceModes.OfType<Redirector>().Count() > 1;
 
+    // SourceModes is the launch snapshot. A second save must build on the first reloaded file.
     private static Redirector ResolveSourceForSingleProcess(Redirector activeMode) =>
-        MainController.SourceModes.OfType<Redirector>().FirstOrDefault(m =>
+        Global.Modes.OfType<Redirector>().FirstOrDefault(m =>
             !string.IsNullOrEmpty(m.FullName) &&
             string.Equals(m.FullName, activeMode.FullName, StringComparison.OrdinalIgnoreCase))
         ?? activeMode;
@@ -481,7 +502,7 @@ internal static class HotRulePersistence
 
         var modes = SceneService.FindModes(scene);
         if (modes.Count > 1 && ModeComposer.ValidateSelection(modes, out _))
-            return ModeComposer.Compose(modes).EffectiveProcessMode ?? fallback;
+            return ModeComposer.Compose(modes, independentProcessRoutes: scene.HasCustomRoutes).EffectiveProcessMode ?? fallback;
 
         return fallback;
     }

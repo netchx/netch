@@ -845,6 +845,106 @@ def run_udp_isolation(routes: list[tuple[str, int, MockSocks5Server, UdpEchoServ
     print(f"[PASS] UDP source isolation on port {shared_port}, {rounds} concurrent rounds each")
 
 
+def run_ipv6_socks(binary: Path) -> None:
+    """Exercise the bundled listener, with no packet capture or external network."""
+    host = "::1"
+    with contextlib.ExitStack() as stack:
+        def bind(kind):
+            sock = stack.enter_context(socket.socket(socket.AF_INET6, kind))
+            sock.settimeout(5)
+            sock.bind((host, 0))
+            return sock
+
+        with bind(socket.SOCK_STREAM) as reservation:
+            port = reservation.getsockname()[1]
+        home = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix="netch-mihomo-ipv6-")))
+        core = MihomoProcess(binary.resolve(), home)
+        core.config_path.write_text(f"""
+ipv6: true
+geo-auto-update: false
+listeners:
+  - name: local
+    type: socks
+    listen: "::1"
+    port: {port}
+    udp: true
+    users:
+      - username: user
+        password: loopback
+    proxy: DIRECT
+rules:
+  - MATCH,REJECT
+""", encoding="utf-8")
+        core.validate()
+        core.start()
+        stack.callback(core.stop)
+        deadline = time.monotonic() + 10
+        while True:
+            core.assert_running()
+            try:
+                with socket.create_connection((host, port), timeout=0.25):
+                    break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    raise
+                time.sleep(0.05)
+
+        def authenticate(control, password):
+            control.sendall(b"\x05\x01\x02")
+            require_equal(recv_exact(control, 2), b"\x05\x02", "SOCKS5 authentication method")
+            control.sendall(b"\x01\x04user" + bytes([len(password)]) + password)
+            return recv_exact(control, 2)
+
+        def ipv6(address, target_port):
+            return b"\x04" + socket.inet_pton(socket.AF_INET6, address) + struct.pack("!H", target_port)
+
+        with socket.create_connection((host, port), timeout=5) as denied:
+            if authenticate(denied, b"incorrect") == b"\x01\x00":
+                raise AssertionError("Mihomo accepted an incorrect password")
+
+        tcp = bind(socket.SOCK_STREAM)
+        tcp.listen()
+        with socket.create_connection((host, port), timeout=5) as control:
+            require_equal(authenticate(control, b"loopback"), b"\x01\x00", "authentication")
+            control.sendall(b"\x05\x01\x00" + ipv6(host, tcp.getsockname()[1]))
+            require_equal(read_socks_reply(control)[0], 0, "IPv6 CONNECT")
+            control.sendall(b"probe")
+            with tcp.accept()[0] as peer:
+                peer.settimeout(5)
+                require_equal(recv_exact(peer, 5), b"probe", "IPv6 TCP request")
+                peer.sendall(b"reply")
+                require_equal(recv_exact(control, 5), b"reply", "IPv6 TCP response")
+
+        targets = [bind(socket.SOCK_DGRAM), bind(socket.SOCK_DGRAM)]
+        for attempt in range(2):
+            # Close the control channel and rebuild the association for the same destinations.
+            with socket.create_connection((host, port), timeout=5) as control, bind(socket.SOCK_DGRAM) as udp:
+                require_equal(authenticate(control, b"loopback"), b"\x01\x00", "authentication")
+                control.sendall(b"\x05\x03\x00" + ipv6("::", 0))
+                status, address, relay_port = read_socks_reply(control)
+                require_equal(status, 0, "IPv6 UDP ASSOCIATE")
+                if address not in ("::", host) or relay_port == 0:
+                    raise AssertionError(f"unexpected relay [{address}]:{relay_port}")
+                relay = (host, relay_port)
+                expected = []
+                for index, target in enumerate(targets):
+                    payload = bytes([attempt, index])
+                    target_port = target.getsockname()[1]
+                    udp.sendto(b"\0\0\0" + ipv6(host, target_port) + payload, relay)
+                    received, source = target.recvfrom(4096)
+                    require_equal(received, payload, "UDP request")
+                    target.sendto(b"reply" + received, source)
+                    expected.append((host, target_port, b"reply" + payload))
+                replies = []
+                for _ in targets:
+                    packet, source = udp.recvfrom(4096)
+                    require_equal(source[:2], relay, "UDP relay")
+                    replies.append(decode_udp_packet(packet))
+                require_equal(sorted(replies), sorted(expected), "UDP destination and payload pairs")
+        core.assert_running()
+        print("[PASS] IPv6 authentication, CONNECT, multi-target UDP ASSOCIATE and reconnection")
+
+
 def run_all_tests(repo_root: Path) -> None:
     binary = next((repo_root / p for p in MIHOMO_CANDIDATES if (repo_root / p).is_file()), None)
     if binary is None:
@@ -902,6 +1002,7 @@ def run_all_tests(repo_root: Path) -> None:
             raise
     if home.exists():
         raise AssertionError(f"temporary directory was not removed: {home}")
+    run_ipv6_socks(binary)
     print("PASS: all Mihomo loopback integration scenarios succeeded")
 
 

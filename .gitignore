@@ -38,3 +38,4 @@ TestResults/
 
 # Local UI design docs
 /docs/winui3/
+!/Other/WDSocks/sdk/WinDivert.dll

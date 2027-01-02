@@ -31,6 +31,12 @@ jobs:
         with:
           dotnet-version: '10.0.x'
 
+      - name: Setup Go
+        uses: actions/setup-go@v6
+        with:
+          go-version-file: Other/WDSocks/go.mod
+          cache-dependency-path: Other/WDSocks/go.sum
+
       - name: Cache Other
         uses: actions/cache@v6.1.0
         with:
@@ -50,9 +56,16 @@ jobs:
       - name: Cache RouteHelper
         uses: actions/cache@v6.1.0
         with:
-          key: Netch-windows-2025-RouteHelper-${{ hashFiles('RouteHelper/*.cpp', 'RouteHelper/*.h', 'RouteHelper/RouteHelper.vcxproj') }}
+          key: Netch-windows-2025-RouteHelper-${{ hashFiles('RouteHelper/*.cpp', 'RouteHelper/*.h', 'Redirector/ProcessRules.h', 'RouteHelper/RouteHelper.vcxproj') }}
           path: |
             .\RouteHelper\bin
+
+      - name: Cache WDSocks
+        uses: actions/cache@v6.1.0
+        with:
+          key: Netch-windows-2025-WDSocks-${{ hashFiles('Other/WDSocks/*.go', 'Other/WDSocks/go.mod', 'Other/WDSocks/go.sum', 'Other/WDSocks/build.ps1', 'Other/WDSocks/components.json', 'Other/WDSocks/sdk/**') }}
+          path: |
+            .\Other\WDSocks\bin
 
       - name: Setup MSBuild
         uses: microsoft/setup-msbuild@v3
@@ -84,6 +97,16 @@ jobs:
           if ($LASTEXITCODE -ne 0) { throw 'Redirector test build failed.' }
           & .\Redirector\Tests\bin\Release\RedirectorTests.exe
           if ($LASTEXITCODE -ne 0) { throw 'Redirector tests failed.' }
+
+      - name: Test native process matching
+        shell: pwsh
+        run: .\Tests\RouteHelperProcessRules.Tests.ps1 -Configuration Release
+
+      - name: Test WDSocks
+        shell: pwsh
+        run: |
+          .\Other\WDSocks\build.ps1 -TestOnly -Configuration Release
+          if ($LASTEXITCODE -ne 0) { throw 'WDSocks tests failed.' }
 
       - name: Test
         shell: pwsh

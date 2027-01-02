@@ -31,67 +31,60 @@ public static class PortHelper
 
     internal static IEnumerable<Process> GetProcessByUsedTcpPort(ushort port, AddressFamily inet = AddressFamily.InterNetwork)
     {
-        if (port == 0)
-            throw new ArgumentOutOfRangeException();
-
-        switch (inet)
+        var processes = new List<Process>();
+        foreach (var pid in ListenerOwners(port, inet))
         {
-            case AddressFamily.InterNetwork:
-                {
-                    var process = new List<Process>();
-                    unsafe
-                    {
-                        uint size = 0;
-
-                        var err = PInvoke.GetExtendedTcpTable(default, ref size, false, (uint)inet, TCP_TABLE_CLASS.TCP_TABLE_OWNER_PID_LISTENER, 0);
-                        // 检查错误（应该返回 ERROR_INSUFFICIENT_BUFFER）
-                        if (err != (uint)WIN32_ERROR.ERROR_INSUFFICIENT_BUFFER)
-                        {
-                            throw new Win32Exception((int)err);
-                        }
-
-                        byte[] buffer = new byte[size];
-
-                        err = PInvoke.GetExtendedTcpTable(buffer, ref size, false, (uint)inet, TCP_TABLE_CLASS.TCP_TABLE_OWNER_PID_LISTENER, 0);
-                        if (err != 0) throw new Win32Exception((int)err);
-                        unsafe
-                        {
-                            fixed (byte* p = buffer)
-                            {
-                                var tcpTable = (MIB_TCPTABLE_OWNER_PID*)p;
-                                var rowPtr = (MIB_TCPROW_OWNER_PID*)(&tcpTable->table);
-
-                                for (var i = 0; i < tcpTable->dwNumEntries; i++)
-                                {
-                                    var row = rowPtr[i];
-
-                                    if (row.dwOwningPid is 0 or 4)
-                                        continue;
-#pragma warning disable CA1416
-                                    if (PInvoke.ntohs((ushort)row.dwLocalPort) == port)
-                                    {
-                                        try
-                                        {
-                                            process.Add(Process.GetProcessById((int)row.dwOwningPid));
-                                        }
-                                        catch
-                                        {
-                                            // 进程可能已经退出
-                                        }
-                                    }
-#pragma warning restore CA1416
-                                }
-                            }
-                        }
-                    }
-
-                    return process;
-                }
-            case AddressFamily.InterNetworkV6:
-                throw new NotImplementedException();
-            default:
-                throw new InvalidOperationException();
+            if (pid is 0 or 4)
+                continue;
+            try { processes.Add(Process.GetProcessById(pid)); }
+            catch (ArgumentException) { } // Exited since the table snapshot.
         }
+        return processes;
+    }
+
+    internal static unsafe HashSet<int> ListenerOwners(ushort port, AddressFamily family)
+    {
+        ArgumentOutOfRangeException.ThrowIfZero(port);
+        if (family is not (AddressFamily.InterNetwork or AddressFamily.InterNetworkV6))
+            throw new ArgumentOutOfRangeException(nameof(family));
+
+        const TCP_TABLE_CLASS table = TCP_TABLE_CLASS.TCP_TABLE_OWNER_PID_LISTENER;
+        uint size = 0;
+        var error = PInvoke.GetExtendedTcpTable(default, ref size, false, (uint)family, table, 0);
+        if (error != (uint)WIN32_ERROR.ERROR_INSUFFICIENT_BUFFER)
+            throw new Win32Exception((int)error);
+
+        byte[] buffer;
+        do
+        {
+            buffer = new byte[size];
+            error = PInvoke.GetExtendedTcpTable(buffer, ref size, false, (uint)family, table, 0);
+        }
+        while (error == (uint)WIN32_ERROR.ERROR_INSUFFICIENT_BUFFER);
+        if (error != 0)
+            throw new Win32Exception((int)error);
+
+        var owners = new HashSet<int>();
+        fixed (byte* p = buffer)
+        {
+            if (family == AddressFamily.InterNetwork)
+            {
+                var v4 = (MIB_TCPTABLE_OWNER_PID*)p;
+                var rows = (MIB_TCPROW_OWNER_PID*)&v4->table;
+                for (var i = 0; i < v4->dwNumEntries; i++)
+                    if (PInvoke.ntohs((ushort)rows[i].dwLocalPort) == port)
+                        owners.Add((int)rows[i].dwOwningPid);
+            }
+            else
+            {
+                var v6 = (MIB_TCP6TABLE_OWNER_PID*)p;
+                var rows = (MIB_TCP6ROW_OWNER_PID*)&v6->table;
+                for (var i = 0; i < v6->dwNumEntries; i++)
+                    if (PInvoke.ntohs((ushort)rows[i].dwLocalPort) == port)
+                        owners.Add((int)rows[i].dwOwningPid);
+            }
+        }
+        return owners;
     }
 
     private static void GetReservedPortRange(PortType portType, ref List<NumberRange> targetList)
