@@ -53,17 +53,13 @@
 
 | Mode | Mechanism | Best For | Extra Requirements |
 | --- | --- | --- | --- |
-| **Process Mode** | NetFilter driver (`nfdriver.sys`) intercepting by process & target IP | Recommended for PC games; supports live connection monitor & hot rules | Windows BFE service running |
+| **Process Mode** | NetFilter (default) or [WinDivert](https://github.com/basil00/WinDivert) (Development) filters traffic by process and destination IP | PC games, live connection monitoring and rule changes | Windows BFE service running |
 | **TUN Mode** | WinTUN + tun2socks + built-in AioDNS (UDP / TCP / DoT / DoH) | Hard-to-hook games, UWP apps, and global/split routing | Supports x64 CPUs without AVX2 |
 | **Share Mode** | `pcap2socks` packet capture & forwarding | Consoles (PS / Xbox / Switch) and LAN devices | Npcap & VC++ x64 Redistributable |
 | **Web Proxy** | Local mixed port + WinINet / PAC system proxy | Browsers and everyday web traffic; driverless, no UDP needed | None |
 
 > [!TIP]
 > A single Scene can combine multiple **Process Mode** rules and run concurrently with **Web Proxy** or **Share Mode**. Multiple **TUN Mode** rules can be merged together, but TUN Mode is mutually exclusive with the other three modes.
-
-**Process driver (development build)** — NetFilter (NF) remains the default. Choose [WinDivert](Other/WDSocks/README.md) under **Settings → Network → Process mode** to use existing process, directory, regex and parent rules without installing NF. Leave destination IPs empty for process-only routing. Running apps can open new connections through the proxy. Established TCP connections stay on their original path. Per-protocol and destination routes, connection details, logs and live rule changes are supported. Reconnect with WinDivert while protection is active. Close protected apps or explicitly end protection before switching to NF.
-
-The development build has passed dual-stack, retransmission and crash recovery tests on an isolated Windows 10 x64 system. Bulk transfer rates and CPU use vary by driver. Test with your applications before switching. See the [process mode test notes](Other/WDSocks/README.md).
 
 ## Supported Protocols
 
@@ -114,8 +110,8 @@ Built-in support for **19 proxy protocols**, plus **External CLI** nodes and **p
 <details>
 <summary>FAQ</summary>
 
-- **Missing `bin/` files warning**: Antivirus software commonly quarantines `nfdriver.sys`, `Redirector.bin`, `nfapi.dll`, `RouteHelper.bin`, or `wintun.dll`. Add the Netch folder to your antivirus exclusion list and re-extract the archive.
-- **Windows on ARM64**: The UI and **Web Proxy mode** run under x64 emulation, but x64 kernel drivers (`nfdriver.sys` / `wintun.dll`) cannot load, so Process Mode and TUN Mode are unavailable.
+- **Missing `bin/` files warning**: Check your antivirus quarantine history, verify the source of the archive and extract the entire archive again.
+- **Windows on ARM64**: The UI and **Web Proxy mode** run under x64 emulation, but the bundled x64 drivers cannot load, so Process Mode and TUN Mode are unavailable.
 
 </details>
 
@@ -162,9 +158,10 @@ Netch builds upon the work of these open-source projects, driver vendors, and da
 
 ### Drivers & System Dependencies
 
-- [NetFilter SDK](https://www.netfiltersdk.com/) — Kernel driver for Process Mode (`nfdriver.sys` / `nfapi.dll`)
-- [WinTUN](https://www.wintun.net/) — Layer 3 virtual network adapter driver for TUN Mode (`wintun.dll`)
-- [Npcap](https://nmap.org/npcap/) / [WinPcap](https://www.winpcap.org/) — Packet capture driver required by Share Mode
+- [NetFilter SDK](https://www.netfiltersdk.com/) — Default driver for Process Mode
+- [WinDivert](https://github.com/basil00/WinDivert) — Optional driver for Process Mode
+- [WinTUN](https://www.wintun.net/) — Virtual network adapter driver for TUN Mode
+- [Npcap](https://nmap.org/npcap/) / [WinPcap](https://www.winpcap.org/) — Packet capture driver for Share Mode
 
 ### External Data & Diagnostics
 

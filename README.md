@@ -53,17 +53,13 @@
 
 | 模式 | 机制 | 适用场景 | 额外条件 |
 | --- | --- | --- | --- |
-| **进程模式** | NetFilter 驱动（`nfdriver.sys`）按进程与目标 IP 拦截 | PC 游戏首选，支持实时连接监控与热规则 | 系统 BFE 服务需运行 |
+| **进程模式** | NetFilter（默认）或 [WinDivert](https://github.com/basil00/WinDivert)（开发版），按进程与目标 IP 拦截 | PC 游戏，支持实时连接监控与热规则 | 系统 BFE 服务需运行 |
 | **TUN 模式** | WinTUN + tun2socks + 内置 AioDNS（UDP / TCP / DoT / DoH） | 难捕获游戏、UWP 与全局/分流路由 | 支持无 AVX2 的 x64 CPU |
 | **共享模式** | `pcap2socks` 抓包转发 | 主机（PS / Xbox / Switch）及局域网设备 | 需安装 Npcap 与 VC++ x64 |
 | **网页代理** | 本地混合端口 + WinINet / PAC 系统代理 | 浏览器与日常网页，免驱动、无 UDP 要求 | 无 |
 
 > [!TIP]
 > 单场景支持多选**进程模式**并叠加**网页代理**或**共享模式**并发运行；**TUN 模式**可多选合并路由，但与上述三类模式互斥。
-
-**进程驱动（开发版）**　NetFilter（NF）仍是默认驱动。在「设置 → 网络 → 进程模式」选择 [WinDivert](Other/WDSocks/README.md)，即可沿用原有进程、目录、正则和父子进程规则，无需安装 NF。只按程序匹配时目标 IP 可留空。已运行程序的新连接也能接管，已建立的 TCP 连接不会迁移。支持分协议和按目标网段选路、连接详情、日志及热规则。退出保护期间可以重新连接 WinDivert。切回 NF 前请关闭受保护的程序或确认解除保护。
-
-开发版已在 Windows 10 x64 隔离环境验证双栈连接、重传和异常恢复。大文件传输、多连接吞吐和 CPU 开销仍有差异，建议按实际应用测试。详见[进程模式使用说明](Other/WDSocks/README.md)。
 
 ## 支持协议
 
@@ -114,8 +110,8 @@
 <details>
 <summary>常见问题</summary>
 
-- **提示缺少 `bin/` 文件**：通常为安全软件隔离了 `nfdriver.sys`、`Redirector.bin`、`nfapi.dll`、`RouteHelper.bin` 或 `wintun.dll`，将目录加入白名单后重新解压即可。
-- **ARM64 Windows**：可在 x64 仿真下运行主界面与**网页代理模式**，但无法加载 x64 内核驱动（`nfdriver.sys` / `wintun.dll`），进程模式与 TUN 模式不可用。
+- **提示缺少 `bin/` 文件**：请检查安全软件的隔离记录，确认文件来源后重新完整解压。
+- **ARM64 Windows**：可在 x64 仿真下运行主界面与**网页代理模式**，但无法加载随包提供的 x64 驱动，进程模式与 TUN 模式不可用。
 
 </details>
 
@@ -162,9 +158,10 @@ Netch 的实现离不开以下优秀的开源项目、驱动与数据维护者�
 
 ### 驱动与系统依赖
 
-- [NetFilter SDK](https://www.netfiltersdk.com/) — 进程模式内核驱动（`nfdriver.sys` / `nfapi.dll`）
-- [WinTUN](https://www.wintun.net/) — TUN 模式三层虚拟网卡驱动（`wintun.dll`）
-- [Npcap](https://nmap.org/npcap/) / [WinPcap](https://www.winpcap.org/) — 共享模式运行所需的抓包驱动
+- [NetFilter SDK](https://www.netfiltersdk.com/) — 进程模式默认驱动
+- [WinDivert](https://github.com/basil00/WinDivert) — 进程模式可选驱动
+- [WinTUN](https://www.wintun.net/) — TUN 模式虚拟网卡驱动
+- [Npcap](https://nmap.org/npcap/) / [WinPcap](https://www.winpcap.org/) — 共享模式抓包驱动
 
 ### 外部数据与检测
 
