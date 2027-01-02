@@ -125,9 +125,11 @@ Netch uses Chrome’s User-Agent by default for subscriptions. Manage the defaul
 
 Netch includes Mihomo and the components for Process, TUN and Share modes. When a node first needs sing-box or Xray, confirm the download to continue. You can also install cores in advance under **Downloads → App and cores**, or choose **More actions → Install from ZIP** on the core row.
 
-**Settings → Updates and downloads → Download channel** defaults to GitHub. Choose **Automatic** to retry a failed GitHub download once through the selected HTTPS mirror. Cancelling stops the download. This setting does not affect subscriptions.
+Netch 2.3.1 uses a direct connection by default. The development build defaults to **Automatic** on new installations and keeps your existing setting on upgrade. You can change this under **Settings → Updates and downloads → Download channel**.
 
-Before extracting an app or core download, Netch compares it with a built-in or official SHA-256 digest. A mismatch stops installation. If a trusted digest is unavailable, Netch shows the source and filename and defaults to Cancel. A digest from the same mirror does not count as independent verification.
+In the development build, **Automatic** tries a direct connection for GitHub downloads of the app, cores and official rules. If the network request fails, Netch retries once through the selected HTTPS mirror. Cancelling stops retries. **Automatic** always connects directly to custom mode repositories. The download channel does not affect subscriptions.
+
+The development build verifies official update manifests with built-in public keys. Before installation, Netch checks the download against a signed or built-in SHA-256 digest. If the digest is missing or does not match, installation stops.
 
 Netch checks free space on the installation drive and extracts the new files there before replacing the current version. If a sing-box update was interrupted, select **Repair** in Downloads to reinstall the matching executable and DLL. Updates to Netch and its cores keep no backup and do not restore the old version on failure. If an update is interrupted, reinstall the affected core from **Downloads → Choose version**, or extract the full Netch package again if the app cannot start. Startup cleanup removes unused older Netch runtime caches and keeps the current cache and settings.
 

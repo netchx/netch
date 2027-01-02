@@ -1,11 +1,21 @@
 using System.Net;
 using Netch.Enums;
+using Netch.Models;
 using Netch.Utils;
 
 namespace Netch.Services;
 
 public static class GitHubDownload
 {
+    public static Task<byte[]> FetchRuleAsync(string url, Setting settings, Func<string, Task<byte[]>> fetch,
+        CancellationToken cancellationToken = default)
+    {
+        var channel = settings.DownloadChannel;
+        if (channel == DownloadChannel.Auto && !ModeRuleSource.IsCurrent(settings))
+            channel = DownloadChannel.Direct;
+        return FetchAsync(url, channel, settings.GitHubMirror, fetch, cancellationToken);
+    }
+
     // Retry the whole operation so timeouts during a streamed response are covered too.
     public static async Task<T> FetchAsync<T>(string url, DownloadChannel channel, string mirror,
         Func<string, Task<T>> fetch, CancellationToken cancellationToken = default)

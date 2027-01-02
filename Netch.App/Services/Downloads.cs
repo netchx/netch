@@ -143,7 +143,7 @@ internal static partial class Downloads
     public static string? FallbackReleaseUrl { get; private set; }
     public static bool IsAppUpdateAvailable => SelectedApp is { } app && IsNewer(app.Tag, UpdateChecker.Version);
 
-    private static (DownloadChannel Channel, DateTimeOffset? BlockedUntil) ApiRoute(DownloadChannel channel, string mirror)
+    private static (DownloadChannel Channel, string Source, DateTimeOffset? BlockedUntil) ApiRoute(DownloadChannel channel, string mirror)
     {
         lock (CacheLock)
             return _cache.ApiRoute(channel, mirror, DateTimeOffset.UtcNow);
@@ -245,16 +245,8 @@ internal static partial class Downloads
 
     private static CachedApiResponse? CachedRulesResponse()
     {
-        var url = RulesTreeApiUrl();
-        var mirror = Global.Settings.GitHubMirror.TrimEnd('/');
-        return Global.Settings.DownloadChannel switch
-        {
-            DownloadChannel.GitHubMirror => _cache.ResponseFor(url, mirror),
-            DownloadChannel.Proxy => _cache.ResponseFor(url, "proxy"),
-            DownloadChannel.Auto => new[] { _cache.ResponseFor(url, ""), _cache.ResponseFor(url, mirror) }
-                .OrderByDescending(response => response?.FetchedAtUtc).First(),
-            _ => _cache.ResponseFor(url, "")
-        };
+        var route = ApiRoute(Global.Settings.DownloadChannel, Global.Settings.GitHubMirror);
+        return _cache.ResponseFor(RulesTreeApiUrl(), route.Source);
     }
 
     private static void SaveCache()
@@ -457,13 +449,8 @@ internal static partial class Downloads
         var channel = Global.Settings.DownloadChannel;
         if (officialOnly && channel == DownloadChannel.GitHubMirror)
             throw new HttpRequestException(i18N.Translate("Update source unavailable."));
-        var route = ApiRoute(officialOnly && channel == DownloadChannel.Auto ? DownloadChannel.Direct : channel, mirror);
-        var source = route.Channel switch
-        {
-            DownloadChannel.GitHubMirror => mirror,
-            DownloadChannel.Proxy => "proxy",
-            _ => ""
-        };
+        var route = ApiRoute(channel, mirror);
+        var source = route.Source;
         CachedApiResponse? cached;
         if (route.BlockedUntil != null)
         {
@@ -478,7 +465,6 @@ internal static partial class Downloads
         cached = null;
         using var response = await GitHubDownload.FetchAsync(url, route.Channel, mirror, async target =>
         {
-            source = target != url ? mirror : route.Channel == DownloadChannel.Proxy ? "proxy" : "";
             lock (CacheLock)
                 cached = _cache.ResponseFor(url, source);
             using var request = new HttpRequestMessage(HttpMethod.Get, target);
@@ -569,9 +555,6 @@ internal static partial class Downloads
         return client;
     }
 
-    private static Task<T> FetchAsync<T>(string url, Func<string, Task<T>> fetch, CancellationToken token = default) =>
-        GitHubDownload.FetchAsync(url, Global.Settings.DownloadChannel, Global.Settings.GitHubMirror, fetch, token);
-
     private static Task DownloadFileAsync(string url, Stream target, DownloadTransfer transfer, long? expectedSize, bool custom = false)
     {
         async Task<bool> DownloadAsync(string address)
@@ -592,7 +575,8 @@ internal static partial class Downloads
             return true;
         }
 
-        return custom ? DownloadAsync(url) : FetchAsync(url, DownloadAsync, transfer.Token);
+        return custom ? DownloadAsync(url) : GitHubDownload.FetchAsync(url, Global.Settings.DownloadChannel,
+            Global.Settings.GitHubMirror, DownloadAsync, transfer.Token);
     }
 
     private static string RuleUrl(string path) => ModeRuleSource.IsCurrent(Global.Settings)
@@ -651,7 +635,7 @@ internal static partial class Downloads
         foreach (var rule in candidates)
         {
             byte[] content;
-            try { content = await FetchAsync(RuleUrl(rule.Path), client.GetByteArrayAsync); }
+            try { content = await GitHubDownload.FetchRuleAsync(RuleUrl(rule.Path), Global.Settings, client.GetByteArrayAsync); }
             catch (Exception ex)
             {
                 // Keep the pending change if we cannot prove equivalence.

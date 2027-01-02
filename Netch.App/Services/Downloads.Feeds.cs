@@ -195,7 +195,7 @@ internal static partial class Downloads
         var file = manifest?.Modes?.SingleOrDefault(m => m.Name == change.Path.Replace('\\', '/') && m.Blob == change.Sha);
         if (manifest != null && file == null)
             throw MissingTarget();
-        var bytes = await FetchAsync(RuleUrl(change.Path), async address =>
+        var bytes = await GitHubDownload.FetchRuleAsync(RuleUrl(change.Path), Global.Settings, async address =>
         {
             if (file == null)
                 return await client.GetByteArrayAsync(address, App.ExitToken);

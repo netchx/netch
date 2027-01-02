@@ -99,16 +99,19 @@ public sealed class UpdateSafetyTests
             var backup = now.AddMinutes(5);
             var cache = new UpdateCacheState { RateLimitResetUtc = origin };
             var store = new UpdateCacheStore(Path.Combine(dir.FullName, "cache.json"));
-            Assert.AreEqual(DownloadChannel.GitHubMirror, cache.ApiRoute(DownloadChannel.Auto, Mirror, now).Channel);
+            var route = cache.ApiRoute(DownloadChannel.Auto, Mirror, now);
+            Assert.AreEqual(DownloadChannel.Direct, route.Channel);
+            Assert.AreEqual("", route.Source);
             Assert.IsNull(cache.ApiRoute(DownloadChannel.GitHubMirror, Mirror, now).BlockedUntil);
             cache.RecordLimit(Mirror, backup);
             store.Save(cache);
             cache = store.Load();
-            Assert.AreEqual(backup, cache.ApiRoute(DownloadChannel.Auto, Mirror + "/", now).BlockedUntil);
+            Assert.AreEqual(origin, cache.ApiRoute(DownloadChannel.Auto, Mirror, now).BlockedUntil);
+            Assert.AreEqual(backup, cache.ApiRoute(DownloadChannel.GitHubMirror, Mirror + "/", now).BlockedUntil);
             Assert.AreEqual(origin, cache.ApiRoute(DownloadChannel.Direct, Mirror, now).BlockedUntil);
-            Assert.IsNull(cache.ApiRoute(DownloadChannel.Auto, Mirror + "2", now).BlockedUntil);
+            Assert.IsNull(cache.ApiRoute(DownloadChannel.GitHubMirror, Mirror + "2", now).BlockedUntil);
             Assert.IsNull(cache.ApiRoute(DownloadChannel.Proxy, Mirror, now).BlockedUntil);
-            Assert.AreEqual(DownloadChannel.GitHubMirror, cache.ApiRoute(DownloadChannel.Auto, Mirror, backup).Channel);
+            Assert.IsNull(cache.ApiRoute(DownloadChannel.GitHubMirror, Mirror, backup).BlockedUntil);
             cache.RecordLimit(Mirror, origin.AddHours(1));
             Assert.AreEqual(DownloadChannel.Direct, cache.ApiRoute(DownloadChannel.Auto, Mirror, origin).Channel);
         }
@@ -317,7 +320,7 @@ public sealed class UpdateSafetyTests
                 Source = "", OfficialGitHub = true, Body = System.Text.Json.JsonSerializer.Serialize(release)
             });
             cache.RecordLimit("", DateTimeOffset.UtcNow.AddMinutes(10));
-            Assert.AreEqual(DownloadChannel.GitHubMirror, cache.ApiRoute(DownloadChannel.Auto, Mirror, DateTimeOffset.UtcNow).Channel);
+            Assert.IsNull(cache.ApiRoute(DownloadChannel.GitHubMirror, Mirror, DateTimeOffset.UtcNow).BlockedUntil);
             cache.StoreResponse(url, new CachedApiResponse { Source = Mirror, Body = "{}", ETag = "mirror" });
             store.Save(cache);
             var reloaded = store.Load();

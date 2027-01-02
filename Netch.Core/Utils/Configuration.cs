@@ -55,7 +55,12 @@ public static class Configuration
         var backup = path + ".bak";
         if (!File.Exists(path) && !File.Exists(backup))
         {
-            var initial = new Setting();
+            // Keep Direct for existing settings files that predate DownloadChannel.
+            var initial = new Setting
+            {
+                DownloadChannel = DownloadChannel.Auto,
+                GitHubMirror = Constants.GitHubMirrorPresets[0]
+            };
             await WriteSettingsAsync(initial, path);
             return initial;
         }

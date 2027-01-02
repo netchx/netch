@@ -37,6 +37,32 @@ public class GitHubDownloadTests
     }
 
     [TestMethod]
+    public async Task OnlySignedRulesUseAutomaticMirrorFallback()
+    {
+        var settings = new Setting { DownloadChannel = DownloadChannel.Auto, GitHubMirror = Mirror };
+        const string url = "https://raw.githubusercontent.com/owner/repo/main/mode.json";
+        var calls = new List<string>();
+        Task<byte[]> Fetch(string address)
+        {
+            calls.Add(address);
+            return Task.FromException<byte[]>(new HttpRequestException());
+        }
+
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => GitHubDownload.FetchRuleAsync(url, settings, Fetch));
+        CollectionAssert.AreEqual(new[] { url, Mirror + url }, calls);
+
+        calls.Clear();
+        settings.ModeRepository = "owner/repo";
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => GitHubDownload.FetchRuleAsync(url, settings, Fetch));
+        CollectionAssert.AreEqual(new[] { url }, calls);
+
+        calls.Clear();
+        settings.DownloadChannel = DownloadChannel.GitHubMirror;
+        await Assert.ThrowsExactlyAsync<HttpRequestException>(() => GitHubDownload.FetchRuleAsync(url, settings, Fetch));
+        CollectionAssert.AreEqual(new[] { Mirror + url }, calls);
+    }
+
+    [TestMethod]
     public async Task AutoUsesOriginUntilFailureAndRetriesOnlyOnce()
     {
         var calls = new List<string>();

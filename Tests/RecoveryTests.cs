@@ -4,6 +4,7 @@ using System.Threading.Tasks;
 using Microsoft.VisualStudio.TestTools.UnitTesting;
 using Netch;
 using Netch.Controllers;
+using Netch.Enums;
 using Netch.Models;
 using Netch.Services;
 using Netch.Utils;
@@ -18,6 +19,33 @@ public sealed class RecoveryTests
 
     [TestCleanup]
     public void Cleanup() => _root.Delete(true);
+
+    [TestMethod]
+    public async Task FirstLaunchHasAnAutomaticChannelAndMirrorBeforeReload()
+    {
+        var initial = await Configuration.LoadSettingsAsync(SettingsPath);
+        Assert.AreEqual(DownloadChannel.Auto, initial.DownloadChannel);
+        Assert.AreEqual(Constants.GitHubMirrorPresets[0], initial.GitHubMirror);
+        var reloaded = await Configuration.LoadSettingsAsync(SettingsPath);
+        Assert.AreEqual(initial.DownloadChannel, reloaded.DownloadChannel);
+        Assert.AreEqual(initial.GitHubMirror, reloaded.GitHubMirror);
+    }
+
+    [TestMethod]
+    [DataRow("{}", DownloadChannel.Direct)]
+    [DataRow("""{"DownloadChannel":"Direct"}""", DownloadChannel.Direct)]
+    [DataRow("""{"DownloadChannel":1}""", DownloadChannel.Proxy)]
+    [DataRow("""{"DownloadChannel":"GitHubMirror"}""", DownloadChannel.GitHubMirror)]
+    [DataRow("""{"DownloadChannel":"Auto"}""", DownloadChannel.Auto)]
+    public async Task ExistingDownloadChannelSurvivesUpgrade(string json, DownloadChannel expected)
+    {
+        Directory.CreateDirectory(Path.GetDirectoryName(SettingsPath)!);
+        await File.WriteAllTextAsync(SettingsPath, json);
+        var settings = await Configuration.LoadSettingsAsync(SettingsPath);
+        Assert.AreEqual(expected, settings.DownloadChannel);
+        await Configuration.WriteSettingsAsync(settings, SettingsPath);
+        Assert.AreEqual(expected, (await Configuration.LoadSettingsAsync(SettingsPath)).DownloadChannel);
+    }
 
     [TestMethod]
     public void CleanupPreservesUserBackupsAndSkipsLockedFiles()

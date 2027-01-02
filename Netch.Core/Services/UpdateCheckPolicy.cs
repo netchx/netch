@@ -294,23 +294,15 @@ public sealed class UpdateCacheState
             OtherRateLimits[source] = reset;
     }
 
-    public (DownloadChannel Channel, DateTimeOffset? BlockedUntil) ApiRoute(
+    public (DownloadChannel Channel, string Source, DateTimeOffset? BlockedUntil) ApiRoute(
         DownloadChannel channel, string mirror, DateTimeOffset now)
     {
-        var direct = RateLimitResetUtc > now ? RateLimitResetUtc : null;
-        if (channel == DownloadChannel.Direct)
-            return (channel, direct);
-        var key = channel == DownloadChannel.Proxy ? "proxy" : mirror.TrimEnd('/');
-        DateTimeOffset? other = OtherRateLimits.TryGetValue(key, out var reset) && reset > now ? reset : null;
-        if (channel != DownloadChannel.Auto)
-            return (channel, other);
-        if (key.Length == 0 || other != null && direct == null)
-            return (DownloadChannel.Direct, direct);
-        if (direct == null)
-            return (DownloadChannel.Auto, null);
-        if (other == null)
-            return (DownloadChannel.GitHubMirror, null);
-        return (channel, direct < other ? direct : other);
+        // GitHub API responses are unsigned, including custom rule trees.
+        if (channel is DownloadChannel.Auto or DownloadChannel.Direct)
+            return (DownloadChannel.Direct, "", RateLimitResetUtc > now ? RateLimitResetUtc : null);
+
+        var source = channel == DownloadChannel.Proxy ? "proxy" : mirror.TrimEnd('/');
+        return (channel, source, OtherRateLimits.TryGetValue(source, out var reset) && reset > now ? reset : null);
     }
 
     public Dictionary<string, CachedApiResponse> ApiResponses { get; set; } = new(StringComparer.OrdinalIgnoreCase);
