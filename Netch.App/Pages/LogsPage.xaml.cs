@@ -108,7 +108,12 @@ public sealed partial class LogsPage : Page
     protected override void OnNavigatedTo(NavigationEventArgs e)
     {
         if (e.Parameter is true)
-            _severity.SelectedIndex = 4;
+        {
+            // Show the failure together with any warnings from the startup attempt.
+            _source.SelectedIndex = 0;
+            _filter.Text = string.Empty;
+            _severity.SelectedIndex = 3;
+        }
         Refresh();
         _timer.Start();
     }

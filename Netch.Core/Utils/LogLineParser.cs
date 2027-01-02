@@ -167,7 +167,9 @@ public static partial class LogLineParser
 
     private static string ResolveSource(string fileLabel, string message) =>
         fileLabel == "netch" && (message.Contains("netfilter2", StringComparison.OrdinalIgnoreCase)
-                                 || message.StartsWith("Redirector", StringComparison.OrdinalIgnoreCase))
+                                 || message.StartsWith("Redirector", StringComparison.OrdinalIgnoreCase)
+                                 || message.StartsWith("[Redirector]", StringComparison.OrdinalIgnoreCase)
+                                 || message.StartsWith("MainController start failed: Redirector ", StringComparison.OrdinalIgnoreCase))
             ? "nf"
             : fileLabel;
 

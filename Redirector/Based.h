@@ -24,6 +24,7 @@
 #include <regex>
 #include <shared_mutex>
 #include <string>
+#include <system_error>
 #include <thread>
 #include <unordered_map>
 #include <unordered_set>
@@ -42,6 +43,27 @@
 #include <nfapi.h>
 
 using namespace std;
+
+// Returned by aio_init_ex. Stage points to a string literal owned by Redirector.
+struct InitError
+{
+	const char* stage;
+	int code;
+	int rule;
+
+	bool Fail(const char* operation, int status = 0)
+	{
+		*this = { operation, status, 0 };
+		return false;
+	}
+
+	void WorkerFailed(const char* operation)
+	{
+		try { throw; }
+		catch (const system_error& e) { Fail(operation, e.code().value()); }
+		catch (...) { Fail(operation); }
+	}
+};
 
 // Per-connection and per-packet diagnostics. Release builds run with a hidden
 // console, so formatting and writing these lines (and the process lookups some

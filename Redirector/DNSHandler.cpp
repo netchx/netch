@@ -580,7 +580,7 @@ namespace
 	}
 }
 
-bool DNSHandler::INIT()
+bool DNSHandler::INIT(InitError& error)
 {
 	DNSHandler::FREE();
 
@@ -593,7 +593,7 @@ bool DNSHandler::INIT()
 	}
 	const USHORT port = dnsPort.load();
 	if (port == 0)
-		return false;
+		return error.Fail("DNSHandler.port");
 
 	bool parsed = false;
 	auto ipv4 = (PSOCKADDR_IN)&dnsAddr;
@@ -615,9 +615,9 @@ bool DNSHandler::INIT()
 	}
 
 	if (!parsed)
-		return false;
+		return error.Fail("DNSHandler.address");
 
-	if (!IocpPool::Init())
+	if (!IocpPool::Init(error))
 		return false;
 	g_dnsInitialized = true;
 
@@ -629,6 +629,7 @@ bool DNSHandler::INIT()
 	}
 	catch (...)
 	{
+		error.WorkerFailed("DNSHandler.workers");
 		DNSHandler::FREE();
 		return false;
 	}

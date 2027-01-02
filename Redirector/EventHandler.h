@@ -31,7 +31,7 @@ struct ProcessDecision
 ProcessDecision ClassifyProcessRules(const ProcessInfo& info, bool parentEnabled,
 	const function<ProcessInfo(DWORD)>& loadParent);
 
-bool eh_init();
+bool eh_init(InitError& error);
 void eh_free();
 void eh_clearProcessCache();
 bool eh_closeUdpFlow(ENDPOINT_ID id, uint32_t modeId);

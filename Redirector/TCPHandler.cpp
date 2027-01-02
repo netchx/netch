@@ -495,14 +495,14 @@ void TcpSession::ForceClose()
 	TcpSession_CloseOnly(this);
 }
 
-bool TCPHandler::INIT()
+bool TCPHandler::INIT(InitError& error)
 {
 	TCPHandler::FREE();
 
 	SOCKET client = WSASocketW(AF_INET6, SOCK_STREAM, IPPROTO_TCP, NULL, 0, WSA_FLAG_OVERLAPPED);
 	if (client == INVALID_SOCKET)
 	{
-		printf("[Redirector][TCPHandler::INIT] Create socket failed: %d\n", WSAGetLastError());
+		error.Fail("TCPHandler.WSASocketW", WSAGetLastError());
 		return false;
 	}
 
@@ -510,7 +510,7 @@ bool TCPHandler::INIT()
 		int v6only = 0;
 		if (setsockopt(client, IPPROTO_IPV6, IPV6_V6ONLY, (char*)&v6only, sizeof(v6only)) == SOCKET_ERROR)
 		{
-			printf("[Redirector][TCPHandler::INIT] Set socket option failed: %d\n", WSAGetLastError());
+			error.Fail("TCPHandler.setsockopt", WSAGetLastError());
 			closesocket(client);
 			return false;
 		}
@@ -522,14 +522,14 @@ bool TCPHandler::INIT()
 
 		if (::bind(client, (PSOCKADDR)&addr, sizeof(SOCKADDR_IN6)) == SOCKET_ERROR)
 		{
-			printf("[Redirector][TCPHandler::INIT] Bind socket failed: %d\n", WSAGetLastError());
+			error.Fail("TCPHandler.bind", WSAGetLastError());
 			closesocket(client);
 			return false;
 		}
 	}
 	if (listen(client, 1024) == SOCKET_ERROR)
 	{
-		printf("[Redirector][TCPHandler::INIT] Listen socket failed: %d\n", WSAGetLastError());
+		error.Fail("TCPHandler.listen", WSAGetLastError());
 		closesocket(client);
 		return false;
 	}
@@ -539,7 +539,7 @@ bool TCPHandler::INIT()
 		int addrLength = sizeof(SOCKADDR_IN6);
 		if (getsockname(client, (PSOCKADDR)&addr, &addrLength) == SOCKET_ERROR)
 		{
-			printf("[Redirector][TCPHandler::INIT] Get listen address failed: %d\n", WSAGetLastError());
+			error.Fail("TCPHandler.getsockname", WSAGetLastError());
 			closesocket(client);
 			return false;
 		}
@@ -565,6 +565,7 @@ bool TCPHandler::INIT()
 	}
 	catch (...)
 	{
+		error.WorkerFailed("TCPHandler.workers");
 		TCPHandler::FREE();
 		return false;
 	}

@@ -34,6 +34,19 @@ public class UiAndCoreEnhancements
     }
 
     [TestMethod]
+    public void RedirectorStartupLogKeepsSeverityAndUsesProcessSource()
+    {
+        var failure = LogLineParser.Parse(
+            "[2027-01-01 18:58:00][Warning] MainController start failed: Redirector start failed.",
+            "netch", null, DateTime.MinValue);
+        Assert.AreEqual("nf", failure.Source);
+        Assert.AreEqual("WARN", failure.LevelLabel);
+        var other = LogLineParser.Parse("[2027-01-01 18:58:00][Error] MainController start failed: Lookup failed",
+            "netch", null, DateTime.MinValue);
+        Assert.AreEqual("netch", other.Source);
+    }
+
+    [TestMethod]
     public void ShareArgumentsPreserveFlagsAndRejectValuesWithoutText()
     {
         Assert.AreEqual("--destination 127.0.0.1:1080 --preset uu",

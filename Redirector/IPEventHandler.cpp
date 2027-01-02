@@ -101,7 +101,7 @@ USHORT ICMPChecksum(PBYTE buffer, ULONG64 size)
 	return ~sum & 0xffff;
 }
 
-bool IPEventHandler::INIT()
+bool IPEventHandler::INIT(InitError& error)
 {
 	IPEventHandler::FREE();
 
@@ -119,6 +119,7 @@ bool IPEventHandler::INIT()
 	}
 	catch (...)
 	{
+		error.WorkerFailed("IPEventHandler.workers");
 		lock_guard<mutex> lg(g_icmpLock);
 		g_icmpRunning = false;
 		return false;

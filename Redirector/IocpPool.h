@@ -13,7 +13,7 @@ static_assert(offsetof(IocpOperation, overlapped) == 0, "OVERLAPPED must be at o
 
 namespace IocpPool
 {
-	bool Init();
+	bool Init(InitError& error);
 	void Shutdown();
 	bool Associate(HANDLE handle);
 }

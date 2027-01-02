@@ -90,8 +90,8 @@ public class NFController : IModeController
         CurrentMode = processMode;
         HotReloadRules(ConnectionTrackerService.Instance.PendingHotRules);
 
-        if (!await InitAsync())
-            throw new MessageException("Redirector start failed.");
+        if (await InitAsync() is { } failure)
+            throw RedirectorStartException.Create(failure);
 
         ConnectionTrackerService.Instance.OnSessionStarted(this, processMode);
     }

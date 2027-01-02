@@ -285,6 +285,13 @@ public class EnvironmentCheckerTests
         Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe));
         Assert.Contains("Process mode files: Complete", EnvironmentChecker.FormatDiagnostics(EnvironmentChecker.Inspect(baseDir, probe)));
 
+        // A 2.3.1 binary has the old entry point only.
+        var previousExports = new HashSet<string>(Netch.Interops.Redirector.RequiredExports) { "aio_init" };
+        Assert.IsTrue(previousExports.Remove("aio_init_ex"));
+        probe.NativeExports[redirector] = previousExports;
+        Assert.AreEqual("outdated_process_files",
+            EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe).Single().Code);
+
         // An unreadable image is left to the loader instead of being reported as outdated.
         probe.NativeExports.Remove(redirector);
         Assert.IsEmpty(EnvironmentChecker.GetIssuesForModes([new Redirector()], baseDir, probe));

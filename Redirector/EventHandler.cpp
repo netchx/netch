@@ -1012,7 +1012,7 @@ void eh_clearProcessCache()
 	processCache.clear();
 }
 
-bool eh_init()
+bool eh_init(InitError& error)
 {
 	eh_clearProcessCache();
 	{
@@ -1022,23 +1022,23 @@ bool eh_init()
 	ConnectionTracker::ResetActive();
 	CurrentID = GetCurrentProcessId();
 
-	if (!IocpPool::Init())
+	if (!IocpPool::Init(error))
 		return false;
 
-	if (!IPEventHandler::INIT())
+	if (!IPEventHandler::INIT(error))
 	{
 		IocpPool::Shutdown();
 		return false;
 	}
 
-	if (!DNSHandler::INIT())
+	if (!DNSHandler::INIT(error))
 	{
 		IPEventHandler::FREE();
 		IocpPool::Shutdown();
 		return false;
 	}
 
-	if (!TCPHandler::INIT())
+	if (!TCPHandler::INIT(error))
 	{
 		DNSHandler::FREE();
 		IPEventHandler::FREE();
@@ -1057,6 +1057,7 @@ bool eh_init()
 	}
 	catch (...)
 	{
+		error.WorkerFailed("UDP.workers");
 		eh_free();
 		return false;
 	}

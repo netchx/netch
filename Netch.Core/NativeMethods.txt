@@ -33,5 +33,12 @@ InternetSetOption
 ntohs
 inet_pton
 
+// Advapi32.dll
+QueryServiceStatus
+OpenSCManager
+OpenService
+SC_MANAGER_CONNECT
+SERVICE_QUERY_STATUS
+
 // Windows.h
 // WIN32_ERROR

@@ -8,7 +8,7 @@
 
 namespace TCPHandler
 {
-	bool INIT();
+	bool INIT(InitError& error);
 	void FREE();
 
 	void CreateHandler(ENDPOINT_ID id, SOCKADDR_IN6 client, SOCKADDR_IN6 remote, uint64_t connId = 0, unsigned short port = 0);

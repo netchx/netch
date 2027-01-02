@@ -5,7 +5,7 @@
 
 namespace DNSHandler
 {
-	bool INIT();
+	bool INIT(InitError& error);
 	void FREE();
 
 	bool IsDNS(PSOCKADDR_IN6 target);

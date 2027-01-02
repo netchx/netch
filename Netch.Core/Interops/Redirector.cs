@@ -53,10 +53,24 @@ public static class Redirector
         return aio_dial(name, value);
     }
 
-    public static Task<bool> InitAsync()
+    // The stage is a static ASCII literal owned by Redirector.bin.
+    [StructLayout(LayoutKind.Sequential)]
+    private struct InitError
     {
-        return Task.Run(aio_init);
+        public IntPtr Stage;
+        public int Code;
+        public int Rule;
     }
+
+    internal readonly record struct InitFailure(string Stage, int Code, int Rule);
+
+    internal static Task<InitFailure?> InitAsync() => Task.Run<InitFailure?>(() =>
+    {
+        if (aio_init_ex(out var error))
+            return null;
+
+        return new InitFailure(Marshal.PtrToStringUTF8(error.Stage) ?? "aio_init", error.Code, error.Rule);
+    });
 
     public static Task FreeAsync()
     {
@@ -124,7 +138,7 @@ public static class Redirector
         nameof(aio_register),
         nameof(aio_unregister),
         nameof(aio_dial),
-        nameof(aio_init),
+        nameof(aio_init_ex),
         nameof(aio_free),
         nameof(aio_getUP),
         nameof(aio_getDL),
@@ -145,7 +159,7 @@ public static class Redirector
     private static extern bool aio_dial(NameList name, [MarshalAs(UnmanagedType.LPWStr)] string value);
 
     [DllImport(Redirector_bin, CallingConvention = CallingConvention.Cdecl)]
-    private static extern bool aio_init();
+    private static extern bool aio_init_ex(out InitError error);
 
     [DllImport(Redirector_bin, CallingConvention = CallingConvention.Cdecl)]
     private static extern void aio_free();

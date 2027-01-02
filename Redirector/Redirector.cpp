@@ -368,43 +368,42 @@ extern "C" {
 		return TRUE;
 	}
 
-	__declspec(dllexport) BOOL __cdecl aio_init()
+	__declspec(dllexport) BOOL __cdecl aio_init_ex(InitError* result)
 	{
+		if (!result)
+			return FALSE;
+		auto& error = *result;
+		error = {};
 		lock_guard<mutex> lg(g_lifecycleLock);
 		if (g_aioInitialized)
-			return FALSE;
+			return error.Fail("already_initialized");
 
 		WSADATA data;
-		if (WSAStartup(MAKEWORD(2, 2), &data) != NO_ERROR)
-		{
-			puts("[Redirector][aio_init] WSAStartup != NO_ERROR");
-			return FALSE;
-		}
+		const int wsaStatus = WSAStartup(MAKEWORD(2, 2), &data);
+		if (wsaStatus != NO_ERROR)
+			return error.Fail("WSAStartup", wsaStatus);
 
 		nf_adjustProcessPriviledges();
-		if (!eh_init())
+		if (!eh_init(error))
 		{
-			puts("[Redirector][aio_init] !eh_init");
 			WSACleanup();
 			return FALSE;
 		}
 
-		if (nf_init("netfilter2", &EventHandler) != NF_STATUS_SUCCESS)
+		const auto initStatus = nf_init("netfilter2", &EventHandler);
+		if (initStatus != NF_STATUS_SUCCESS)
 		{
-			puts("[Redirector][aio_init] nf_init != NF_STATUS_SUCCESS");
 			eh_free();
 			WSACleanup();
-			return FALSE;
+			return error.Fail("nf_init", initStatus);
 		}
 
-		bool rulesInstalled = true;
+		int ruleIndex = 0;
 		const auto checkRule = [&](NF_STATUS status)
 		{
-			if (status != NF_STATUS_SUCCESS)
-			{
-				printf("[Redirector][aio_init] nf_addRule failed: %d\n", status);
-				rulesInstalled = false;
-			}
+			++ruleIndex;
+			if (status != NF_STATUS_SUCCESS && !error.stage)
+				error = { "nf_addRule", status, ruleIndex };
 		};
 		NF_RULE rule;
 		if (!filterLoopback.load())
@@ -515,7 +514,7 @@ extern "C" {
 			checkRule(nf_addRule(&rule, FALSE));
 		}
 
-		if (!rulesInstalled)
+		if (error.stage)
 		{
 			nf_deleteRules();
 			nf_free();
@@ -526,6 +525,12 @@ extern "C" {
 
 		g_aioInitialized = true;
 		return TRUE;
+	}
+
+	__declspec(dllexport) BOOL __cdecl aio_init()
+	{
+		InitError error{};
+		return aio_init_ex(&error);
 	}
 
 	__declspec(dllexport) void __cdecl aio_free()

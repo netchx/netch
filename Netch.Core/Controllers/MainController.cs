@@ -87,37 +87,39 @@ public static class MainController
 
         using var releaser = await Lock.EnterAsync();
 
-        ModeComposition? composition = null;
-        if (modes.Count > 0)
-        {
-            composition = ModeComposer.Compose(modes, independentProcessRoutes: plan != null);
-            foreach (var warning in composition.Warnings)
-                Log.Warning("Mode composition warning: {Warning}", warning);
-        }
-
-        var sourceModes = composition?.SourceModes ?? Array.Empty<Mode>();
-        var effectiveModes = composition?.EffectiveModes ?? Array.Empty<Mode>();
-
-        Log.Information(
-            "Start MainController: {Server} {Modes}",
-            $"{server.ConfigType}",
-            effectiveModes.Count == 0
-                ? "Null"
-                : string.Join(" + ", effectiveModes.Select(m => $"[{(int)m.Type}]{m.i18NRemark}")));
-
-        if (plan == null)
-            EnsureUdpCompatibility(server, effectiveModes);
-        EnvironmentChecker.EnsureReady(plan?.Outbounds.FirstOrDefault()?.Server ?? server, effectiveModes);
-
-        if (plan == null && await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS) == null)
-            throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
-
-        // TODO Disable NAT Type Test setting
-        // cache STUN Server ip to prevent "Wrong STUN Server"
-        DnsUtils.LookupAsync(Global.Settings.STUN_Server).Forget();
-
+        var preflight = true;
         try
         {
+            ModeComposition? composition = null;
+            if (modes.Count > 0)
+            {
+                composition = ModeComposer.Compose(modes, independentProcessRoutes: plan != null);
+                foreach (var warning in composition.Warnings)
+                    Log.Warning("Mode composition warning: {Warning}", warning);
+            }
+
+            var sourceModes = composition?.SourceModes ?? Array.Empty<Mode>();
+            var effectiveModes = composition?.EffectiveModes ?? Array.Empty<Mode>();
+
+            Log.Information(
+                "Start MainController: {Server} {Modes}",
+                $"{server.ConfigType}",
+                effectiveModes.Count == 0
+                    ? "Null"
+                    : string.Join(" + ", effectiveModes.Select(m => $"[{(int)m.Type}]{m.i18NRemark}")));
+
+            if (plan == null)
+                EnsureUdpCompatibility(server, effectiveModes);
+            EnvironmentChecker.EnsureReady(plan?.Outbounds.FirstOrDefault()?.Server ?? server, effectiveModes);
+
+            if (plan == null && await DnsUtils.LookupAsync(server.Address, dns: Global.Settings.OutboundDNS) == null)
+                throw new MessageException(i18N.Translate("Lookup Server hostname failed"));
+
+            // TODO Disable NAT Type Test setting
+            // cache STUN Server ip to prevent "Wrong STUN Server"
+            DnsUtils.LookupAsync(Global.Settings.STUN_Server).Forget();
+
+            preflight = false;
             await StopCoreAsync();
 
             Server = server;
@@ -204,6 +206,10 @@ public static class MainController
         }
         catch (Exception e)
         {
+            LogStartFailure(e);
+            if (preflight)
+                throw;
+
             await StopCoreAsync();
 
             switch (e)
@@ -212,14 +218,22 @@ public static class MainController
                 case FileNotFoundException:
                     throw new Exception(e.Message + "\n\n" + i18N.Translate("Missing File or runtime components"));
                 case MessageException:
-                    Log.Warning("MainController start failed: {Message}", e.Message);
                     throw;
                 default:
-                    Log.Error(e, "Unhandled Exception When Start MainController");
                     Utils.Utils.Open(Constants.LogFile);
                     throw new MessageException($"{i18N.Translate("Unhandled Exception")}\n{e.Message}");
             }
         }
+    }
+
+    internal static void LogStartFailure(Exception error)
+    {
+        if (error is RedirectorStartException redirector)
+            Log.Error("MainController start failed: {Detail}. {Message}", redirector.Detail, error.Message);
+        else if (error is MessageException)
+            Log.Error("MainController start failed: {Message}", error.Message);
+        else
+            Log.Error(error, "MainController start failed");
     }
 
     public static async Task StopAsync()

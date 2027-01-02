@@ -59,7 +59,7 @@ namespace
 	}
 }
 
-bool IocpPool::Init()
+bool IocpPool::Init(InitError& error)
 {
 	lock_guard<mutex> lg(g_iocpLock);
 	if (g_iocp != NULL)
@@ -71,22 +71,22 @@ bool IocpPool::Init()
 	HANDLE port = CreateIoCompletionPort(INVALID_HANDLE_VALUE, NULL, 0, 0);
 	if (port == NULL)
 	{
-		printf("[Redirector][IocpPool::Init] CreateIoCompletionPort failed: %lu\n", GetLastError());
-		return false;
+		return error.Fail("CreateIoCompletionPort", static_cast<int>(GetLastError()));
 	}
 
 	const unsigned hw = thread::hardware_concurrency();
 	const unsigned count = (std::clamp)(hw == 0 ? 4u : hw, 2u, 8u);
 
 	vector<thread> workers;
-	workers.reserve(count);
 	try
 	{
+		workers.reserve(count);
 		for (unsigned i = 0; i < count; ++i)
 			workers.emplace_back(WorkerLoop, port);
 	}
 	catch (...)
 	{
+		error.WorkerFailed("IocpPool.workers");
 		for (size_t i = 0; i < workers.size(); ++i)
 			PostQueuedCompletionStatus(port, 0, ShutdownCompletionKey, nullptr);
 		for (auto& w : workers)

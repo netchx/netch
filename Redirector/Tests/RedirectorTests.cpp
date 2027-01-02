@@ -14,6 +14,7 @@
 extern "C" {
 	BOOL __cdecl aio_dial(int name, LPWSTR value);
 	BOOL __cdecl aio_init();
+	BOOL __cdecl aio_init_ex(InitError* result);
 	void __cdecl aio_free();
 	ULONG64 __cdecl aio_getUP();
 	ULONG64 __cdecl aio_getDL();
@@ -670,15 +671,20 @@ namespace
 	void TestAioInitRollbackAndLifecycle()
 	{
 		ResetMocks();
-		g_mockNfInitStatus = NF_STATUS_FAIL;
+		g_mockNfInitStatus = NF_STATUS_IO_ERROR;
 
 		CHECK(aio_dial(AIO_FILTERLOOPBACK, const_cast<LPWSTR>(L"false")) == TRUE);
 		CHECK(aio_dial(AIO_FILTERINTRANET, const_cast<LPWSTR>(L"false")) == TRUE);
 		CHECK(aio_dial(AIO_FILTERICMP, const_cast<LPWSTR>(L"false")) == TRUE);
-		CHECK(aio_dial(AIO_DNSHOST, const_cast<LPWSTR>(L"127.0.0.1")) == TRUE);
 		CHECK(aio_dial(AIO_DNSPORT, const_cast<LPWSTR>(L"5353")) == TRUE);
 
-		CHECK(aio_init() == FALSE);
+		InitError error{};
+		CHECK(aio_dial(AIO_DNSHOST, const_cast<LPWSTR>(L"invalid")) == TRUE);
+		CHECK(aio_init_ex(&error) == FALSE);
+		CHECK(strcmp(error.stage, "DNSHandler.address") == 0 && !error.code && !error.rule);
+		CHECK(aio_dial(AIO_DNSHOST, const_cast<LPWSTR>(L"127.0.0.1")) == TRUE);
+		CHECK(aio_init_ex(&error) == FALSE);
+		CHECK(strcmp(error.stage, "nf_init") == 0 && error.code == NF_STATUS_IO_ERROR && error.rule == 0);
 		CHECK(!g_mockNfInitialized);
 
 		g_mockNfInitStatus = NF_STATUS_SUCCESS;
@@ -688,16 +694,20 @@ namespace
 		for (const size_t failedRule : { 4u, 11u, 22u, 23u })
 		{
 			g_mockFailedRule = failedRule;
-			CHECK(aio_init() == FALSE);
+			CHECK(aio_init_ex(&error) == FALSE);
+			CHECK(strcmp(error.stage, "nf_addRule") == 0 && error.code == NF_STATUS_FAIL);
+			CHECK(error.rule == static_cast<int>(failedRule));
 			CHECK(!g_mockNfInitialized);
 			CheckInstalledRules();
 		}
 		CHECK(g_mockRulesDeleted == 4);
 		g_mockFailedRule = 0;
-		CHECK(aio_init() == TRUE);
+		CHECK(aio_init_ex(&error) == TRUE);
+		CHECK(!error.stage && error.code == 0 && error.rule == 0);
 		CHECK(g_mockNfInitialized);
 		CheckInstalledRules();
-		CHECK(aio_init() == FALSE); // double-init rejected cleanly
+		CHECK(aio_init_ex(&error) == FALSE);
+		CHECK(strcmp(error.stage, "already_initialized") == 0);
 
 		aio_free();
 		CHECK(!g_mockNfInitialized);
@@ -710,6 +720,7 @@ namespace
 
 	void TestTcpRelayAuthPayloadHalfCloseAndCleanFree()
 	{
+		InitError initError{};
 		ResetMocks();
 
 		// Echo server reading until client half-close FIN, then echoing 256 KiB back + FIN.
@@ -741,8 +752,8 @@ namespace
 		CHECK(aio_dial(AIO_TGTUSER, const_cast<LPWSTR>(L"user1")) == TRUE);
 		CHECK(aio_dial(AIO_TGTPASS, const_cast<LPWSTR>(L"pass1")) == TRUE);
 
-		CHECK(IocpPool::Init());
-		CHECK(TCPHandler::INIT());
+		CHECK(IocpPool::Init(initError));
+		CHECK(TCPHandler::INIT(initError));
 
 		SOCKET localClient = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 		CHECK(localClient != INVALID_SOCKET);
@@ -1278,8 +1289,9 @@ namespace
 
 	void TestIcmpSchedulerOrderingAndCancellation()
 	{
+		InitError initError{};
 		ResetMocks();
-		CHECK(IPEventHandler::INIT());
+		CHECK(IPEventHandler::INIT(initError));
 
 		auto makeEchoPacket = [](BYTE seqByte)
 		{
@@ -1344,6 +1356,7 @@ namespace
 
 	void TestDnsDirectAndProxiedMultiplexing()
 	{
+		InitError initError{};
 		ResetMocks();
 
 		SOCKET mockDns = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
@@ -1419,7 +1432,7 @@ namespace
 
 		// 1. Direct persistent DNS socket test
 		CHECK(aio_dial(AIO_DNSPROX, const_cast<LPWSTR>(L"false")) == TRUE);
-		CHECK(DNSHandler::INIT());
+		CHECK(DNSHandler::INIT(initError));
 		const USHORT origIdDirect = 0x1234;
 		const auto pktDirect = BuildDnsPacket(origIdDirect);
 		DNSHandler::CreateHandler(77, &target, pktDirect.data(), static_cast<int>(pktDirect.size()), opts);
@@ -1445,7 +1458,7 @@ namespace
 		CHECK(aio_dial(AIO_TGTHOST, const_cast<LPWSTR>(L"127.0.0.1")) == TRUE);
 		CHECK(aio_dial(AIO_TGTPORT, const_cast<LPWSTR>(socksPortStr.c_str())) == TRUE);
 		CHECK(aio_dial(AIO_DNSPROX, const_cast<LPWSTR>(L"true")) == TRUE);
-		CHECK(DNSHandler::INIT());
+		CHECK(DNSHandler::INIT(initError));
 
 		const USHORT origIdProx = 0xABCD;
 		const auto pktProx = BuildDnsPacket(origIdProx);
@@ -1474,6 +1487,7 @@ namespace
 
 	void TestLifecycleDnsRefCountBypassLoopAndSpoofProtection()
 	{
+		InitError initError{};
 		ResetMocks();
 
 		// 1. Validate strict port bounds rejection in aio_dial
@@ -1505,8 +1519,8 @@ namespace
 		CHECK(aio_dial(AIO_TGTPORT, const_cast<LPWSTR>(portStr.c_str())) == TRUE);
 		CHECK(aio_dial(AIO_DNSHOST, const_cast<LPWSTR>(L"127.0.0.1")) == TRUE);
 
-		CHECK(IocpPool::Init());
-		CHECK(TCPHandler::INIT());
+		CHECK(IocpPool::Init(initError));
+		CHECK(TCPHandler::INIT(initError));
 
 		SOCKET localClient = socket(AF_INET, SOCK_STREAM, IPPROTO_TCP);
 		CHECK(localClient != INVALID_SOCKET);
@@ -1533,8 +1547,8 @@ namespace
 		CHECK(connect(localClient, reinterpret_cast<PSOCKADDR>(&proxyListenAddr), sizeof(proxyListenAddr)) == 0);
 
 		// Calling DNSHandler::INIT twice must leave TCP IOCP pumping intact.
-		CHECK(DNSHandler::INIT());
-		CHECK(DNSHandler::INIT());
+		CHECK(DNSHandler::INIT(initError));
+		CHECK(DNSHandler::INIT(initError));
 		DNSHandler::FREE();
 
 		const char ping[] = "ping-after-dns-reinit";
@@ -1599,7 +1613,7 @@ namespace
 
 		// 4. Dual-stack [::]:port wildcard UDP ASSOCIATE over IPv4 control peer + spoofed sender filtering
 		ResetMocks();
-		CHECK(IocpPool::Init());
+		CHECK(IocpPool::Init(initError));
 
 		USHORT v6SocksPort = 0;
 		SOCKET v6TcpListener = CreateLoopbackTcpListener(v6SocksPort);

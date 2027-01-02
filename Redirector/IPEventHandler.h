@@ -5,7 +5,7 @@
 
 namespace IPEventHandler
 {
-	bool INIT();
+	bool INIT(InitError& error);
 	void FREE();
 }
 
